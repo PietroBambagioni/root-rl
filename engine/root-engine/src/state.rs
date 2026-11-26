@@ -65,6 +65,8 @@ pub enum Question {
     Leader(Vec<Leader>),
     /// Scegli una colonna del Decreto (Law 7.4.2).
     Column(Vec<DecreeAction>),
+    /// Scegli il seme della prossima carta del Decreto da risolvere (Law 7.5.2).
+    Suit(Vec<Suit>),
     /// Scegli il tipo del prossimo pezzo da togliere.
     Piece(Vec<Piece>),
     /// Scegli una carta dalla mano tra queste; se `optional`, si può anche passare.
@@ -77,6 +79,8 @@ pub enum Question {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     EndDaylight,
+    /// Law 7.5.2: l'Eyrie chiude il crafting e risolve il Decreto (poi il Giorno finisce).
+    ResolveDecree,
     /// Law 3.3.1: attiva una carta Dominio dalla mano.
     ActivateDominance,
     /// Law 3.3.4: prendi una carta Dominio disponibile spendendo una carta del suo seme.
@@ -108,6 +112,7 @@ pub enum Action {
     Player(usize),
     Leader(Leader),
     Column(DecreeAction),
+    Suit(Suit),
     Piece(Piece),
     Card(CardId),
     /// Rinuncia a una scelta facoltativa.
@@ -281,6 +286,19 @@ pub(crate) enum Step {
         card: CardId,
         first: bool,
     },
+    /// Law 7.5.2: risoluzione di una colonna del Decreto; `used` conta le carte già risolte
+    /// per seme (indice = `Suit as usize`).
+    DecreeResolve {
+        player: usize,
+        column: DecreeAction,
+        used: [u8; 4],
+    },
+    /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
+    DecreeTarget {
+        player: usize,
+        action: DecreeAction,
+        suit: Suit,
+    },
     /// Law 7.4.3: nuovo posatoio se non ce n'è nessuno sulla mappa.
     EyrieNewRoost {
         player: usize,
@@ -304,6 +322,8 @@ pub(crate) struct TurnState {
     pub(crate) crafted: bool,
     /// Law 6.5.3: Reclutamento una volta per turno.
     pub(crate) recruited: bool,
+    /// Law 7.8.4: il punto del Despota vale una volta per battaglia (azzerato a ogni battaglia).
+    pub(crate) despot_scored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -513,6 +533,10 @@ impl GameState {
                 ..
             } => c.iter().copied().map(Action::Column).collect(),
             Pending::Decision {
+                question: Question::Suit(s),
+                ..
+            } => s.iter().copied().map(Action::Suit).collect(),
+            Pending::Decision {
                 question: Question::Piece(p),
                 ..
             } => p.iter().copied().map(Action::Piece).collect(),
@@ -543,7 +567,7 @@ impl GameState {
             (Some(Step::Daylight), Action::Button(i)) => {
                 let player = self.current;
                 let button = self.daylight_buttons(player)[i];
-                if button != Button::EndDaylight {
+                if !matches!(button, Button::EndDaylight | Button::ResolveDecree) {
                     // finita l'azione si torna al menu del Giorno
                     self.stack.push(Step::Daylight);
                 }
@@ -560,6 +584,11 @@ impl GameState {
                 }
                 match button {
                     Button::EndDaylight => {}
+                    Button::ResolveDecree => self.stack.push(Step::DecreeResolve {
+                        player,
+                        column: DecreeAction::Recruit,
+                        used: [0; 4],
+                    }),
                     Button::ActivateDominance => {
                         self.stack.push(Step::ActivateDominance { player });
                     }
@@ -682,6 +711,7 @@ impl GameState {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
             }
             (Some(Step::BattleDefender { attacker, clearing }), Action::Player(defender)) => {
+                self.turn_state.despot_scored = false;
                 self.stack.push(Step::BattleAmbush {
                     attacker,
                     defender,
@@ -780,6 +810,31 @@ impl GameState {
                         bird_added,
                     });
                 }
+            }
+            (
+                Some(Step::DecreeResolve {
+                    player,
+                    column,
+                    mut used,
+                }),
+                Action::Suit(suit),
+            ) => {
+                used[suit as usize] += 1;
+                self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                    },
+                    Step::DecreeTarget {
+                        player,
+                        action: column,
+                        suit,
+                    },
+                ]);
+            }
+            (Some(Step::DecreeTarget { player, action, .. }), Action::Clearing(c)) => {
+                self.decree_action(player, action, c);
             }
             (Some(Step::EyrieNewRoost { player }), Action::Clearing(c)) => {
                 self.place_new_roost(player, c);
@@ -1182,6 +1237,46 @@ impl GameState {
                         question: Question::Column(DECREE_COLUMNS.to_vec()),
                     };
                 }
+                Step::DecreeResolve {
+                    player,
+                    column,
+                    used,
+                } => {
+                    let remaining = self.decree_remaining(player, column, used);
+                    if remaining.iter().all(|&n| n == 0) {
+                        // colonna finita: si passa alla successiva, o il Giorno finisce
+                        self.stack.pop();
+                        if let Some(next) = column.next() {
+                            self.stack.push(Step::DecreeResolve {
+                                player,
+                                column: next,
+                                used: [0; 4],
+                            });
+                        }
+                    } else {
+                        let suits = self.decree_suits(player, column, remaining);
+                        if suits.is_empty() {
+                            // Law 7.7: una carta non si può risolvere
+                            self.stack.pop();
+                            self.turmoil(player);
+                        } else {
+                            return Pending::Decision {
+                                player,
+                                question: Question::Suit(suits),
+                            };
+                        }
+                    }
+                }
+                Step::DecreeTarget {
+                    player,
+                    action,
+                    suit,
+                } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.decree_targets(player, action, suit)),
+                    };
+                }
                 Step::EyrieNewRoost { player } => {
                     let options = self.new_roost_options(player);
                     if options.is_empty() {
@@ -1293,6 +1388,14 @@ impl GameState {
                         self.stack
                             .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
                     }
+                    if self.players[player].faction == Faction::Eyrie {
+                        // Law 7.6: punti del tracciato dei posatoi, pesca, scarto fino a cinque
+                        let vp = self.roost_vp(player);
+                        self.score(player, vp);
+                        let n = self.eyrie_evening_draw(player);
+                        self.stack
+                            .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                    }
                 }
                 Step::Daylight => {
                     return Pending::Decision {
@@ -1343,6 +1446,11 @@ impl GameState {
     /// disponibile vicino alla mappa (Law 3.3.3).
     pub(crate) fn play_card(&mut self, player: usize, card: CardId) {
         self.players[player].hand.retain(|&c| c != card);
+        self.discard_card(card);
+    }
+
+    /// Law 3.3.3: una carta Dominio scartata diventa disponibile invece di andare negli scarti.
+    pub(crate) fn discard_card(&mut self, card: CardId) {
         if self.cards.cards[usize::from(card)].dominance {
             self.available_dominance.push(card);
         } else {

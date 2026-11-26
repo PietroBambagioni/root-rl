@@ -4,12 +4,18 @@ use crate::board::{BuildingKind, TokenKind};
 use crate::cards::CardId;
 use crate::faction::Faction;
 use crate::map::Suit;
-use crate::state::GameState;
+use crate::state::{GameState, Step};
 
 /// Law 7.3.2: guerrieri sulla radura iniziale.
 const STARTING_WARRIORS: u8 = 6;
-/// Law 7.3.1: guerrieri dell'Eyrie.
+/// Law 7.3.1: guerrieri e posatoi dell'Eyrie.
 const WARRIORS: usize = 20;
+const ROOSTS: usize = 7;
+/// Law 7.6: tracciato dei posatoi, punti e carte bonus per spazio scoperto.
+const ROOST_VP: [u32; ROOSTS] = [0, 1, 2, 3, 4, 4, 5];
+const ROOST_DRAW: [u8; ROOSTS] = [0, 0, 1, 0, 0, 1, 0];
+/// Law 7.8.2: il Carismatico recluta due guerrieri.
+const CHARISMATIC_RECRUITS: usize = 2;
 /// Law 7.4.3: guerrieri con il nuovo posatoio.
 const NEW_ROOST_WARRIORS: u8 = 3;
 
@@ -36,6 +42,12 @@ pub enum DecreeAction {
     Move,
     Battle,
     Build,
+}
+
+impl DecreeAction {
+    pub(crate) fn next(self) -> Option<DecreeAction> {
+        DECREE_COLUMNS.get(self as usize + 1).copied()
+    }
 }
 
 pub const DECREE_COLUMNS: [DecreeAction; 4] = [
@@ -216,6 +228,160 @@ impl GameState {
         self.board[clearing].warriors[player] += NEW_ROOST_WARRIORS;
     }
 
+    pub(crate) fn decree_card_suit(&self, card: DecreeCard) -> Suit {
+        match card {
+            DecreeCard::Vizier => Suit::Bird,
+            DecreeCard::Card(id) => self.cards.cards[usize::from(id)].suit,
+        }
+    }
+
+    /// Carte della colonna ancora da risolvere, per seme.
+    pub(crate) fn decree_remaining(
+        &self,
+        player: usize,
+        column: DecreeAction,
+        used: [u8; 4],
+    ) -> [u8; 4] {
+        let mut left = [0u8; 4];
+        for &card in &self.eyrie(player).decree[column as usize] {
+            left[self.decree_card_suit(card) as usize] += 1;
+        }
+        for (l, u) in left.iter_mut().zip(used) {
+            *l -= u;
+        }
+        left
+    }
+
+    /// Semi tra le carte rimaste che si possono risolvere ora. La carta precisa non conta:
+    /// due carte dello stesso seme nella stessa colonna sono equivalenti.
+    pub(crate) fn decree_suits(
+        &self,
+        player: usize,
+        column: DecreeAction,
+        remaining: [u8; 4],
+    ) -> Vec<Suit> {
+        [Suit::Fox, Suit::Rabbit, Suit::Mouse, Suit::Bird]
+            .into_iter()
+            .filter(|&s| remaining[s as usize] > 0)
+            .filter(|&s| !self.decree_targets(player, column, s).is_empty())
+            .collect()
+    }
+
+    /// Law 7.5.2: radure del seme della carta (uccello: qualsiasi) in cui l'azione è possibile.
+    pub(crate) fn decree_targets(
+        &self,
+        player: usize,
+        action: DecreeAction,
+        suit: Suit,
+    ) -> Vec<usize> {
+        let matching = |c: usize| suit == Suit::Bird || self.map.clearings[c].suit == Some(suit);
+        let roost_in = |c: usize| {
+            self.board[c]
+                .buildings
+                .iter()
+                .any(|b| b.owner == player && b.kind == BuildingKind::Roost)
+        };
+        let candidates: Vec<usize> = match action {
+            // Law 7.5.2.I: un guerriero in una radura con un posatoio
+            DecreeAction::Recruit => {
+                if self.eyrie_warrior_supply(player) == 0 {
+                    return Vec::new();
+                }
+                (0..self.board.len())
+                    .filter(|&c| roost_in(c) && self.can_place(player, c))
+                    .collect()
+            }
+            // Law 7.5.2.II: muovere almeno un guerriero da una radura del seme
+            DecreeAction::Move => self.move_origins(player),
+            // Law 7.5.2.III
+            DecreeAction::Battle => self.battle_clearings(player),
+            // Law 7.5.2.IV: radura governata senza posatoio, con uno spazio libero
+            DecreeAction::Build => {
+                if self.roosts_on_map(player) >= ROOSTS {
+                    return Vec::new();
+                }
+                (0..self.board.len())
+                    .filter(|&c| {
+                        self.ruler(c) == Some(player)
+                            && !roost_in(c)
+                            && self.free_slots(c) > 0
+                            && self.can_place(player, c)
+                    })
+                    .collect()
+            }
+        };
+        candidates.into_iter().filter(|&c| matching(c)).collect()
+    }
+
+    pub(crate) fn decree_action(&mut self, player: usize, action: DecreeAction, clearing: usize) {
+        match action {
+            DecreeAction::Recruit => {
+                let n = if self.leader(player) == Some(Leader::Charismatic) {
+                    CHARISMATIC_RECRUITS
+                } else {
+                    1
+                };
+                // con un solo guerriero nella riserva il Carismatico ne piazza uno
+                let n = n.min(self.eyrie_warrior_supply(player)) as u8;
+                self.board[clearing].warriors[player] += n;
+            }
+            DecreeAction::Move => self.stack.push(Step::MoveDestination {
+                player,
+                from: clearing,
+            }),
+            DecreeAction::Battle => self.stack.push(Step::BattleDefender {
+                attacker: player,
+                clearing,
+            }),
+            DecreeAction::Build => self.place_building(player, BuildingKind::Roost, clearing),
+        }
+    }
+
+    /// Law 7.7: Tumulto. Umiliazione, epurazione, deposizione; poi il Giorno finisce (7.7.4).
+    pub(crate) fn turmoil(&mut self, player: usize) {
+        // Law 7.7.1: un punto in meno per ogni uccello nel Decreto, Visir compresi
+        let birds = self
+            .eyrie(player)
+            .decree
+            .iter()
+            .flatten()
+            .filter(|&&c| self.decree_card_suit(c) == Suit::Bird)
+            .count() as u32;
+        self.lose_vp(player, birds);
+        // Law 7.7.2: si scartano tutte le carte del Decreto tranne i Visir
+        let decree = std::mem::take(&mut self.eyrie_mut(player).decree);
+        for card in decree.into_iter().flatten() {
+            if let DecreeCard::Card(id) = card {
+                self.discard_card(id);
+            }
+        }
+        // Law 7.7.3: il leader va a faccia in giù; senza leader a faccia in su si girano tutti
+        // (Nuova covata). I Visir tornano con il nuovo leader (`choose_leader`).
+        let e = self.eyrie_mut(player);
+        if let Some(leader) = e.leader.take() {
+            e.deposed.push(leader);
+        }
+        if e.available.is_empty() {
+            e.available = LEADERS.to_vec();
+            e.deposed.clear();
+        }
+        self.stack.push(Step::EyrieLeader { player });
+    }
+
+    /// Law 7.6.1: punti dello spazio scoperto più a destra del tracciato dei posatoi.
+    pub(crate) fn roost_vp(&self, player: usize) -> u32 {
+        match self.roosts_on_map(player) {
+            0 => 0,
+            n => ROOST_VP[n.min(ROOSTS) - 1],
+        }
+    }
+
+    /// Law 7.6.2: una carta più una per ogni bonus scoperto.
+    pub(crate) fn eyrie_evening_draw(&self, player: usize) -> u8 {
+        let n = self.roosts_on_map(player).min(ROOSTS);
+        1 + ROOST_DRAW.iter().take(n).sum::<u8>()
+    }
+
     pub(crate) fn choose_leader(&mut self, player: usize, leader: Leader) {
         let e = self.eyrie_mut(player);
         e.available.retain(|&l| l != leader);
@@ -235,7 +401,8 @@ mod tests {
     use crate::cards::CardDb;
     use crate::faction::Faction;
     use crate::map::Map;
-    use crate::state::{Action, Config, GameState, Pending, Question};
+    use crate::map::Suit;
+    use crate::state::{Action, Button, ChanceOutcome, Config, GameState, Pending, Question, Step};
     use crate::testutil::{clear_hand, give, place_buildings};
 
     pub(crate) fn marquise_vs_eyrie() -> GameState {
@@ -372,6 +539,143 @@ mod tests {
         g.apply(Action::Clearing(c)).unwrap();
         assert_eq!(g.board()[c].warriors[1], 3);
         assert_eq!(g.roosts_on_map(1), 1);
+    }
+
+    /// Setup di a3fedc4c fino al Giorno dell'Eyrie, con `decree_card` nella colonna `column`.
+    fn eyrie_daylight(leader: Leader, decree_card: &str, column: DecreeAction) -> GameState {
+        let mut g = eyrie_birdsong(leader);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        let card = give(&mut g, 1, decree_card);
+        g.refresh();
+        g.apply(Action::Card(card)).unwrap();
+        g.apply(Action::Column(column)).unwrap();
+        g
+    }
+
+    #[test]
+    fn decree_resolves_left_to_right_by_suit() {
+        // Law 7.5.2: Carismatico (Visir su Recluta e Combatti), un topo su Muovi
+        let mut g = eyrie_daylight(
+            Leader::Charismatic,
+            "mouse_favorofthemice",
+            DecreeAction::Move,
+        );
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision { player: 1, question: Question::Buttons(b) } if b[0] == Button::ResolveDecree
+        ));
+        g.apply(Action::Button(0)).unwrap();
+        // Recluta: il Visir (uccello), nell'unica radura con posatoio; il Carismatico ne mette due
+        assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Bird)]);
+        g.apply(Action::Suit(Suit::Bird)).unwrap();
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(2)]);
+        g.apply(Action::Clearing(2)).unwrap();
+        assert_eq!(g.board()[2].warriors[1], 8);
+        // Muovi: dalla radura topo 2 verso 1
+        assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Mouse)]);
+        g.apply(Action::Suit(Suit::Mouse)).unwrap();
+        g.apply(Action::Clearing(2)).unwrap();
+        g.apply(Action::Clearing(1)).unwrap();
+        g.apply(Action::Number(3)).unwrap();
+        // Combatti: il Visir, nella radura 1 contro il guerriero della Marquise
+        g.apply(Action::Suit(Suit::Bird)).unwrap();
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(1)]);
+        g.apply(Action::Clearing(1)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 1])).unwrap();
+        assert_eq!(g.board()[1].warriors[..2], [0, 2]);
+        // Costruisci vuota: finisce il Giorno; Sera con un posatoio: 0 punti, una carta
+        assert_eq!(g.vp(1), 0);
+        assert_eq!(g.hand(1).len(), 1);
+        assert_eq!(g.decree(1)[DecreeAction::Move as usize].len(), 1);
+        assert!(matches!(g.pending(), Pending::Decision { player: 0, .. }));
+    }
+
+    #[test]
+    fn unresolvable_card_causes_turmoil() {
+        // Law 7.7: senza posatoi non si recluta
+        let mut g = eyrie_daylight(Leader::Builder, "fox_anvil", DecreeAction::Build);
+        let fox = g.decree(1)[DecreeAction::Build as usize][0];
+        let bird = give(&mut g, 1, "bird_armorers");
+        g.players[1].hand.retain(|&c| c != bird);
+        g.eyrie_mut(1).decree[DecreeAction::Recruit as usize].push(DecreeCard::Card(bird));
+        g.board[2].buildings.clear();
+        g.players[1].vp = 1;
+        g.apply(Action::Button(0)).unwrap();
+        // Law 7.7.1: tre uccelli (due Visir e una carta), ma non sotto zero
+        assert_eq!(g.vp(1), 0);
+        // Law 7.7.2: scartate le carte, non i Visir
+        let DecreeCard::Card(fox) = fox else {
+            panic!("carta del mazzo attesa");
+        };
+        assert!(g.discard().contains(&bird) && g.discard().contains(&fox));
+        // Law 7.7.3: il Costruttore è deposto
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Leader(vec![
+                    Leader::Charismatic,
+                    Leader::Commander,
+                    Leader::Despot
+                ])
+            }
+        );
+        g.apply(Action::Leader(Leader::Despot)).unwrap();
+        let d = g.decree(1);
+        assert_eq!(d[DecreeAction::Move as usize], vec![DecreeCard::Vizier]);
+        assert_eq!(d[DecreeAction::Build as usize], vec![DecreeCard::Vizier]);
+        assert!(d[DecreeAction::Recruit as usize].is_empty());
+        // Law 7.7.4: poi la Sera, e tocca alla Marquise
+        assert!(matches!(g.pending(), Pending::Decision { player: 0, .. }));
+    }
+
+    #[test]
+    fn new_clutch_when_every_leader_is_deposed() {
+        // Law 7.7.3
+        let mut g = eyrie_birdsong(Leader::Despot);
+        g.eyrie_mut(1).available.clear();
+        g.turmoil(1);
+        assert_eq!(g.eyrie(1).available, LEADERS.to_vec());
+        assert!(g.eyrie(1).deposed.is_empty());
+    }
+
+    #[test]
+    fn commander_deals_an_extra_hit_when_attacking() {
+        // Law 7.8.3
+        let mut g = eyrie_birdsong(Leader::Commander);
+        g.board[1].warriors = [2, 2, 0, 0, 0];
+        g.resolve_roll(1, 0, 1, [1, 0]);
+        assert_eq!(g.board[1].warriors[0], 0);
+    }
+
+    #[test]
+    fn despot_scores_once_per_battle_for_buildings_and_tokens() {
+        // Law 7.8.4: due edifici tolti, due punti più uno solo del Despota
+        let mut g = eyrie_birdsong(Leader::Despot);
+        clear_hand(&mut g, 0);
+        g.board[6].warriors = [0, 3, 0, 0, 0];
+        place_buildings(&mut g, 6, 0, BuildingKind::Sawmill, 2);
+        g.start(Step::BattleClearing { attacker: 1 });
+        g.apply(Action::Clearing(6)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([3, 3])).unwrap();
+        assert!(g.board()[6].buildings.is_empty());
+        assert_eq!(g.vp(1), 3);
+    }
+
+    #[test]
+    fn evening_scores_roost_track_and_draws_bonus() {
+        // Law 7.6: tre posatoi, 2 punti e una carta in più
+        let mut g = eyrie_birdsong(Leader::Builder);
+        place_buildings(&mut g, 6, 1, BuildingKind::Roost, 1);
+        place_buildings(&mut g, 9, 1, BuildingKind::Roost, 1);
+        g.current = 1;
+        clear_hand(&mut g, 1);
+        g.start(Step::Evening);
+        assert_eq!(g.vp(1), 2);
+        assert_eq!(g.hand(1).len(), 2);
     }
 
     #[test]

@@ -21,6 +21,12 @@ impl GameState {
         }
     }
 
+    /// Toglie punti, senza scendere sotto zero.
+    pub(crate) fn lose_vp(&mut self, player: usize, vp: u32) {
+        let p = &mut self.players[player];
+        p.vp = p.vp.saturating_sub(vp);
+    }
+
     /// Law 3.1 e 3.1.1: chi ha almeno 30 punti; a parità vince il più vicino in senso orario
     /// al giocatore di turno, lui compreso.
     pub(crate) fn points_winner(&self) -> Option<usize> {
@@ -84,11 +90,15 @@ impl GameState {
             .collect()
     }
 
-    /// Opzioni comuni del Giorno; le azioni di fazione si aggiungono con T3.3+.
-    /// Fine del Giorno è sempre la prima.
+    /// Opzioni comuni del Giorno e azioni di fazione. La prima chiude il Giorno (per l'Eyrie
+    /// passa al Decreto, Law 7.5.2).
     pub(crate) fn daylight_buttons(&self, player: usize) -> Vec<Button> {
-        let mut buttons = vec![Button::EndDaylight];
         let p = &self.players[player];
+        let mut buttons = vec![if p.faction == Faction::Eyrie {
+            Button::ResolveDecree
+        } else {
+            Button::EndDaylight
+        }];
         // Law 3.3.1: almeno 10 punti, e il Dominio attivato non si sostituisce (3.3.2)
         if p.dominance.is_none()
             && p.vp >= DOMINANCE_MIN_VP
@@ -101,6 +111,13 @@ impl GameState {
         }
         if p.faction == Faction::Marquise {
             buttons.extend(self.marquise_daylight_buttons(player));
+        }
+        // Law 7.5.1: l'Eyrie fabbrica prima di risolvere il Decreto
+        if p.faction == Faction::Eyrie
+            && !self.turn_state.crafted
+            && !self.craftable(player).is_empty()
+        {
+            buttons.push(Button::Craft);
         }
         buttons
     }

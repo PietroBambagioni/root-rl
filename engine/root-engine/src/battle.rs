@@ -4,6 +4,7 @@
 
 use crate::board::Piece;
 use crate::cards::CardId;
+use crate::eyrie::Leader;
 use crate::map::Suit;
 use crate::state::{GameState, Step};
 
@@ -77,6 +78,10 @@ impl GameState {
         let defender_hits = u32::from(low.min(c.warriors[defender]));
         // Law 4.3.5.II: difensore senza guerrieri, un colpo in più
         if c.warriors[defender] == 0 {
+            attacker_hits += 1;
+        }
+        // Law 7.8.3: il Comandante infligge un colpo in più quando attacca
+        if self.leader(attacker) == Some(Leader::Commander) {
             attacker_hits += 1;
         }
         // Law 4.3.5: i colpi si contano prima e si assegnano dopo, quindi l'ordine non conta
@@ -164,6 +169,11 @@ impl GameState {
             }
         }
         self.score(dealer, 1);
+        // Law 7.8.4: il Despota segna un punto in più, una volta per battaglia
+        if self.leader(dealer) == Some(Leader::Despot) && !self.turn_state.despot_scored {
+            self.turn_state.despot_scored = true;
+            self.score(dealer, 1);
+        }
     }
 
     /// Toglie senza chiedere: tutti i pezzi se i colpi bastano, altrimenti `left` dello stesso tipo.
