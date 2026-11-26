@@ -54,6 +54,37 @@ e Landmarks, da 2 a 5 giocatori. **Esclusi** Lilypad Diaspora, Twilight Council 
 | Azioni serializzabili (`Serialized*Action`, `SerializeGameState`) | `tuber-canis/.../actions/` | Formato pronto per il log dell'oracolo |
 | **IA e Clockwork già implementati**: valutatori per fazione e Rootbot da Easy a Nightmare | `tuber-canis/tuber/canis/ai/`, `RootbotDifficultyArchetypes/` | Avversari di valutazione e dati per l'imitation learning, gratis |
 
+### 2.2 Salvataggi del gioco (T1.5)
+Percorso nella bottle: `drive_c/users/crossover/AppData/LocalLow/Dire Wolf Digital/Root/savedgames/<gameID>.json`.
+Copia locale in `extracted/saves/`.
+
+- `currentState.value.entities`: **stato completo** come albero di entità (`TuberPlaymat` →
+  `Board` → `BoardNode_i` (radure e foreste), `BoardPath_i,j`, `Deck`, `Discard`, giocatori…).
+  Ogni entità ha `attributes: [{name: <ID numerico>, value}]`.
+- `playerStates.<account>.displayActions`: **log degli eventi** (`AttributeModified`,
+  `EntityMoved`, `EntityAdded`, `EffectPlayed`, `StartSequence`…). 794 eventi in 11 turni.
+- `orderedPlayers`: fazioni, umano/IA, `aiLevel`. Metadati in `_GameMetaData` (mappa, `RandomSuits`).
+
+ID già decodificati: `500000` tipo di nodo, `500001` seme, `500002` indice della radura,
+`500003` slot edificabili, `500004` angolo, `500006` vicini, `500016` costo di crafting,
+`500017` VP, `500014` oggetti, `500018` tipo di crafting, `500024` tratti della carta,
+`500023` dettagli della battaglia (dadi), `500189` nome della mappa.
+
+**Conseguenze**
+1. **Dati di mappe e carte dai salvataggi** a inizio partita, senza estrarre asset (gli asset
+   servono solo per la visione).
+2. **Oracolo più semplice**: la mod (M2) può bastare che chiami la serializzazione dopo ogni
+   azione, nello stesso formato.
+3. ⚠️ **La mappa Autunno del prototipo è sbagliata**: ha 20 sentieri e 20 slot contro i
+   **18 sentieri e 22 slot** del gioco. Il prototipo non va usato come fonte di dati.
+
+### 2.3 Mappe
+Tutte e 4 (Autunno, Inverno, Lago, Montagna). Si parte dall'**Autunno per i test**.
+L'**addestramento** usa i **semi delle radure casuali** e tutte le mappe, per evitare
+l'overfitting su una configurazione. Conseguenza: l'osservazione dev'essere
+**indipendente dalla mappa**. Si usa una rete a grafo (GNN) sulle radure al posto del vettore
+flat del prototipo.
+
 ## 3. Principio chiave del motore: i *chance node*
 
 Il nostro RNG non riprodurrà mai quello del gioco. Per confrontare partita per partita, tutti
@@ -74,9 +105,9 @@ partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 |---|---|---|---|
 | [x] T1.1 | Dump della struttura con Cpp2IL (`tools/dump_game.sh`) | `extracted/cpp2il-cs/DiffableCs/tuber-canis` esiste | — |
 | [ ] T1.2 | Indice delle regole: mappa fazione/regola → classi in `tuber-canis` (`docs/code_index.md`) | Ogni capitolo della Law, dal 4 al 15, ha le sue classi elencate | ✅ |
-| [ ] T1.3 | Estrazione degli asset con UnityPy: mappe (radure, semi, slot, sentieri, fiumi, foreste, rovine) e carte (seme, costo di crafting, effetto) → `extracted/data/*.json` | JSON delle 4 mappe e del mazzo base caricati da un test Python | ⚠️ |
-| [ ] T1.4 | Verifica dei dati: la mappa Autunno estratta confrontata con la Law (Appendice M) e con il prototipo | Test che confronta 12 radure, semi, slot e archi | ✅ |
-| [ ] T1.5 | Formato dei salvataggi: analizzare una partita salvata a metà (la fornisce l'utente) | Documento: il salvataggio contiene lo stato o i comandi? | ❌ |
+| [ ] T1.3 | `tools/save_reader.py`: dai salvataggi a inizio partita (vedi §2.2) → `data/maps/*.json` (radure, semi, slot, sentieri, fiumi, foreste, rovine) e `data/cards/*.json` (seme, costo, oggetto, VP, tipo) | JSON delle 4 mappe e del mazzo base caricati da un test Python | ⚠️ |
+| [ ] T1.4 | Verifica dei dati contro la Law (Appendice M) | Test: 12 radure, 4 per seme, slot e sentieri come da salvataggio | ✅ |
+| [~] T1.5 | Formato dei salvataggi: **analizzato** (vedi §2.2). Manca la tabella completa ID attributo → nome | Tabella in `docs/save_format.md` che copre tutti gli ID presenti nei salvataggi | ⚠️ |
 
 ### M2 — Oracolo (mod nel gioco ufficiale)
 | ID | Task | Fatto quando | Gemini |
@@ -102,7 +133,7 @@ Struttura: `engine/` workspace Cargo con `root-engine` (regole) e `root-py` (bin
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
 | [ ] T4.1 | Baseline: Random, Greedy e, via oracolo, IA ufficiali/Rootbot; arena con win-rate per seggio e Elo | Greedy batte Random > 90% su entrambi i seggi | ✅ |
-| [ ] T4.2 | PPO MVP Marchesa vs Aquile (rete condivisa con embedding di fazione, maschera, shaping potential-based) | Batte Greedy > 60% su entrambi i seggi, su 3 seed | ⚠️ |
+| [ ] T4.2 | PPO MVP Marchesa vs Aquile (GNN sulle radure, embedding di fazione, maschera, shaping potential-based); Autunno, poi semi casuali | Batte Greedy > 60% su entrambi i seggi, su 3 seed, **anche con semi casuali** | ⚠️ |
 | [ ] T4.3 | League (snapshot passati + bot fissi), logging TensorBoard | Elo monotono su 3 seed | ⚠️ |
 | [ ] T4.4 | Estensione a più fazioni e 3–5 giocatori (reward basato sul piazzamento) | Batte i Rootbot "Normal" in partite a 4 | ⚠️ |
 | [ ] T4.5 | Livelli: base, esperto, ecc. (checkpoint a Elo diversi e temperatura) | Elo dei livelli separati di almeno 200 punti | ✅ |
