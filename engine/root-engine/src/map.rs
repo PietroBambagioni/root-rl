@@ -51,6 +51,18 @@ struct ClearingJson {
 }
 
 impl Map {
+    pub fn opposite_corner(&self, clearing: usize) -> Option<usize> {
+        self.opposite_corners.iter().find_map(|&[a, b]| {
+            if a == clearing {
+                Some(b)
+            } else if b == clearing {
+                Some(a)
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let raw: MapJson = serde_json::from_str(text)?;
         let mut clearings = raw.clearings;

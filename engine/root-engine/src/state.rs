@@ -11,6 +11,7 @@ use crate::board::{ClearingState, Piece, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::faction::Faction;
 use crate::map::Map;
+use crate::marquise;
 use crate::rng::Rng;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,8 +188,20 @@ pub(crate) enum Step {
         player: usize,
         target: CardId,
     },
+    /// Law 6.3.2: dove mettere il Mastio.
+    MarquiseKeep {
+        player: usize,
+    },
+    /// Law 6.3.4: dove mettere l'edificio iniziale `marquise::STARTING_BUILDINGS[index]`.
+    MarquiseStartingBuilding {
+        player: usize,
+        keep: usize,
+        index: u8,
+    },
     ShuffleDeck,
     DealStartingHands,
+    /// Law 5.1.7: setup delle fazioni in ordine di lettera.
+    SetupFactions,
     Turn,
     Birdsong,
     Daylight,
@@ -261,7 +274,14 @@ impl GameState {
             .filter(|&i| n > 2 || !cards.cards[i].dominance)
             .map(|i| i as CardId)
             .collect();
-        let board = vec![ClearingState::default(); map.clearings.len()];
+        let board = map
+            .clearings
+            .iter()
+            .map(|c| ClearingState {
+                ruin: c.ruin,
+                ..Default::default()
+            })
+            .collect();
         let mut state = Self {
             map,
             cards,
@@ -276,7 +296,12 @@ impl GameState {
             current: 0,
             turn: 1,
             // in ordine inverso: la cima della pila è l'ultimo elemento
-            stack: vec![Step::Turn, Step::DealStartingHands, Step::ShuffleDeck],
+            stack: vec![
+                Step::Turn,
+                Step::SetupFactions,
+                Step::DealStartingHands,
+                Step::ShuffleDeck,
+            ],
             // segnaposto, sostituito subito da advance()
             pending: Pending::Chance(Chance::Shuffle { cards: 0 }),
         };
@@ -503,6 +528,32 @@ impl GameState {
                 self.start_craft(player, card);
             }
             (Some(Step::Craft { .. }), Action::Pass) => {}
+            (Some(Step::MarquiseKeep { player }), Action::Clearing(keep)) => {
+                self.place_keep(player, keep);
+                self.stack.push(Step::MarquiseStartingBuilding {
+                    player,
+                    keep,
+                    index: 0,
+                });
+            }
+            (
+                Some(Step::MarquiseStartingBuilding {
+                    player,
+                    keep,
+                    index,
+                }),
+                Action::Clearing(c),
+            ) => {
+                let kind = marquise::STARTING_BUILDINGS[usize::from(index)];
+                self.place_building(player, kind, c);
+                if usize::from(index) + 1 < marquise::STARTING_BUILDINGS.len() {
+                    self.stack.push(Step::MarquiseStartingBuilding {
+                        player,
+                        keep,
+                        index: index + 1,
+                    });
+                }
+            }
             (
                 Some(Step::RemovePieces {
                     dealer,
@@ -737,6 +788,32 @@ impl GameState {
                             n: STARTING_HAND,
                         });
                     }
+                }
+                Step::SetupFactions => {
+                    self.stack.pop();
+                    let mut order: Vec<(char, usize)> = (0..self.players.len())
+                        .filter_map(|p| Some((self.players[p].faction.setup_letter()?, p)))
+                        .collect();
+                    order.sort_unstable();
+                    // in pila in ordine inverso: la prima lettera in cima
+                    for &(_, player) in order.iter().rev() {
+                        self.stack.push(match self.players[player].faction {
+                            Faction::Marquise => Step::MarquiseKeep { player },
+                            Faction::Generic => unreachable!("Generic non ha setup"),
+                        });
+                    }
+                }
+                Step::MarquiseKeep { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.keep_options()),
+                    };
+                }
+                Step::MarquiseStartingBuilding { player, keep, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.starting_building_options(keep)),
+                    };
                 }
                 Step::Draw { player, n } => {
                     if n == 0 || (self.deck.is_empty() && self.discard.is_empty()) {

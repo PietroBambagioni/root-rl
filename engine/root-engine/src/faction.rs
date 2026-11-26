@@ -5,9 +5,9 @@ use crate::board::BuildingKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faction {
+    Marquise,
     /// Solo per i test delle regole comuni: nessun setup né azioni di fazione; le officine
-    /// fanno da pezzi di crafting.
-    #[doc(hidden)]
+    /// fanno da pezzi di crafting. Non usarla in partite vere.
     Generic,
 }
 
@@ -15,7 +15,16 @@ impl Faction {
     /// Law 4.1.1: il pezzo di crafting della fazione (sezione Crafting della sua scheda).
     pub(crate) fn crafting_piece(self) -> BuildingKind {
         match self {
-            Faction::Generic => BuildingKind::Workshop,
+            Faction::Marquise | Faction::Generic => BuildingKind::Workshop,
+        }
+    }
+
+    /// Law 5.1.7: le fazioni si preparano in ordine di lettera di setup (A, B, ...).
+    /// None: nessun setup di fazione.
+    pub(crate) fn setup_letter(self) -> Option<char> {
+        match self {
+            Faction::Marquise => Some('A'),
+            Faction::Generic => None,
         }
     }
 }

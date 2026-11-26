@@ -7,6 +7,7 @@ mod cards;
 mod craft;
 mod faction;
 mod map;
+mod marquise;
 mod movement;
 mod rng;
 mod state;

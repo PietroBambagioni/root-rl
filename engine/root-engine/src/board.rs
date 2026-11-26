@@ -43,6 +43,8 @@ pub struct ClearingState {
     pub warriors: [u8; MAX_PLAYERS],
     pub buildings: Vec<Building>,
     pub tokens: Vec<Token>,
+    /// Law 2.2.4: rovina, occupa uno spazio.
+    pub ruin: bool,
     /// Pezzi di crafting già attivati in questo turno (Law 4.1.1: una volta per turno).
     pub crafters_used: [u8; MAX_PLAYERS],
 }
