@@ -78,6 +78,15 @@ pub(crate) struct Replay {
     deck: Vec<String>,
     refills: Vec<Vec<String>>,
     checkpoints: Vec<Checkpoint>,
+    /// Seggio del vincitore (GameResults); None se la partita non è finita.
+    winner: Option<usize>,
+}
+
+/// Punto di controllo mancato: lo stato del motore più vicino e, se lungo la ricerca la
+/// partita è finita, il vincitore.
+struct Miss {
+    closest: Projection,
+    ended: Option<usize>,
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -346,7 +355,7 @@ fn search(
     starts: Vec<Node>,
     target: &Projection,
     shuffles: &[Vec<String>],
-) -> Result<Vec<Node>, Box<Projection>> {
+) -> Result<Vec<Node>, Box<Miss>> {
     let at_rest = |n: &Node| !matches!(n.game.pending(), Pending::Chance(_));
     let mut level: Vec<(u32, Node)> = starts
         .into_iter()
@@ -354,10 +363,14 @@ fn search(
         .collect();
     let limit = level.iter().map(|(d, _)| *d).min().unwrap_or(0) + SLACK;
     let mut best = level[0].clone();
+    let mut ended = None;
     let mut explored = 0;
     for _ in 0..=MAX_DEPTH {
         let mut found: Vec<Node> = Vec::new();
         for (d, n) in &level {
+            if let Pending::GameOver { winner } = n.game.pending() {
+                ended.get_or_insert(*winner);
+            }
             if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
                 found.push(n.clone());
             }
@@ -384,7 +397,10 @@ fn search(
         }
         level = next_level;
     }
-    Err(Box::new(best.1.game.project()))
+    Err(Box::new(Miss {
+        closest: best.1.game.project(),
+        ended,
+    }))
 }
 
 fn data(path: &str) -> String {
@@ -421,7 +437,7 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
         let cp = &r.checkpoints[k];
         match search(nodes.clone(), &cp.state, &shuffles) {
             Ok(found) => nodes = found,
-            Err(closest) => {
+            Err(miss) => {
                 // il gioco a volte chiede in un punto in cui il motore non si ferma (es. una
                 // conferma dopo lo scarto): si salta se il punto successivo si raggiunge
                 let next = r.checkpoints.get(k + 1);
@@ -431,13 +447,17 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
                         nodes = found;
                         k += 1;
                     }
+                    // Law 3.1: il motore chiude appena si arriva a 30, il gioco finisce prima
+                    // l'azione in corso; i punti successivi non contano se il vincitore è lo
+                    // stesso
+                    _ if miss.ended.is_some() && miss.ended == r.winner => return Ok(skipped),
                     _ => {
                         return Err(format!(
                             "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
                             r.game,
                             r.checkpoints.len(),
                             cp.seq,
-                            describe(&closest, &cp.state)
+                            describe(&miss.closest, &cp.state)
                         ))
                     }
                 }
@@ -510,6 +530,10 @@ mod tests {
             deck: shuffles.next().unwrap(),
             refills: shuffles.collect(),
             checkpoints,
+            winner: match g.pending() {
+                Pending::GameOver { winner } => Some(*winner),
+                _ => None,
+            },
         }
     }
 
@@ -533,6 +557,18 @@ mod tests {
         let err = replay(&r).unwrap_err();
         assert!(err.contains(&format!("punto di controllo {k}/")), "{err}");
         assert!(err.contains("vp:"), "{err}");
+    }
+
+    #[test]
+    fn an_earlier_engine_end_needs_the_same_winner() {
+        // il gioco segna ancora dopo i 30 (fine dell'azione in corso), il motore no
+        let mut r = record_random_game(0);
+        let mut after = r.checkpoints.last().unwrap().clone();
+        after.state.vp = after.state.vp.iter().map(|v| v + 1).collect();
+        r.checkpoints.push(after);
+        assert!(replay(&r).is_ok());
+        r.winner = r.winner.map(|w| 1 - w);
+        assert!(replay(&r).is_err());
     }
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:

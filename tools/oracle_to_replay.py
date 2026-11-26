@@ -105,7 +105,7 @@ def convert(path: Path) -> dict[str, Any]:
     root = ""
     refills: list[list[str]] = []
     checkpoints: list[dict[str, Any]] = []
-    out: dict[str, Any] = {"game": path.stem}
+    out: dict[str, Any] = {"game": path.stem, "winner": None}
 
     def checkpoint(seq: int) -> None:
         proj = project(state, root)
@@ -129,6 +129,9 @@ def convert(path: Path) -> dict[str, Any]:
                 out["factions"] = [FACTIONS[state[p].attrs[500011]] for p in seats(state, root)]
                 out["deck"] = project(state, root)["deck"]
             continue
+        if msg["name"] == "GameResults":
+            won = [r["faction"] for r in msg["value"]["results"] if r["didWin"]]
+            out["winner"] = out["factions"].index(FACTIONS[won[0]]) if won else None
         apply_in_place(state, [msg])
         if msg["name"] == "StopSequence" and msg["value"]["name"].startswith("Refill"):
             refills.append(project(state, root)["deck"])

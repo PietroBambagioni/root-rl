@@ -52,6 +52,7 @@ def test_converts_a_logged_game():
     r = convert(LOG)
     assert r["map"] == "fall" and r["factions"] == ["Eyrie", "Marquise"]
     assert len(r["deck"]) == 50  # due giocatori: senza le carte Dominio
+    assert r["winner"] == 0  # l'Eyrie a 32 punti
     assert len(r["checkpoints"]) > 100
     # punti di controllo consecutivi tutti diversi (i doppioni non servono alla ricerca)
     states = [c["state"] for c in r["checkpoints"]]
