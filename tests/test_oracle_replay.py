@@ -96,6 +96,8 @@ def write_log(tmp_path, snapshot_value):
     rows = [
         line(0, "", {"name": "SerializedGameState", "value": tree("x")}),
         line(1, "p1", ev("AttributeModified", entityID="c1", attribute={"name": 500047, "value": "solo-p1"})),
+        json.dumps({"seq": 2, "request": {"Counter": 7}}),  # decisioni (T2.5c): non cambiano lo stato
+        json.dumps({"seq": 2, "response": {"counter": 7, "msg": {}}}),
         line(2, "", ev("AttributeModified", entityID="c1", attribute={"name": 500047, "value": "y"})),
         json.dumps({"seq": 3, "snapshot": tree(snapshot_value)}),
         line(3, "", ev("StartSequence", sequenceID="s", name="PlayerTurn", attributes=[])),
@@ -124,3 +126,12 @@ def test_real_game_logs_replay_exactly():
         assert results, f"{path.name}: nessuna istantanea"
         bad = [(seq, p[:3]) for seq, p in results if p]
         assert not bad, f"{path.name}: {bad[:3]}"
+
+
+def test_diff_treats_empty_list_as_absent():
+    # Le istantanee del gioco omettono gli attributi vuoti; il replay li ha come [] (T2.5b)
+    a = {"p": Entity("Player", None, attrs={500121: []})}
+    b = {"p": Entity("Player", None, attrs={})}
+    assert diff(a, b) == []
+    c = {"p": Entity("Player", None, attrs={500121: ["x"]})}
+    assert diff(c, b) == ["Player p: attributi diversi [500121]"]

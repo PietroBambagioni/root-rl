@@ -100,6 +100,21 @@ partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 
 ---
 
+### 3.1 Azioni: micro-decisioni in sequenza (decisione del 26/11/2026)
+
+Una mossa completa si costruisce con **più decisioni piccole**, come fa il gioco digitale:
+"quale azione?" → "da quale radura?" → "verso quale radura?" → "quanti guerrieri?".
+- A ogni passo il motore espone le **opzioni legali** di quella domanda, e l'agente ne sceglie una.
+- Perché: le teste della rete restano piccole, le scelte di radura sono un punteggio per nodo del
+  grafo (stessa rete su tutte le mappe e con semi casuali), e il confronto con l'oracolo si fa
+  passo per passo sulle opzioni legali (T2.5c). Alternativa scartata: un'uscita per ogni mossa
+  completa, con decine di migliaia di uscite legate a una mappa.
+- La scomposizione la scriviamo noi dalla Law, ma ricalca le domande del gioco
+  (`SelectionWithTargetsRequired`, `IntChoiceRequired`…), così le richieste registrate dall'oracolo
+  si confrontano 1:1.
+
+---
+
 ## 4. Milestone e task
 
 ### M0 — Setup ✅
@@ -123,7 +138,8 @@ partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 | [x] T2.4a | Partite solo IA, **esperimento senza codice**: `isHuman: false` al giocatore umano nel salvataggio | **No.** `TuberCanisMatch.Configure` cerca l'umano locale con `.First(...)`, va in `InvalidOperationException` e `match.start.failure`, poi **il gioco cancella il salvataggio** (backup in `extracted/t24a_backup/`) | ❌ |
 | [x] T2.4b | Mod **autoplay** + **partite in serie** + **istanze parallele** (dettagli in `docs/oracle_hooks.md`): tutti i seggi a IA (`AutoplayPatch`), avvio da modello JSON (`AutoStart`, modelli in `oracle/match_templates/`), chiusura dei risultati e partita successiva, intro saltata, una bottle per istanza (`tools/clone_oracle_bottles.sh`, `tools/run_oracle_pool.sh`). **Risultato:** 100 partite Marchesa vs Aquile in 38 min (4 istanze, ×20), 0 interventi, 0 errori della mod. Aquile 89 vittorie su 102 | 100 partite Marchesa vs Aquile senza intervento | ✅ |
 | [x] T2.5a | **Opzione B, hook**: trovare dove il motore emette i messaggi verso i client (`Canis/canis/messageRouters`, `networking`). Sono gli stessi messaggi di `displayActions`, ma per **tutti** i giocatori, umano compreso | Documento con classe/metodo e prova (log di 1 messaggio intercettato) | ❌ |
-| [x] T2.5b | Logger per partita (`oracle_logs/<gameID>.jsonl`) con **istantanee** dello stato completo del motore (`SerializeGameState(Match.Playmat, …).GetState()`) prima di ogni `PlayerTurn` e di `GameResults`; `tools/oracle_replay.py --log` le verifica. **Risultato:** partita intera (20 istantanee) ricostruita senza differenze. Il flusso senza destinatario contiene tutto: mani di tutti i giocatori e ordine del mazzo | Replay di 1 partita intera (setup compreso) dal primo all'ultimo stato senza differenze, con `oracle_replay.py` | ✅ |
+| [x] T2.5b | Logger per partita (`oracle_logs/<gameID>.jsonl`) con **istantanee** dello stato completo del motore (`SerializeGameState(Match.Playmat, …).GetState()`) prima di ogni `PlayerTurn` e di `GameResults`; `tools/oracle_replay.py --log` le verifica. **Risultato:** partita intera (20 istantanee) ricostruita senza differenze; **convalida su 100 partite: 100/100 esatte, 1.755 istantanee** (`extracted/oracle_runs/validation_20261126/`, 1 GB). Nel confronto: lista vuota ≡ attributo assente (il gioco non serializza gli attributi vuoti). Il flusso senza destinatario contiene tutto: mani di tutti i giocatori e ordine del mazzo | Replay di 1 partita intera (setup compreso) dal primo all'ultimo stato senza differenze, con `oracle_replay.py` | ✅ |
+| [ ] T2.5c | Log delle **decisioni**: per ogni scelta di ogni giocatore la richiesta (tipo, opzioni legali) e la risposta, nello stesso `.jsonl`. Punti candidati: `TuberMatch.GetPreAIDecisionAction(SelectionMessage)`, `Match.SetPlayerSelectionMessage`, `MatchThreadV2.ConsumeCounter` | In 1 partita ogni risposta ha la sua richiesta (stesso `counter`) e la risposta è tra le opzioni legali | ❌ |
 
 **Limiti dell'opzione A** (motivo dell'opzione B): (1) le azioni dell'**umano** non compaiono
 tra gli eventi, quindi di quei tratti si vede solo il prima e il dopo; (2) senza un umano il

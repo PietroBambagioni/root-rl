@@ -109,6 +109,11 @@ def apply_events(state: State, events: list[dict[str, Any]]) -> State:
     return s
 
 
+def _norm(value: Any) -> Any:
+    """Le istantanee del gioco omettono gli attributi vuoti: lista vuota ≡ attributo assente."""
+    return None if value == [] else value
+
+
 def diff(a: State, b: State) -> list[str]:
     """Differenze di stato di gioco tra due stati (ignora BOOKKEEPING e l'ordine dei figli)."""
     out = []
@@ -120,7 +125,7 @@ def diff(a: State, b: State) -> list[str]:
         if x.parent != y.parent:
             out.append(f"{x.name} {eid}: genitore diverso")
         keys = (set(x.attrs) | set(y.attrs)) - BOOKKEEPING
-        bad = sorted(k for k in keys if x.attrs.get(k) != y.attrs.get(k))
+        bad = sorted(k for k in keys if _norm(x.attrs.get(k)) != _norm(y.attrs.get(k)))
         if bad:
             out.append(f"{x.name} {eid}: attributi diversi {bad}")
     return out
@@ -161,8 +166,8 @@ def check_game_log(path: Path) -> list[tuple[int, list[str]]]:
             snap = flatten(_state_value(row["snapshot"])["entities"])
             results.append((row["seq"], diff(state, snap)))
             continue
-        if row["to"] != "":
-            continue  # copie per i singoli giocatori (eventualmente offuscate)
+        if "msg" not in row or row["to"] != "":
+            continue  # decisioni (T2.5c) e copie per i singoli giocatori (eventualmente offuscate)
         msg = row["msg"]["value"]["msg"] if row["msg"]["name"] == "SequenceMessage" else row["msg"]
         if msg["name"] == "SerializedGameState" and state is None:
             state = flatten(_state_value(msg)["entities"])
