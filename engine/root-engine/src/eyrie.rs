@@ -321,9 +321,15 @@ impl GameState {
                 } else {
                     1
                 };
-                // con un solo guerriero nella riserva il Carismatico ne piazza uno
-                let n = n.min(self.eyrie_warrior_supply(player)) as u8;
-                self.board[clearing].warriors[player] += n;
+                let placed = n.min(self.eyrie_warrior_supply(player));
+                self.board[clearing].warriors[player] += placed as u8;
+                // Law 7.7: il Carismatico con un solo guerriero nella riserva ne piazza uno e la
+                // carta non è risolta del tutto: Tumulto (come nel gioco)
+                if placed < n {
+                    let resolving = self.stack.pop();
+                    debug_assert!(matches!(resolving, Some(Step::DecreeResolve { .. })));
+                    self.turmoil(player);
+                }
             }
             DecreeAction::Move => self.stack.push(Step::MoveDestination {
                 player,
@@ -396,7 +402,7 @@ impl GameState {
 mod tests {
     use std::sync::Arc;
 
-    use super::{DecreeAction, DecreeCard, Leader, LEADERS};
+    use super::{DecreeAction, DecreeCard, Leader, LEADERS, WARRIORS};
     use crate::board::BuildingKind;
     use crate::cards::CardDb;
     use crate::faction::Faction;
@@ -643,6 +649,37 @@ mod tests {
         assert_eq!(g.hand(1).len(), hand + 1);
         // usato una volta: si torna al seme della prossima carta
         assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Mouse)]);
+    }
+
+    #[test]
+    fn charismatic_short_of_warriors_places_one_and_falls_into_turmoil() {
+        let mut g = eyrie_daylight(
+            Leader::Charismatic,
+            "mouse_favorofthemice",
+            DecreeAction::Move,
+        );
+        // un solo guerriero nella riserva
+        let extra = g.eyrie_warrior_supply(1) as u8 - 1;
+        g.board[5].warriors[1] += extra;
+        let on_map = |g: &GameState| {
+            g.board()
+                .iter()
+                .map(|c| u32::from(c.warriors[1]))
+                .sum::<u32>()
+        };
+        assert_eq!(on_map(&g), WARRIORS as u32 - 1);
+        g.apply(Action::Button(0)).unwrap();
+        g.apply(Action::Suit(Suit::Bird)).unwrap();
+        g.apply(Action::Clearing(2)).unwrap();
+        assert_eq!(on_map(&g), WARRIORS as u32);
+        assert_eq!(g.leader(1), None);
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision {
+                question: Question::Leader(_),
+                ..
+            }
+        ));
     }
 
     #[test]
