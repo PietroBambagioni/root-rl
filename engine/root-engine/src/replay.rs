@@ -84,7 +84,7 @@ pub(crate) struct Replay {
 
 /// Punto di controllo mancato: lo stato del motore più vicino e, se lungo la ricerca la
 /// partita è finita, il vincitore.
-/// Punti di controllo consecutivi che si possono saltare.
+/// Punti di controllo consecutivi che si possono saltare (in avanti o tornando indietro).
 const MAX_SKIPPED: usize = 2;
 
 struct Miss {
@@ -444,27 +444,38 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
         .chain(r.refills.iter().cloned())
         .collect();
     let mut nodes = vec![Node { game, shuffle: 0 }];
+    // nodi da cui è partita la ricerca di ciascun punto di controllo (per tornare indietro)
+    let mut starts: Vec<Option<Vec<Node>>> = vec![None; r.checkpoints.len()];
     let mut skipped = Vec::new();
     let mut k = 0;
     while k < r.checkpoints.len() {
         let cp = &r.checkpoints[k];
+        starts[k] = Some(nodes.clone());
         match search(nodes.clone(), &cp.state, &shuffles) {
             Ok(found) => nodes = found,
             Err(miss) => {
                 // il gioco a volte chiede in un punto in cui il motore non si ferma (es. una
                 // conferma dopo lo scarto, una scelta con una sola opzione): si salta se uno dei
-                // punti successivi si raggiunge
-                let ahead = (1..=MAX_SKIPPED).find_map(|j| {
-                    let next = r.checkpoints.get(k + j)?;
-                    search(nodes.clone(), &next.state, &shuffles)
-                        .ok()
-                        .map(|found| (j, found))
-                });
-                match ahead {
-                    Some((j, found)) => {
-                        skipped.extend(r.checkpoints[k..k + j].iter().map(|c| c.seq));
+                // punti successivi si raggiunge. Un punto così a volte si raggiunge per una strada
+                // sbagliata ma compatibile (es. una battaglia senza colpi): allora si riparte da
+                // prima di quel punto, saltandolo.
+                let detour = (1..=MAX_SKIPPED)
+                    .flat_map(|n| (0..=n).map(move |back| (back, n - back)))
+                    .find_map(|(back, ahead)| {
+                        let from = starts.get(k.checked_sub(back)?)?.as_ref()?;
+                        let target = r.checkpoints.get(k + ahead)?;
+                        let found = search(from.clone(), &target.state, &shuffles).ok()?;
+                        Some((back, ahead, found))
+                    });
+                match detour {
+                    Some((back, ahead, found)) => {
+                        skipped.extend(r.checkpoints[k - back..k + ahead].iter().map(|c| c.seq));
+                        // i punti saltati all'indietro erano sulla strada sbagliata
+                        for s in &mut starts[k - back + 1..=k] {
+                            *s = None;
+                        }
                         nodes = found;
-                        k += j;
+                        k += ahead;
                     }
                     // Law 3.1: il motore chiude appena si arriva a 30, il gioco finisce prima
                     // l'azione in corso; i punti successivi non contano se il vincitore è lo
