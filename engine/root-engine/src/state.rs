@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
-use crate::eyrie::{EyrieState, Leader};
+use crate::eyrie::DECREE_COLUMNS;
+use crate::eyrie::{DecreeAction, DecreeCard, EyrieState, Leader};
 use crate::faction::Faction;
-use crate::map::Map;
+use crate::map::{Map, Suit};
 use crate::marquise;
 use crate::rng::Rng;
 
@@ -62,6 +63,8 @@ pub enum Question {
     Player(Vec<usize>),
     /// Scegli un leader dell'Eyrie (Law 7.3.3, 7.7.3).
     Leader(Vec<Leader>),
+    /// Scegli una colonna del Decreto (Law 7.4.2).
+    Column(Vec<DecreeAction>),
     /// Scegli il tipo del prossimo pezzo da togliere.
     Piece(Vec<Piece>),
     /// Scegli una carta dalla mano tra queste; se `optional`, si può anche passare.
@@ -104,6 +107,7 @@ pub enum Action {
     Number(u32),
     Player(usize),
     Leader(Leader),
+    Column(DecreeAction),
     Piece(Piece),
     Card(CardId),
     /// Rinuncia a una scelta facoltativa.
@@ -263,6 +267,22 @@ pub(crate) enum Step {
     },
     /// Law 7.3.3: scelta del leader.
     EyrieLeader {
+        player: usize,
+    },
+    /// Law 7.4.2: carta da aggiungere al Decreto (la prima obbligatoria, la seconda no;
+    /// al massimo un uccello).
+    DecreeAdd {
+        player: usize,
+        first: bool,
+        bird_added: bool,
+    },
+    DecreeAddColumn {
+        player: usize,
+        card: CardId,
+        first: bool,
+    },
+    /// Law 7.4.3: nuovo posatoio se non ce n'è nessuno sulla mappa.
+    EyrieNewRoost {
         player: usize,
     },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
@@ -488,6 +508,10 @@ impl GameState {
                 question: Question::Leader(l),
                 ..
             } => l.iter().copied().map(Action::Leader).collect(),
+            Pending::Decision {
+                question: Question::Column(c),
+                ..
+            } => c.iter().copied().map(Action::Column).collect(),
             Pending::Decision {
                 question: Question::Piece(p),
                 ..
@@ -729,6 +753,36 @@ impl GameState {
             (Some(Step::EyrieCorner { player }), Action::Clearing(c)) => {
                 self.place_eyrie_start(player, c);
                 self.stack.push(Step::EyrieLeader { player });
+            }
+            (Some(Step::DecreeAdd { player, first, .. }), Action::Card(card)) => {
+                self.stack.push(Step::DecreeAddColumn {
+                    player,
+                    card,
+                    first,
+                })
+            }
+            (Some(Step::DecreeAdd { .. }), Action::Pass) => {}
+            (
+                Some(Step::DecreeAddColumn {
+                    player,
+                    card,
+                    first,
+                }),
+                Action::Column(column),
+            ) => {
+                self.players[player].hand.retain(|&c| c != card);
+                self.eyrie_mut(player).decree[column as usize].push(DecreeCard::Card(card));
+                if first {
+                    let bird_added = self.cards.cards[usize::from(card)].suit == Suit::Bird;
+                    self.stack.push(Step::DecreeAdd {
+                        player,
+                        first: false,
+                        bird_added,
+                    });
+                }
+            }
+            (Some(Step::EyrieNewRoost { player }), Action::Clearing(c)) => {
+                self.place_new_roost(player, c);
             }
             (Some(Step::EyrieLeader { player }), Action::Leader(leader)) => {
                 self.choose_leader(player, leader);
@@ -1104,6 +1158,41 @@ impl GameState {
                         };
                     }
                 }
+                Step::DecreeAdd {
+                    player,
+                    first,
+                    bird_added,
+                } => {
+                    let cards = self.decree_add_options(player, bird_added);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: !first,
+                            },
+                        };
+                    }
+                }
+                Step::DecreeAddColumn { player, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Column(DECREE_COLUMNS.to_vec()),
+                    };
+                }
+                Step::EyrieNewRoost { player } => {
+                    let options = self.new_roost_options(player);
+                    if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(options),
+                        };
+                    }
+                }
                 Step::EyrieLeader { player } => {
                     return Pending::Decision {
                         player,
@@ -1179,6 +1268,20 @@ impl GameState {
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.4: un legno per segheria
                         self.start_placement(player, marquise::Placement::Wood);
+                    }
+                    if self.players[player].faction == Faction::Eyrie {
+                        // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)
+                        self.stack.extend([
+                            Step::EyrieNewRoost { player },
+                            Step::DecreeAdd {
+                                player,
+                                first: true,
+                                bird_added: false,
+                            },
+                        ]);
+                        if self.players[player].hand.is_empty() {
+                            self.stack.push(Step::Draw { player, n: 1 });
+                        }
                     }
                 }
                 Step::Evening => {
