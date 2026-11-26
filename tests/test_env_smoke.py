@@ -60,3 +60,15 @@ def test_rewards_go_to_the_winner():
     if winner is None:
         pytest.skip("partita troncata")
     assert final[f"player_{winner}"] == 1.0 and sum(final.values()) == 0.0
+
+
+def test_random_suits_change_the_observed_clearings():
+    # Law A.1: semi dai segnalini mescolati; le prime 3 colonne delle radure sono il seme
+    def suits(seed: int, random_suits: bool) -> np.ndarray:
+        env = RootEnv(random_suits=random_suits)
+        env.reset(seed=seed)
+        return env.observe(env.agent_selection)["clearings"][:, :3]
+
+    assert (suits(1, True).sum(axis=0) == 4).all()
+    assert not np.array_equal(suits(1, True), suits(2, True))
+    assert np.array_equal(suits(1, False), suits(2, False))

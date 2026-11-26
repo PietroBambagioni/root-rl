@@ -22,6 +22,9 @@ pub struct Config {
     /// Una fazione per seggio, in ordine di turno. Law 5.1.1: da 2 a 5 giocatori (base).
     pub factions: Vec<Faction>,
     pub seed: u64,
+    /// Law A.1: semi delle radure dai 12 segnalini mescolati, coprendo quelli stampati. Sempre
+    /// così sulle mappe senza semi stampati (Inverno).
+    pub random_suits: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,7 +148,28 @@ pub enum Chance {
     RandomCard {
         cards: usize,
     },
+    /// Law A.1: i segnalini seme mescolati, uno per radura (`ChanceOutcome::Permutation`:
+    /// la radura i riceve il segnalino perm[i] di `SUIT_MARKERS`).
+    SuitMarkers {
+        clearings: usize,
+    },
 }
+
+/// I 12 segnalini seme: 4 volpi, 4 conigli, 4 topi.
+pub const SUIT_MARKERS: [Suit; 12] = [
+    Suit::Fox,
+    Suit::Fox,
+    Suit::Fox,
+    Suit::Fox,
+    Suit::Rabbit,
+    Suit::Rabbit,
+    Suit::Rabbit,
+    Suit::Rabbit,
+    Suit::Mouse,
+    Suit::Mouse,
+    Suit::Mouse,
+    Suit::Mouse,
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChanceOutcome {
@@ -297,6 +321,8 @@ pub(crate) enum Step {
         player: usize,
         card: CardId,
     },
+    /// Law A.1: semi casuali, prima di tutto il resto del setup.
+    SuitMarkers,
     ShuffleDeck,
     DealStartingHands,
     /// Law 7.3.2: angolo iniziale dell'Eyrie (si chiede solo se c'è scelta, come nel gioco).
@@ -378,7 +404,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 51;
+    pub(crate) const KINDS: usize = 52;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -412,6 +438,7 @@ impl Step {
             Step::OverworkCard { .. } => (25, [None, None]),
             Step::OverworkClearing { .. } => (26, [None, None]),
             Step::ShuffleDeck => (27, [None, None]),
+            Step::SuitMarkers => (51, [None, None]),
             Step::DealStartingHands => (28, [None, None]),
             Step::EyrieCorner { .. } => (29, [None, None]),
             Step::EyrieLeader { .. } => (30, [None, None]),
@@ -521,6 +548,10 @@ impl GameState {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
+        let random_suits = config.random_suits || map.clearings.iter().any(|c| c.suit.is_none());
+        if random_suits && map.clearings.len() != SUIT_MARKERS.len() {
+            return Err(EngineError::InvalidConfig);
+        }
         let deck = (0..cards.cards.len())
             .filter(|&i| n > 2 || !cards.cards[i].dominance)
             .map(|i| i as CardId)
@@ -557,6 +588,9 @@ impl GameState {
             // segnaposto, sostituito subito da advance()
             pending: Pending::Chance(Chance::Shuffle { cards: 0 }),
         };
+        if random_suits {
+            state.stack.push(Step::SuitMarkers);
+        }
         state.pending = state.advance();
         Ok(state)
     }
@@ -1156,6 +1190,10 @@ impl GameState {
                 let n = *cards as u64;
                 Ok(ChanceOutcome::Index(self.rng.below(n) as usize))
             }
+            Pending::Chance(Chance::SuitMarkers { clearings }) => {
+                let n = *clearings;
+                Ok(ChanceOutcome::Permutation(self.rng.permutation(n)))
+            }
             Pending::Decision { .. } | Pending::GameOver { .. } => {
                 Err(EngineError::NoPendingChance)
             }
@@ -1190,6 +1228,15 @@ impl GameState {
                     unreachable!("carta a caso in attesa senza il passo StealCard");
                 };
                 self.steal_card(player, from, i);
+            }
+            (Chance::SuitMarkers { clearings }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *clearings) =>
+            {
+                let map = Arc::make_mut(&mut self.map);
+                for (clearing, &marker) in map.clearings.iter_mut().zip(&perm) {
+                    clearing.suit = Some(SUIT_MARKERS[marker]);
+                }
+                self.stack.pop();
             }
             _ => return Err(EngineError::InvalidOutcome),
         }
@@ -1447,6 +1494,11 @@ impl GameState {
                         player,
                         question: Question::Clearing(self.spare_crafter_clearings(player)),
                     };
+                }
+                Step::SuitMarkers => {
+                    return Pending::Chance(Chance::SuitMarkers {
+                        clearings: self.map.clearings.len(),
+                    });
                 }
                 Step::ShuffleDeck => {
                     return Pending::Chance(Chance::Shuffle {

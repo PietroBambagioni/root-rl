@@ -345,6 +345,8 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
                 Some(next)
             })
             .collect(),
+        // i log dell'oracolo sono su mappe con i semi stampati (Config::random_suits = false)
+        Pending::Chance(Chance::SuitMarkers { .. }) => unreachable!("semi casuali in un replay"),
         Pending::Chance(Chance::Shuffle { cards }) => {
             // un rimescolamento che il gioco non ha ancora fatto (vedi `distance`): l'ordine non
             // si conosce, se ne prende uno qualsiasi
@@ -447,6 +449,7 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
     let config = Config {
         factions: r.factions.iter().map(|f| faction(f)).collect(),
         seed: 0,
+        random_suits: false,
     };
     let game =
         GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
@@ -531,6 +534,7 @@ mod tests {
         let config = Config {
             factions: vec![Faction::Eyrie, Faction::Marquise],
             seed,
+            random_suits: false,
         };
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
         let mut pick = Rng::new(seed);

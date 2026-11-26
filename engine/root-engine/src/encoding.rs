@@ -303,6 +303,7 @@ mod tests {
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Eyrie],
             seed,
+            random_suits: false,
         };
         GameState::new(map, cards, config).unwrap()
     }

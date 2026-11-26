@@ -435,6 +435,7 @@ mod tests {
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Generic],
             seed: 1,
+            random_suits: false,
         };
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
         let outcome = g.sample_chance().unwrap();

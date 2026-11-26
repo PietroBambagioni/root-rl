@@ -24,9 +24,17 @@ struct Game {
 #[pymethods]
 impl Game {
     /// `map_json` e `cards_json` sono il contenuto di `data/maps/<mappa>.json` e
-    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie").
+    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie");
+    /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1).
     #[new]
-    fn new(map_json: &str, cards_json: &str, factions: Vec<String>, seed: u64) -> PyResult<Self> {
+    #[pyo3(signature = (map_json, cards_json, factions, seed, random_suits = false))]
+    fn new(
+        map_json: &str,
+        cards_json: &str,
+        factions: Vec<String>,
+        seed: u64,
+        random_suits: bool,
+    ) -> PyResult<Self> {
         let map = Map::from_json(map_json).map_err(value_error)?;
         let cards = CardDb::from_json(cards_json).map_err(value_error)?;
         let factions = factions
@@ -39,7 +47,11 @@ impl Game {
                 ))),
             })
             .collect::<PyResult<Vec<_>>>()?;
-        let config = Config { factions, seed };
+        let config = Config {
+            factions,
+            seed,
+            random_suits,
+        };
         let g = GameState::new(Arc::new(map), Arc::new(cards), config).map_err(value_error)?;
         Ok(Self { g })
     }

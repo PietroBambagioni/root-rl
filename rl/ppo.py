@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 @dataclass
 class Config:
     map_name: str = "fall"
+    random_suits: bool = False  # Law A.1: semi delle radure casuali a ogni partita
     envs: int = 64
     steps: int = 128  # decisioni per partita parallela in ogni raccolta
     iterations: int = 500
@@ -56,8 +57,8 @@ class Config:
     seed: int = 0
 
 
-def new_game(map_json: str, cards_json: str, seed: int) -> root_rs.Game:
-    game = root_rs.Game(map_json, cards_json, list(FACTIONS), seed)
+def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False) -> root_rs.Game:
+    game = root_rs.Game(map_json, cards_json, list(FACTIONS), seed, random_suits)
     game.resolve_chances()
     return game
 
@@ -134,7 +135,7 @@ class SelfPlay:
         self.finished: list[tuple[int | None, int]] = []  # (vincitore, decisioni)
 
     def _new(self) -> root_rs.Game:
-        return new_game(self.map_json, self.cards_json, int(self.rng.integers(2**63)))
+        return new_game(self.map_json, self.cards_json, int(self.rng.integers(2**63)), self.cfg.random_suits)
 
     @torch.no_grad()
     def collect(self, model: Policy) -> dict[str, np.ndarray]:
@@ -250,7 +251,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
     for seat in range(len(FACTIONS)):
         rng, score = np.random.default_rng(seed + seat), 0.0
         for n in range(games):
-            g = new_game(map_json, cards_json, seed + n)
+            g = new_game(map_json, cards_json, seed + n, cfg.random_suits)
             for _ in range(cfg.max_decisions):
                 if g.winner is not None:
                     break
@@ -303,7 +304,11 @@ def load(path: Path) -> tuple[Policy, Config]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for name, field in Config.__dataclass_fields__.items():
-        parser.add_argument(f"--{name.replace('_', '-')}", type=type(field.default), default=field.default)
+        flag = f"--{name.replace('_', '-')}"
+        if isinstance(field.default, bool):
+            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=field.default)
+        else:
+            parser.add_argument(flag, type=type(field.default), default=field.default)
     parser.add_argument("--out", type=Path, default=None)
     args = vars(parser.parse_args())
     out = args.pop("out") or ROOT / "checkpoints" / f"ppo_seed{args['seed']}"

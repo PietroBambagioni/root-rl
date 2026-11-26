@@ -18,6 +18,8 @@ fn marquise_vs_eyrie_random_games_finish_cleanly() {
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Eyrie],
             seed,
+            // metà delle partite con i semi casuali (Law A.1)
+            random_suits: seed % 2 == 1,
         };
         let mut g = GameState::new(map.clone(), cards.clone(), config).unwrap();
         let mut pick = Rng::new(seed ^ 0x9e37);
@@ -61,6 +63,7 @@ fn no_menu_button_can_be_undone_with_pass() {
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Eyrie],
             seed,
+            random_suits: false,
         };
         let mut g = GameState::new(map.clone(), cards.clone(), config).unwrap();
         let mut pick = Rng::new(seed ^ 0x51);

@@ -21,11 +21,12 @@ class RootEnv(AECEnv):
     metadata = {"name": "root_v0", "is_parallelizable": False}
 
     def __init__(self, map_name: str = "fall", factions: tuple[str, ...] = ("marquise", "eyrie"),
-                 max_steps: int = 10_000):
+                 max_steps: int = 10_000, random_suits: bool = False):
         super().__init__()
         self._map_json = (DATA / "maps" / f"{map_name}.json").read_text()
         self._cards_json = (DATA / "cards" / "base.json").read_text()
         self._factions = list(factions)
+        self._random_suits = random_suits  # Law A.1: semi delle radure dai segnalini mescolati
         self.max_steps = max_steps
         self.possible_agents = [f"player_{i}" for i in range(len(factions))]
         self.game = self._new_game(0)
@@ -42,7 +43,7 @@ class RootEnv(AECEnv):
         self.action_spaces = {a: spaces.Discrete(n) for a in self.possible_agents}
 
     def _new_game(self, seed: int) -> root_rs.Game:
-        game = root_rs.Game(self._map_json, self._cards_json, self._factions, seed)
+        game = root_rs.Game(self._map_json, self._cards_json, self._factions, seed, self._random_suits)
         game.resolve_chances()
         return game
 

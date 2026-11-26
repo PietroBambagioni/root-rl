@@ -18,6 +18,7 @@ pub(crate) fn game(players: usize) -> GameState {
         Config {
             factions: vec![Faction::Generic; players],
             seed: 1,
+            random_suits: false,
         },
     )
     .unwrap();

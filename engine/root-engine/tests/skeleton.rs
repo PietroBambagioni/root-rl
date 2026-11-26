@@ -24,6 +24,7 @@ fn config(players: usize, seed: u64) -> Config {
     Config {
         factions: vec![Faction::Generic; players],
         seed,
+        random_suits: false,
     }
 }
 
@@ -186,4 +187,77 @@ fn all_four_maps_load() {
         let corners: Vec<usize> = (0..12).filter(|&c| m.clearings[c].corner).collect();
         assert_eq!(paired, corners, "{name}");
     }
+}
+
+fn suit_counts(g: &GameState) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for c in &g.map().clearings {
+        counts[c.suit.expect("ogni radura ha un seme") as usize] += 1;
+    }
+    counts
+}
+
+#[test]
+fn random_suits_come_from_the_shuffled_markers() {
+    // Law A.1: 12 segnalini (4 per seme) mescolati, uno per radura, prima del resto del setup
+    let config = Config {
+        random_suits: true,
+        ..config(2, 7)
+    };
+    let mut g = GameState::new(fall(), base_deck(), config).unwrap();
+    assert_eq!(
+        g.pending(),
+        &Pending::Chance(Chance::SuitMarkers { clearings: 12 })
+    );
+    let perm: Vec<usize> = (0..12).rev().collect();
+    g.resolve_chance(ChanceOutcome::Permutation(perm)).unwrap();
+    // la radura 0 riceve l'ultimo segnalino (un topo), la 11 il primo (una volpe)
+    assert_eq!(g.map().clearings[0].suit, Some(Suit::Mouse));
+    assert_eq!(g.map().clearings[11].suit, Some(Suit::Fox));
+    assert_eq!(suit_counts(&g), [4, 4, 4]);
+    // poi il setup di sempre: il mescolamento del mazzo
+    assert!(matches!(
+        g.pending(),
+        Pending::Chance(Chance::Shuffle { .. })
+    ));
+    // la mappa condivisa non cambia
+    assert_eq!(fall().clearings[0].suit, Some(Suit::Fox));
+}
+
+#[test]
+fn random_suits_differ_between_seeds_and_printed_ones_stay_otherwise() {
+    let suits = |seed: u64| {
+        let config = Config {
+            random_suits: true,
+            ..config(2, seed)
+        };
+        let mut g = GameState::new(fall(), base_deck(), config).unwrap();
+        roll(&mut g);
+        assert_eq!(suit_counts(&g), [4, 4, 4]);
+        g.map().clearings.iter().map(|c| c.suit).collect::<Vec<_>>()
+    };
+    assert_ne!(suits(1), suits(2));
+    let g = new_game(2, 1);
+    assert!(matches!(
+        g.pending(),
+        Pending::Chance(Chance::Shuffle { .. })
+    ));
+    assert_eq!(g.map(), &*fall());
+}
+
+#[test]
+fn maps_without_printed_suits_always_use_the_markers() {
+    // Law A.1: sull'Inverno non ci sono semi stampati
+    let winter = Arc::new(Map::from_json(&data("maps/winter.json")).unwrap());
+    let mut g = GameState::new(winter, base_deck(), config(2, 3)).unwrap();
+    assert_eq!(
+        g.pending(),
+        &Pending::Chance(Chance::SuitMarkers { clearings: 12 })
+    );
+    assert_eq!(
+        g.resolve_chance(ChanceOutcome::Permutation(vec![0; 12])),
+        Err(EngineError::InvalidOutcome)
+    );
+    roll(&mut g);
+    assert_eq!(suit_counts(&g), [4, 4, 4]);
 }
