@@ -175,7 +175,7 @@ Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quin
 ### M4 — Reinforcement learning
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| [ ] T4.1 | Baseline: Random, Greedy e, via ponte socket nella mod `oracle/RootOracle` (hook su `GetPreAIDecisionAction`) o regole Clockwork, IA ufficiali/Rootbot; arena con win-rate per seggio e Elo | Greedy batte Random > 90% su entrambi i seggi | ✅ |
+| [x] T4.1 | Baseline: Random, Greedy e, via ponte socket nella mod `oracle/RootOracle` (hook su `GetPreAIDecisionAction`) o regole Clockwork, IA ufficiali/Rootbot; arena con win-rate per seggio e Elo (`rl/baselines.py`, `rl/arena.py`: Greedy batte Random 97,0% come Marquise e 98,5% come Eyrie su 200 partite/seggio, +649 Elo) | Greedy batte Random > 90% su entrambi i seggi | ✅ |
 | [ ] T4.2 | PPO MVP Marchesa vs Aquile (GNN sulle radure con matrice d'adiacenza per osservazione, embedding di fazione, maschera, shaping potential-based con bootstrap anche su troncamento `max_decisions`); Autunno, poi semi casuali e 4 mappe | Batte Greedy > 60% su entrambi i seggi, su 3 seed, **anche con semi casuali** | ⚠️ |
 | [ ] T4.3 | League (snapshot passati + bot fissi + warm-start opzionale con Behavioral Cloning dai log dell'oracolo), logging TensorBoard | Elo monotono su 3 seed | ⚠️ |
 | [ ] T4.4 | Estensione a più fazioni e 3–5 giocatori (reward basato sul piazzamento) | Batte i Rootbot "Normal" in partite a 4 | ⚠️ |
