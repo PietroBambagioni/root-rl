@@ -83,6 +83,10 @@ pub enum Button {
     March,
     /// Law 6.5.3
     Recruit,
+    /// Law 6.5.4
+    Build,
+    /// Law 6.5.5: Straordinari.
+    Overwork,
     /// Law 6.5: spendi un uccello per un'azione in più.
     SpendBird,
 }
@@ -219,6 +223,27 @@ pub(crate) enum Step {
     /// Law 6.5: spendi un uccello per un'azione in più.
     SpendBird {
         player: usize,
+    },
+    /// Law 6.5.4: radura, poi tipo di edificio, poi (se conta) da dove togliere il legno.
+    MarquiseBuildClearing {
+        player: usize,
+    },
+    MarquiseBuildKind {
+        player: usize,
+        clearing: usize,
+    },
+    MarquisePayWood {
+        player: usize,
+        clearing: usize,
+        left: u8,
+    },
+    /// Law 6.5.5: carta da spendere, poi radura con segheria del suo seme.
+    OverworkCard {
+        player: usize,
+    },
+    OverworkClearing {
+        player: usize,
+        card: CardId,
     },
     ShuffleDeck,
     DealStartingHands,
@@ -469,7 +494,14 @@ impl GameState {
                     // finita l'azione si torna al menu del Giorno
                     self.stack.push(Step::Daylight);
                 }
-                if matches!(button, Button::Battle | Button::March | Button::Recruit) {
+                if matches!(
+                    button,
+                    Button::Battle
+                        | Button::March
+                        | Button::Recruit
+                        | Button::Build
+                        | Button::Overwork
+                ) {
                     self.turn_state.actions -= 1;
                     self.turn_state.acted = true;
                 }
@@ -502,6 +534,8 @@ impl GameState {
                         self.start_placement(player, marquise::Placement::Warrior);
                     }
                     Button::SpendBird => self.stack.push(Step::SpendBird { player }),
+                    Button::Build => self.stack.push(Step::MarquiseBuildClearing { player }),
+                    Button::Overwork => self.stack.push(Step::OverworkCard { player }),
                 }
             }
             (Some(Step::ActivateDominance { player }), Action::Card(card)) => {
@@ -517,6 +551,38 @@ impl GameState {
                 self.players[player].hand.push(target);
             }
             (Some(Step::MoveOrigin { .. }), Action::Pass) => {}
+            (Some(Step::MarquiseBuildClearing { player }), Action::Clearing(clearing)) => {
+                self.stack
+                    .push(Step::MarquiseBuildKind { player, clearing });
+            }
+            (
+                Some(Step::MarquiseBuildKind { player, clearing }),
+                Action::Piece(Piece::Building(kind)),
+            ) => self.build(player, clearing, kind),
+            (
+                Some(Step::MarquisePayWood {
+                    player,
+                    clearing,
+                    left,
+                }),
+                Action::Clearing(source),
+            ) => {
+                self.remove_wood(player, source);
+                if left > 1 {
+                    self.stack.push(Step::MarquisePayWood {
+                        player,
+                        clearing,
+                        left: left - 1,
+                    });
+                }
+            }
+            (Some(Step::OverworkCard { player }), Action::Card(card)) => {
+                self.stack.push(Step::OverworkClearing { player, card });
+            }
+            (Some(Step::OverworkClearing { player, card }), Action::Clearing(c)) => {
+                self.play_card(player, card);
+                self.place_one(player, marquise::Placement::Wood, c);
+            }
             (Some(Step::SpendBird { player }), Action::Card(card)) => {
                 self.play_card(player, card);
                 self.turn_state.actions += 1;
@@ -777,6 +843,50 @@ impl GameState {
                     return Pending::Decision {
                         player,
                         question: Question::Clearing(self.placement_options(player, what, &placed)),
+                    };
+                }
+                Step::MarquiseBuildClearing { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.build_clearings(player)),
+                    };
+                }
+                Step::MarquiseBuildKind { player, clearing } => {
+                    let kinds = self.buildable_kinds(player, clearing);
+                    return Pending::Decision {
+                        player,
+                        question: Question::Piece(kinds.into_iter().map(Piece::Building).collect()),
+                    };
+                }
+                Step::MarquisePayWood {
+                    player,
+                    clearing,
+                    left,
+                } => {
+                    let choices = self.wood_payment_choices(player, clearing, left);
+                    if choices.is_empty() {
+                        self.stack.pop();
+                        self.pay_wood_auto(player, clearing, left);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(choices),
+                        };
+                    }
+                }
+                Step::OverworkCard { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.overwork_cards(player),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::OverworkClearing { player, card } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.overwork_clearings(player, card)),
                     };
                 }
                 Step::SpendBird { player } => {

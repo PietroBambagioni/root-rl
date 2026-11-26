@@ -11,6 +11,14 @@ const WOOD: usize = 8;
 /// Bonus di pesca del tracciato dei reclutatori (scheda della fazione, dati del gioco):
 /// lo spazio i si scopre quando ci sono più di i reclutatori sulla mappa.
 const RECRUITER_DRAW: [u8; 6] = [0, 0, 1, 0, 1, 0];
+/// Tracciati degli edifici (Law 6.5.4.II–III, scheda della fazione; valori dai dati del gioco).
+/// L'indice è il numero di edifici di quel tipo già sulla mappa.
+const BUILD_COST: [u8; 6] = [0, 1, 2, 3, 3, 4];
+const SAWMILL_VP: [u8; 6] = [0, 1, 2, 3, 4, 5];
+const WORKSHOP_VP: [u8; 6] = [0, 2, 2, 3, 4, 5];
+const RECRUITER_VP: [u8; 6] = [0, 1, 2, 3, 3, 4];
+/// Edifici iniziali, nell'ordine dei bottoni del gioco.
+const BUILDING_KINDS: [BuildingKind; 3] = STARTING_BUILDINGS;
 
 /// Cosa piazza `Step::MarquisePlace`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,11 +191,166 @@ impl GameState {
             {
                 buttons.push(Button::Recruit);
             }
+            if !self.build_clearings(player).is_empty() {
+                buttons.push(Button::Build);
+            }
+            if !self.overwork_cards(player).is_empty() {
+                buttons.push(Button::Overwork);
+            }
         }
         if !self.bird_cards(player).is_empty() {
             buttons.push(Button::SpendBird);
         }
         buttons
+    }
+
+    fn wood_in(&self, player: usize, clearing: usize) -> u8 {
+        self.board[clearing]
+            .tokens
+            .iter()
+            .filter(|t| t.owner == player && t.kind == TokenKind::Wood)
+            .count() as u8
+    }
+
+    /// Law 6.5.4.II: la radura scelta e quelle collegate attraverso radure governate.
+    fn ruled_component(&self, player: usize, start: usize) -> Vec<usize> {
+        let mut seen = vec![false; self.board.len()];
+        let mut todo = vec![start];
+        seen[start] = true;
+        while let Some(c) = todo.pop() {
+            for &n in &self.map.adjacent[c] {
+                if !seen[n] && self.board[n].ruler() == Some(player) {
+                    seen[n] = true;
+                    todo.push(n);
+                }
+            }
+        }
+        (0..self.board.len()).filter(|&c| seen[c]).collect()
+    }
+
+    fn reachable_wood(&self, player: usize, clearing: usize) -> usize {
+        self.ruled_component(player, clearing)
+            .into_iter()
+            .map(|c| usize::from(self.wood_in(player, c)))
+            .sum()
+    }
+
+    /// Prossimo spazio del tracciato: None se il tracciato è vuoto (6 edifici sulla mappa).
+    fn next_track_space(&self, player: usize, kind: BuildingKind) -> Option<usize> {
+        let on_map = self.buildings_on_map(player, kind);
+        (on_map < BUILD_COST.len()).then_some(on_map)
+    }
+
+    /// Law 6.5.4.I: tipi che si possono costruire nella radura (tracciato e legno).
+    pub(crate) fn buildable_kinds(&self, player: usize, clearing: usize) -> Vec<BuildingKind> {
+        let wood = self.reachable_wood(player, clearing);
+        BUILDING_KINDS
+            .into_iter()
+            .filter(|&k| {
+                self.next_track_space(player, k)
+                    .is_some_and(|i| usize::from(BUILD_COST[i]) <= wood)
+            })
+            .collect()
+    }
+
+    /// Law 6.5.4.I: radure governate con uno spazio libero e qualcosa di costruibile.
+    pub(crate) fn build_clearings(&self, player: usize) -> Vec<usize> {
+        (0..self.board.len())
+            .filter(|&c| self.board[c].ruler() == Some(player) && self.free_slots(c) > 0)
+            .filter(|&c| !self.buildable_kinds(player, c).is_empty())
+            .collect()
+    }
+
+    /// Law 6.5.4.II–III: piazza l'edificio, segna i punti dello spazio scoperto e avvia il
+    /// pagamento del legno.
+    pub(crate) fn build(&mut self, player: usize, clearing: usize, kind: BuildingKind) {
+        let Some(space) = self.next_track_space(player, kind) else {
+            unreachable!("tipo offerto con il tracciato vuoto");
+        };
+        let vp = match kind {
+            BuildingKind::Sawmill => SAWMILL_VP[space],
+            BuildingKind::Workshop => WORKSHOP_VP[space],
+            BuildingKind::Recruiter => RECRUITER_VP[space],
+        };
+        // piazzare prima di pagare non cambia le radure governate: l'edificio rafforza solo
+        // il governo della radura scelta
+        let cost = BUILD_COST[space];
+        self.place_building(player, kind, clearing);
+        self.score(player, u32::from(vp));
+        if cost > 0 {
+            self.stack.push(Step::MarquisePayWood {
+                player,
+                clearing,
+                left: cost,
+            });
+        }
+    }
+
+    /// Radure da cui togliere il prossimo legno; vuoto se la scelta non conta (si tolgono
+    /// tutti i legni raggiungibili, o sono tutti in una radura).
+    pub(crate) fn wood_payment_choices(
+        &self,
+        player: usize,
+        clearing: usize,
+        left: u8,
+    ) -> Vec<usize> {
+        let sources: Vec<usize> = self
+            .ruled_component(player, clearing)
+            .into_iter()
+            .filter(|&c| self.wood_in(player, c) > 0)
+            .collect();
+        let total: usize = sources
+            .iter()
+            .map(|&c| usize::from(self.wood_in(player, c)))
+            .sum();
+        if total <= usize::from(left) || sources.len() == 1 {
+            Vec::new()
+        } else {
+            sources
+        }
+    }
+
+    pub(crate) fn remove_wood(&mut self, player: usize, clearing: usize) {
+        let tokens = &mut self.board[clearing].tokens;
+        let Some(i) = tokens
+            .iter()
+            .position(|t| t.owner == player && t.kind == TokenKind::Wood)
+        else {
+            unreachable!("legno tolto da una radura che non ne ha");
+        };
+        tokens.remove(i);
+    }
+
+    /// Paga senza chiedere: tutto il legno raggiungibile o `left` legni dall'unica radura.
+    pub(crate) fn pay_wood_auto(&mut self, player: usize, clearing: usize, left: u8) {
+        let mut left = left;
+        for c in self.ruled_component(player, clearing) {
+            while left > 0 && self.wood_in(player, c) > 0 {
+                self.remove_wood(player, c);
+                left -= 1;
+            }
+        }
+    }
+
+    /// Law 6.5.5: carte che corrispondono a una radura con segheria (uccelli jolly, 2.1.1).
+    pub(crate) fn overwork_cards(&self, player: usize) -> Vec<CardId> {
+        if self.supply(player, Placement::Wood) == 0 {
+            return Vec::new();
+        }
+        self.players[player]
+            .hand
+            .iter()
+            .copied()
+            .filter(|&card| !self.overwork_clearings(player, card).is_empty())
+            .collect()
+    }
+
+    pub(crate) fn overwork_clearings(&self, player: usize, card: CardId) -> Vec<usize> {
+        let suit = self.cards.cards[usize::from(card)].suit;
+        (0..self.board.len())
+            .filter(|&c| self.buildings_in(player, BuildingKind::Sawmill, c) > 0)
+            .filter(|&c| suit == Suit::Bird || self.map.clearings[c].suit == Some(suit))
+            .collect()
     }
 
     /// Law 6.6: una carta più i bonus scoperti sul tracciato dei reclutatori.
@@ -208,8 +371,9 @@ impl GameState {
 mod tests {
     use std::sync::Arc;
 
-    use crate::board::Token;
+    use super::BUILDING_KINDS;
     use crate::board::{BuildingKind, TokenKind};
+    use crate::board::{Piece, Token};
     use crate::cards::CardDb;
     use crate::faction::Faction;
     use crate::map::Map;
@@ -303,12 +467,20 @@ mod tests {
         let mut g = set_up();
         assert_eq!(
             buttons(&g),
-            vec![Button::EndDaylight, Button::March, Button::Recruit]
+            vec![
+                Button::EndDaylight,
+                Button::March,
+                Button::Recruit,
+                Button::Build
+            ]
         );
         press(&mut g, Button::Recruit);
         assert_eq!(g.board()[4].warriors[0], 2);
         // Law 6.5.3: una volta per turno
-        assert_eq!(buttons(&g), vec![Button::EndDaylight, Button::March]);
+        assert_eq!(
+            buttons(&g),
+            vec![Button::EndDaylight, Button::March, Button::Build]
+        );
         for _ in 0..2 {
             press(&mut g, Button::March);
             g.apply(Action::Clearing(4)).unwrap();
@@ -325,7 +497,96 @@ mod tests {
         press(&mut g, Button::SpendBird);
         g.apply(Action::Card(bird)).unwrap();
         assert!(g.discard().contains(&bird));
-        assert_eq!(buttons(&g), vec![Button::EndDaylight, Button::March]);
+        assert_eq!(
+            buttons(&g),
+            vec![Button::EndDaylight, Button::March, Button::Build]
+        );
+    }
+
+    #[test]
+    fn build_in_a_ruled_clearing_scores_the_track_and_pays_wood() {
+        // Law 6.5.4: un legno in 11 (Alba); le radure governate con spazio libero
+        let mut g = set_up();
+        press(&mut g, Button::Build);
+        assert!(asks(&g, &[0, 1, 3, 4, 6, 7, 8, 9, 10]));
+        g.apply(Action::Clearing(10)).unwrap();
+        // tutti e tre costano 1 (secondo spazio dei tracciati)
+        assert_eq!(
+            g.legal_actions(),
+            BUILDING_KINDS
+                .iter()
+                .map(|&k| Action::Piece(Piece::Building(k)))
+                .collect::<Vec<_>>()
+        );
+        g.apply(Action::Piece(Piece::Building(BuildingKind::Workshop)))
+            .unwrap();
+        assert_eq!(g.vp(0), 2); // officina: 2 punti al secondo spazio
+        assert_eq!(wood(&g, 11), 0);
+        assert_eq!(g.board()[10].buildings_of(0), 1);
+    }
+
+    #[test]
+    fn wood_must_be_connected_through_ruled_clearings() {
+        // Law 6.5.4.II: 11 è isolata se il nemico governa 4, 5 e 10
+        let mut g = set_up();
+        for c in [4, 5, 10] {
+            g.board[c].warriors[1] = 3;
+        }
+        g.refresh();
+        assert!(!buttons(&g).contains(&Button::Build));
+        g.board[0].tokens.push(Token {
+            owner: 0,
+            kind: TokenKind::Wood,
+        });
+        g.refresh();
+        press(&mut g, Button::Build);
+        // il legno in 0 raggiunge solo 0, 1, 3: 2 e 5 non sono governate
+        assert!(asks(&g, &[0, 1, 3]));
+    }
+
+    #[test]
+    fn marquise_chooses_which_wood_to_pay_when_it_matters() {
+        let mut g = set_up();
+        g.board[10].tokens.push(Token {
+            owner: 0,
+            kind: TokenKind::Wood,
+        });
+        g.refresh();
+        press(&mut g, Button::Build);
+        g.apply(Action::Clearing(9)).unwrap();
+        g.apply(Action::Piece(Piece::Building(BuildingKind::Sawmill)))
+            .unwrap();
+        assert!(asks(&g, &[10, 11]));
+        g.apply(Action::Clearing(10)).unwrap();
+        assert_eq!((wood(&g, 10), wood(&g, 11)), (0, 1));
+        assert_eq!(g.vp(0), 1);
+    }
+
+    #[test]
+    fn full_track_or_too_little_wood_hides_the_building() {
+        // Law 6.5.4.I: sei segherie sulla mappa; il terzo reclutatore costa 2
+        let mut g = set_up();
+        place_buildings(&mut g, 6, 0, BuildingKind::Sawmill, 3);
+        place_buildings(&mut g, 7, 0, BuildingKind::Sawmill, 2);
+        place_buildings(&mut g, 9, 0, BuildingKind::Recruiter, 1);
+        assert_eq!(g.buildable_kinds(0, 10), vec![BuildingKind::Workshop]);
+    }
+
+    #[test]
+    fn overwork_spends_a_matching_card_for_wood_at_a_sawmill() {
+        // Law 6.5.5: segheria in 11 (coniglio); uccelli jolly
+        let mut g = set_up();
+        give(&mut g, 0, "fox_anvil");
+        let rabbit = give(&mut g, 0, "bunny_roottea");
+        g.refresh();
+        press(&mut g, Button::Overwork);
+        assert_eq!(g.legal_actions(), vec![Action::Card(rabbit)]);
+        g.apply(Action::Card(rabbit)).unwrap();
+        assert!(asks(&g, &[11]));
+        g.apply(Action::Clearing(11)).unwrap();
+        assert_eq!(wood(&g, 11), 2);
+        assert!(g.discard().contains(&rabbit));
+        assert_eq!(g.turn_state.actions, 2);
     }
 
     #[test]
