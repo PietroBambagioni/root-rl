@@ -171,7 +171,7 @@ Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quin
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
 | [x] T5.1 | Registrazione della mappa: omografia della plancia (keypoint o marker) da video tenuto in mano (`vision/board.py`, DLT + RANSAC + LM + raffinamento NCC sub-pixel, coordinate radure per le 4 mappe; errore < 0,1% su plance reali e sintetiche) | Ogni radura localizzata con errore < 2% della larghezza della plancia | ⚠️ |
-| [ ] T5.2 | Dataset: immagini sintetiche dai modelli 3D del gioco più foto reali annotate | Dataset ≥ 2k immagini reali + sintetiche | ✅ |
+| [x] T5.2 | Dataset: immagini sintetiche dai modelli 3D del gioco più foto reali annotate (`vision/dataset.py`, `tools/build_vision_dataset.py`: 27/27 mesh 3D estratte dai bundle Unity + pezzi da tavolo, 2.200 immagini in `extracted/vision_dataset/` con label YOLO e conteggi per radura) | Dataset ≥ 2k immagini reali + sintetiche | ✅ |
 | [ ] T5.3 | Rilevamento dei pezzi (YOLO): guerrieri, edifici e segnalini per fazione, con conteggio per radura | mAP@0.5 > 0.9 su un test set reale | ⚠️ |
 | [ ] T5.4 | Riconoscimento delle carte (mano e carte giocate) | Accuratezza > 98% | ⚠️ |
 | [ ] T5.5 | Aggregazione su più frame e stato finale validato dal motore (stato illegale → chiede conferma) | 20 posizioni reali ricostruite senza errori dopo conferma | ⚠️ |
