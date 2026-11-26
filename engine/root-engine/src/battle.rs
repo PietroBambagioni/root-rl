@@ -2,9 +2,10 @@
 //! radura → difensore → imboscata del difensore → imboscata dell'attaccante (sventa) → dadi.
 //! Effetti "prima/dopo il tiro" delle carte e regole di fazione arrivano con crafting e T3.3+.
 
+use crate::board::Piece;
 use crate::cards::CardId;
 use crate::map::Suit;
-use crate::state::GameState;
+use crate::state::{GameState, Step};
 
 /// Colpi inflitti da un'imboscata non sventata (Law 4.3.1.II).
 const AMBUSH_HITS: u32 = 2;
@@ -81,34 +82,103 @@ impl GameState {
         self.deal_hits(defender, attacker, clearing, defender_hits);
     }
 
-    /// Law 4.3.6: ogni colpo rimuove un pezzo; prima tutti i guerrieri, poi edifici e segnalini.
-    /// Law 3.2.1: un punto per ogni edificio o segnalino nemico rimosso.
-    /// Per ora edifici e segnalini si tolgono in ordine di lista: la scelta di chi subisce i
-    /// colpi arriva nel prossimo passo.
+    /// Law 4.3.6: ogni colpo rimuove un pezzo; prima tutti i guerrieri, poi edifici e
+    /// segnalini, nell'ordine scelto da chi subisce i colpi (passo `RemovePieces`).
     fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
         let c = &mut self.board[clearing];
         let warriors = hits.min(u32::from(c.warriors[taker])) as u8;
         c.warriors[taker] -= warriors;
-        let mut left = hits - u32::from(warriors);
-        let mut removed = 0;
-        while left > 0 {
-            if let Some(i) = c.buildings.iter().position(|b| b.owner == taker) {
-                c.buildings.remove(i);
-            } else if let Some(i) = c.tokens.iter().position(|t| t.owner == taker) {
-                c.tokens.remove(i);
-            } else {
-                break;
-            }
-            left -= 1;
-            removed += 1;
+        let left = hits - u32::from(warriors);
+        if left > 0 && !self.pieces_of(taker, clearing).is_empty() {
+            self.stack.push(Step::RemovePieces {
+                dealer,
+                taker,
+                clearing,
+                left: left as u8,
+            });
         }
-        self.score(dealer, removed);
+    }
+
+    /// Edifici e segnalini del giocatore nella radura, un elemento per pezzo.
+    fn pieces_of(&self, player: usize, clearing: usize) -> Vec<Piece> {
+        let c = &self.board[clearing];
+        let buildings = c.buildings.iter().filter(|b| b.owner == player);
+        let tokens = c.tokens.iter().filter(|t| t.owner == player);
+        buildings
+            .map(|b| Piece::Building(b.kind))
+            .chain(tokens.map(|t| Piece::Token(t.kind)))
+            .collect()
+    }
+
+    /// Tipi tra cui scegliere il prossimo pezzo da togliere; vuoto se la scelta non conta
+    /// (si tolgono tutti, o sono tutti dello stesso tipo).
+    pub(crate) fn removal_choices(&self, taker: usize, clearing: usize, left: u8) -> Vec<Piece> {
+        let pieces = self.pieces_of(taker, clearing);
+        let mut kinds: Vec<Piece> = Vec::new();
+        for p in &pieces {
+            if !kinds.contains(p) {
+                kinds.push(*p);
+            }
+        }
+        if pieces.len() <= usize::from(left) || kinds.len() == 1 {
+            Vec::new()
+        } else {
+            kinds
+        }
+    }
+
+    /// Toglie un pezzo del tipo dato. Law 3.2.1: un punto per edificio o segnalino nemico.
+    pub(crate) fn remove_piece(
+        &mut self,
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        piece: Piece,
+    ) {
+        let c = &mut self.board[clearing];
+        match piece {
+            Piece::Building(kind) => {
+                let Some(i) = c
+                    .buildings
+                    .iter()
+                    .position(|b| b.owner == taker && b.kind == kind)
+                else {
+                    unreachable!("pezzo scelto tra quelli presenti");
+                };
+                c.buildings.remove(i);
+            }
+            Piece::Token(kind) => {
+                let Some(i) = c
+                    .tokens
+                    .iter()
+                    .position(|t| t.owner == taker && t.kind == kind)
+                else {
+                    unreachable!("pezzo scelto tra quelli presenti");
+                };
+                c.tokens.remove(i);
+            }
+        }
+        self.score(dealer, 1);
+    }
+
+    /// Toglie senza chiedere: tutti i pezzi se i colpi bastano, altrimenti `left` dello stesso tipo.
+    pub(crate) fn remove_pieces_auto(
+        &mut self,
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        left: u8,
+    ) {
+        let pieces = self.pieces_of(taker, clearing);
+        for piece in pieces.into_iter().take(usize::from(left)) {
+            self.remove_piece(dealer, taker, clearing, piece);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::board::BuildingKind;
+    use crate::board::{BuildingKind, Piece, Token, TokenKind};
     use crate::state::{Action, Chance, ChanceOutcome, Pending, Question, Step};
     use crate::testutil::{game, give, place_buildings};
 
@@ -172,6 +242,40 @@ mod tests {
         g.resolve_chance(ChanceOutcome::Dice([1, 0])).unwrap();
         assert_eq!((g.board[0].warriors[1], g.board[0].buildings_of(1)), (0, 1));
         assert_eq!(g.vp(0), 0);
+    }
+
+    #[test]
+    fn taker_chooses_which_buildings_and_tokens_to_lose() {
+        // Law 4.3.6 e 3.2.1: due colpi (uno tirato, uno da indifeso) su tre pezzi diversi
+        let mut g = game(2);
+        g.board[0].warriors = [1, 0, 0, 0, 0];
+        place_buildings(&mut g, 0, 1, BuildingKind::Sawmill, 1);
+        place_buildings(&mut g, 0, 1, BuildingKind::Workshop, 1);
+        g.board[0].tokens.push(Token {
+            owner: 1,
+            kind: TokenKind::Wood,
+        });
+        start_battle(&mut g);
+        g.resolve_chance(ChanceOutcome::Dice([1, 0])).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Piece(vec![
+                    Piece::Building(BuildingKind::Sawmill),
+                    Piece::Building(BuildingKind::Workshop),
+                    Piece::Token(TokenKind::Wood),
+                ])
+            }
+        );
+        g.apply(Action::Piece(Piece::Building(BuildingKind::Workshop)))
+            .unwrap();
+        g.apply(Action::Piece(Piece::Token(TokenKind::Wood)))
+            .unwrap();
+        assert_eq!(g.board[0].buildings[0].kind, BuildingKind::Sawmill);
+        assert!(g.board[0].tokens.is_empty());
+        assert_eq!(g.vp(0), 2);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
     }
 
     #[test]

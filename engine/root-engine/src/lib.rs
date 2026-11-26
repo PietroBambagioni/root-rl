@@ -14,7 +14,7 @@ mod state;
 mod testutil;
 mod victory;
 
-pub use board::{Building, BuildingKind, ClearingState, Token, TokenKind, MAX_PLAYERS};
+pub use board::{Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_PLAYERS};
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
 pub use faction::Faction;
 pub use map::{Clearing, Map, Suit};

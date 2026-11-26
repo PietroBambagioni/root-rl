@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::board::{ClearingState, MAX_PLAYERS};
+use crate::board::{ClearingState, Piece, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::faction::Faction;
 use crate::map::Map;
@@ -56,6 +56,8 @@ pub enum Question {
     },
     /// Scegli un giocatore tra questi.
     Player(Vec<usize>),
+    /// Scegli il tipo del prossimo pezzo da togliere.
+    Piece(Vec<Piece>),
     /// Scegli una carta dalla mano tra queste; se `optional`, si può anche passare.
     Card {
         cards: Vec<CardId>,
@@ -81,6 +83,7 @@ pub enum Action {
     Clearing(usize),
     Number(u32),
     Player(usize),
+    Piece(Piece),
     Card(CardId),
     /// Rinuncia a una scelta facoltativa.
     Pass,
@@ -144,6 +147,13 @@ pub(crate) enum Step {
         attacker: usize,
         defender: usize,
         clearing: usize,
+    },
+    /// Law 4.3.6: `taker` toglie ancora `left` edifici o segnalini, a sua scelta.
+    RemovePieces {
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        left: u8,
     },
     // Law 4.1: fabbrica carte finché il giocatore non passa. Lo avviano le fazioni (T3.3+).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -355,6 +365,10 @@ impl GameState {
                 ..
             } => p.iter().copied().map(Action::Player).collect(),
             Pending::Decision {
+                question: Question::Piece(p),
+                ..
+            } => p.iter().copied().map(Action::Piece).collect(),
+            Pending::Decision {
                 question: Question::Card { cards, optional },
                 ..
             } => {
@@ -489,6 +503,25 @@ impl GameState {
                 self.start_craft(player, card);
             }
             (Some(Step::Craft { .. }), Action::Pass) => {}
+            (
+                Some(Step::RemovePieces {
+                    dealer,
+                    taker,
+                    clearing,
+                    left,
+                }),
+                Action::Piece(piece),
+            ) => {
+                self.remove_piece(dealer, taker, clearing, piece);
+                if left > 1 {
+                    self.stack.push(Step::RemovePieces {
+                        dealer,
+                        taker,
+                        clearing,
+                        left: left - 1,
+                    });
+                }
+            }
             (Some(Step::DiscardDown { player }), Action::Card(card)) => {
                 self.play_card(player, card);
                 self.stack.push(Step::DiscardDown { player });
@@ -653,6 +686,23 @@ impl GameState {
                     }
                 }
                 Step::BattleRoll { .. } => return Pending::Chance(Chance::BattleDice),
+                Step::RemovePieces {
+                    dealer,
+                    taker,
+                    clearing,
+                    left,
+                } => {
+                    let choices = self.removal_choices(taker, clearing, left);
+                    if choices.is_empty() {
+                        self.stack.pop();
+                        self.remove_pieces_auto(dealer, taker, clearing, left);
+                    } else {
+                        return Pending::Decision {
+                            player: taker,
+                            question: Question::Piece(choices),
+                        };
+                    }
+                }
                 Step::Craft { player } => {
                     let cards = self.craftable(player);
                     if cards.is_empty() {

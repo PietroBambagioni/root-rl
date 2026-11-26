@@ -30,6 +30,13 @@ pub struct Token {
     pub kind: TokenKind,
 }
 
+/// Tipo di un edificio o segnalino, quando un giocatore deve sceglierne uno.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Building(BuildingKind),
+    Token(TokenKind),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClearingState {
     /// Guerrieri per giocatore.
