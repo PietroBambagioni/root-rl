@@ -84,6 +84,9 @@ pub(crate) struct Replay {
 
 /// Punto di controllo mancato: lo stato del motore più vicino e, se lungo la ricerca la
 /// partita è finita, il vincitore.
+/// Punti di controllo consecutivi che si possono saltare.
+const MAX_SKIPPED: usize = 2;
+
 struct Miss {
     closest: Projection,
     ended: Option<usize>,
@@ -439,13 +442,19 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
             Ok(found) => nodes = found,
             Err(miss) => {
                 // il gioco a volte chiede in un punto in cui il motore non si ferma (es. una
-                // conferma dopo lo scarto): si salta se il punto successivo si raggiunge
-                let next = r.checkpoints.get(k + 1);
-                match next.map(|n| search(nodes.clone(), &n.state, &shuffles)) {
-                    Some(Ok(found)) => {
-                        skipped.push(cp.seq);
+                // conferma dopo lo scarto, una scelta con una sola opzione): si salta se uno dei
+                // punti successivi si raggiunge
+                let ahead = (1..=MAX_SKIPPED).find_map(|j| {
+                    let next = r.checkpoints.get(k + j)?;
+                    search(nodes.clone(), &next.state, &shuffles)
+                        .ok()
+                        .map(|found| (j, found))
+                });
+                match ahead {
+                    Some((j, found)) => {
+                        skipped.extend(r.checkpoints[k..k + j].iter().map(|c| c.seq));
                         nodes = found;
-                        k += 1;
+                        k += j;
                     }
                     // Law 3.1: il motore chiude appena si arriva a 30, il gioco finisce prima
                     // l'azione in corso; i punti successivi non contano se il vincitore è lo
