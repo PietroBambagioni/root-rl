@@ -17,6 +17,11 @@
     <!-- Interop generato da BepInEx al primo avvio del gioco -->
     <Reference Include="$(BepInExDir)/interop/Il2Cppmscorlib.dll" Private="false" />
     <Reference Include="$(BepInExDir)/interop/UnityEngine.CoreModule.dll" Private="false" />
+    <!-- Motore delle regole del gioco (T2.5) -->
+    <Reference Include="$(BepInExDir)/core/0Harmony.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/Canis.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/DwdJson.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/Utils.dll" Private="false" />
   </ItemGroup>
 
   <Target Name="CopyToPlugins" AfterTargets="Build">
