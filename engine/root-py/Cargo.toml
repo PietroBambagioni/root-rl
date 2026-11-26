@@ -1,0 +1,15 @@
+[package]
+name = "root-py"
+version = "0.1.0"
+edition = "2021"
+description = "Binding Python del motore delle regole (T3.5)"
+publish = false
+
+[lib]
+name = "root_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+root-engine = { path = "../root-engine" }
+pyo3 = { version = "0.23", features = ["extension-module"] }
+numpy = "0.23"

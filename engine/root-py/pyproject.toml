@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "root-rs"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.0"]
+
+[tool.maturin]
+module-name = "root_rs"
+
+[tool.uv]
+# uv ricompila quando cambia il codice Rust (binding o motore)
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../root-engine/Cargo.toml" },
+    { file = "../root-engine/src/**/*.rs" },
+]

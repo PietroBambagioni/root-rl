@@ -6,6 +6,7 @@ dependencies = [
     "numpy>=2.0",
     "gymnasium>=1.0",
     "pettingzoo>=1.24",
+    "root-rs",
 ]
 
 [dependency-groups]
@@ -13,6 +14,10 @@ dev = ["pytest>=8.0"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+# binding del motore Rust (T3.5), compilato da `uv sync` quando cambia il codice
+root-rs = { path = "engine/root-py" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

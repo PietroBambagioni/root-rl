@@ -191,6 +191,7 @@ dependencies = [
     { name = "gymnasium" },
     { name = "numpy" },
     { name = "pettingzoo" },
+    { name = "root-rs" },
 ]
 
 [package.dev-dependencies]
@@ -203,10 +204,22 @@ requires-dist = [
     { name = "gymnasium", specifier = ">=1.0" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pettingzoo", specifier = ">=1.24" },
+    { name = "root-rs", directory = "engine/root-py" },
 ]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.0" }]
+
+[[package]]
+name = "root-rs"
+version = "0.1.0"
+source = { directory = "engine/root-py" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
 
 [[package]]
 name = "typing-extensions"

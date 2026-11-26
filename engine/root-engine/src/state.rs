@@ -614,6 +614,10 @@ impl GameState {
         &self.available_dominance
     }
 
+    pub fn num_players(&self) -> usize {
+        self.players.len()
+    }
+
     pub fn current_player(&self) -> usize {
         self.current
     }

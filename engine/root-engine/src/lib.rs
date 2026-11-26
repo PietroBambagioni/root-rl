@@ -20,7 +20,9 @@ mod state;
 mod testutil;
 mod victory;
 
-pub use board::{Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_PLAYERS};
+pub use board::{
+    Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_CLEARINGS, MAX_PLAYERS,
+};
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
 pub use encoding::{Observation, CLEARING_FEATURES, MAX_NUMBER};
 pub use eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};

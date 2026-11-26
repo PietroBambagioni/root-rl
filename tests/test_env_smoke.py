@@ -1,0 +1,62 @@
+"""Smoke test dell'env sul motore Rust (T3.5), equivalente a `test_prototype_smoke.py`."""
+import numpy as np
+import pytest
+from pettingzoo.test import api_test
+
+from rl.env import RootEnv
+
+N_GAMES = 200
+
+
+def play_random_game(env: RootEnv, seed: int) -> list[int]:
+    """Partita con azioni legali casuali; ritorna le azioni."""
+    env.reset(seed=seed)
+    rng = np.random.default_rng(seed)
+    actions: list[int] = []
+    for agent in env.agent_iter():
+        obs, _, terminated, truncated, _ = env.last()
+        if terminated or truncated:
+            env.step(None)
+            continue
+        legal = np.flatnonzero(obs["action_mask"])
+        assert legal.size > 0, f"maschera vuota: {env.game.describe_pending()}"
+        action = int(rng.choice(legal))
+        env.step(action)
+        actions.append(action)
+    return actions
+
+
+def test_pettingzoo_api():
+    api_test(RootEnv(), num_cycles=1_000)
+
+
+def test_random_games_finish_without_errors():
+    env = RootEnv()
+    finished = 0
+    for seed in range(N_GAMES):
+        play_random_game(env, seed)
+        finished += env.game.winner is not None
+    # con mosse casuali la maggior parte arriva comunque a 30 punti (come `random_games.rs`)
+    assert finished > N_GAMES // 2
+
+
+def test_same_seed_same_game():
+    assert play_random_game(RootEnv(), 42) == play_random_game(RootEnv(), 42)
+
+
+def test_rewards_go_to_the_winner():
+    env = RootEnv()
+    env.reset(seed=1)
+    rng = np.random.default_rng(1)
+    final = {}
+    for agent in env.agent_iter():
+        obs, reward, terminated, truncated, _ = env.last()
+        if terminated or truncated:
+            final[agent] = reward
+            env.step(None)
+            continue
+        env.step(int(rng.choice(np.flatnonzero(obs["action_mask"]))))
+    winner = env.game.winner
+    if winner is None:
+        pytest.skip("partita troncata")
+    assert final[f"player_{winner}"] == 1.0 and sum(final.values()) == 0.0
