@@ -593,6 +593,29 @@ mod tests {
     }
 
     #[test]
+    fn eyrie_can_go_back_to_crafting_before_the_decree() {
+        // Law 7.5.1; come nel gioco si torna al crafting dopo un'altra abilità
+        let mut g = eyrie_daylight(
+            Leader::Charismatic,
+            "mouse_favorofthemice",
+            DecreeAction::Move,
+        );
+        give(&mut g, 1, "mouse_codebreakers");
+        g.refresh();
+        let craft = |g: &GameState| match g.pending() {
+            Pending::Decision {
+                question: Question::Buttons(b),
+                ..
+            } => b.iter().position(|&b| b == Button::Craft),
+            _ => None,
+        };
+        let i = craft(&g).expect("crafting offerto");
+        g.apply(Action::Button(i)).unwrap();
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(craft(&g), Some(i));
+    }
+
+    #[test]
     fn tax_collector_is_offered_between_decree_cards() {
         // come nel gioco: le abilità del Giorno prima di ogni carta del Decreto
         let mut g = eyrie_daylight(
