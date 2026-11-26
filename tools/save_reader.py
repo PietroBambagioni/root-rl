@@ -19,6 +19,17 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Angoli opposti (Law 3.3.1.II): i salvataggi non li contengono. Ricavati dall'oracolo:
+# l'Eyrie parte nell'angolo diagonalmente opposto al Mastio (Law 7.3.1), osservato su
+# 100 partite Autunno e una partita per Inverno, Lago e Montagna
+# (extracted/oracle_runs/corner_check_20261126). Con quattro angoli una coppia dà anche l'altra.
+OPPOSITE_CORNERS = {
+    "fall": [[0, 8], [2, 11]],
+    "winter": [[0, 11], [3, 8]],
+    "lake": [[0, 11], [3, 9]],
+    "mountain": [[0, 9], [2, 11]],
+}
+
 # ID degli attributi decodificati dai salvataggi (PLAN.md §2.2)
 ATTR = {
     "node_type": 500000,   # "Clearing" | "Forest"
@@ -96,13 +107,15 @@ def extract_map(root: Entity, random_suits: bool = False) -> dict[str, Any]:
     closed = sorted(sorted(index_of[x] for x in attrs(c)[ATTR["closed_path"]])
                     for c in board["children"] if c["entityName"] == "ClosedPath")
 
+    name = attrs(board)[ATTR["map_name"]].lower()
     return {
-        "name": attrs(board)[ATTR["map_name"]].lower(),
+        "name": name,
         "clearings": clearings,
         "paths": sorted(list(p) for p in paths),
         "closed_paths": closed,
         "rivers": sorted(list(r) for r in rivers),
         "forests": forests,
+        "opposite_corners": OPPOSITE_CORNERS[name],
     }
 
 

@@ -25,14 +25,33 @@ impl GameState {
     }
 }
 
-/// Mette in mano al giocatore una copia della carta `kind` presa dal mazzo.
+/// Mette in mano al giocatore una copia della carta `kind`, presa dal mazzo o, se non c'è,
+/// dalla mano di un altro giocatore.
 pub(crate) fn give(g: &mut GameState, player: usize, kind: &str) -> CardId {
-    let pos = g
-        .deck
-        .iter()
-        .position(|&id| g.cards.cards[usize::from(id)].kind == kind)
-        .unwrap_or_else(|| panic!("{kind} non è nel mazzo"));
-    let id = g.deck.remove(pos);
+    let is_kind = |g: &GameState, id: CardId| g.cards.cards[usize::from(id)].kind == kind;
+    let id = if let Some(pos) = g.deck.iter().position(|&id| is_kind(g, id)) {
+        g.deck.remove(pos)
+    } else {
+        let (owner, pos) = (0..g.players.len())
+            .filter(|&p| p != player)
+            .find_map(|p| Some((p, g.players[p].hand.iter().position(|&id| is_kind(g, id))?)))
+            .unwrap_or_else(|| panic!("{kind} non è né nel mazzo né in un'altra mano"));
+        g.players[owner].hand.remove(pos)
+    };
     g.players[player].hand.push(id);
     id
+}
+
+/// Rimette nel mazzo la mano del giocatore, per controllare le carte offerte.
+pub(crate) fn clear_hand(g: &mut GameState, player: usize) {
+    let hand = std::mem::take(&mut g.players[player].hand);
+    g.deck.extend(hand);
+}
+
+/// Id della prima copia della carta `kind`, ovunque sia.
+pub(crate) fn card(g: &GameState, kind: &str) -> CardId {
+    (0..g.cards.cards.len())
+        .find(|&i| g.cards.cards[i].kind == kind)
+        .map(|i| i as CardId)
+        .unwrap_or_else(|| panic!("{kind} non esiste"))
 }

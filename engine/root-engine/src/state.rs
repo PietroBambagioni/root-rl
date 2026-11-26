@@ -31,8 +31,15 @@ pub enum EngineError {
 /// Cosa aspetta il motore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
-    Decision { player: usize, question: Question },
+    Decision {
+        player: usize,
+        question: Question,
+    },
     Chance(Chance),
+    /// Partita finita (Law 3.1, 3.3.1).
+    GameOver {
+        winner: usize,
+    },
 }
 
 /// Domanda a un giocatore (micro-decisione, PLAN.md §3.1).
@@ -58,6 +65,10 @@ pub enum Question {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     EndDaylight,
+    /// Law 3.3.1: attiva una carta Dominio dalla mano.
+    ActivateDominance,
+    /// Law 3.3.4: prendi una carta Dominio disponibile spendendo una carta del suo seme.
+    TakeDominance,
 }
 
 /// Risposta alla domanda in attesa.
@@ -155,6 +166,16 @@ pub(crate) enum Step {
     DiscardDown {
         player: usize,
     },
+    ActivateDominance {
+        player: usize,
+    },
+    TakeDominance {
+        player: usize,
+    },
+    SpendForDominance {
+        player: usize,
+        target: CardId,
+    },
     ShuffleDeck,
     DealStartingHands,
     Turn,
@@ -172,6 +193,8 @@ pub(crate) struct Player {
     pub(crate) crafted: Vec<CardId>,
     /// Law 4.1.2: oggetti fabbricati.
     pub(crate) items: Vec<Item>,
+    /// Law 3.3.1: carta Dominio attivata (nell'area di gioco).
+    pub(crate) dominance: Option<CardId>,
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +210,10 @@ pub struct GameState {
     pub(crate) discard: Vec<CardId>,
     /// Oggetti ancora nella riserva, indicizzati da `Item as usize`.
     pub(crate) item_supply: [u8; Item::COUNT],
-    current: usize,
+    /// Law 3.3.3: carte Dominio scartate, vicino alla mappa, che si possono prendere.
+    pub(crate) available_dominance: Vec<CardId>,
+    pub(crate) winner: Option<usize>,
+    pub(crate) current: usize,
     turn: u32,
     pub(crate) stack: Vec<Step>,
     /// Sempre valorizzato: ogni pila produce prima o poi un input richiesto.
@@ -219,6 +245,8 @@ impl GameState {
             deck,
             discard: Vec::new(),
             item_supply: ITEM_SUPPLY,
+            available_dominance: Vec::new(),
+            winner: None,
             current: 0,
             turn: 1,
             // in ordine inverso: la cima della pila è l'ultimo elemento
@@ -274,6 +302,14 @@ impl GameState {
         &self.item_supply
     }
 
+    pub fn active_dominance(&self, player: usize) -> Option<CardId> {
+        self.players[player].dominance
+    }
+
+    pub fn available_dominance(&self) -> &[CardId] {
+        &self.available_dominance
+    }
+
     pub fn current_player(&self) -> usize {
         self.current
     }
@@ -312,7 +348,7 @@ impl GameState {
                 }
                 actions
             }
-            Pending::Chance(_) => Vec::new(),
+            Pending::Chance(_) | Pending::GameOver { .. } => Vec::new(),
         }
     }
 
@@ -326,7 +362,30 @@ impl GameState {
         let step = self.stack.pop();
         match (step, action) {
             // Law 1.4.1: finito il Giorno si passa alla Sera (passo successivo nella pila)
-            (Some(Step::Daylight), Action::Button(_)) => {}
+            (Some(Step::Daylight), Action::Button(i)) => {
+                let player = self.current;
+                let next = match self.daylight_buttons(player)[i] {
+                    Button::EndDaylight => None,
+                    Button::ActivateDominance => Some(Step::ActivateDominance { player }),
+                    Button::TakeDominance => Some(Step::TakeDominance { player }),
+                };
+                if let Some(next) = next {
+                    // finita l'azione si torna al menu del Giorno
+                    self.stack.extend([Step::Daylight, next]);
+                }
+            }
+            (Some(Step::ActivateDominance { player }), Action::Card(card)) => {
+                self.players[player].hand.retain(|&c| c != card);
+                self.players[player].dominance = Some(card);
+            }
+            (Some(Step::TakeDominance { player }), Action::Card(target)) => {
+                self.stack.push(Step::SpendForDominance { player, target });
+            }
+            (Some(Step::SpendForDominance { player, target }), Action::Card(card)) => {
+                self.play_card(player, card);
+                self.available_dominance.retain(|&c| c != target);
+                self.players[player].hand.push(target);
+            }
             (Some(Step::MoveOrigin { player }), Action::Clearing(from)) => {
                 self.stack.push(Step::MoveDestination { player, from });
             }
@@ -447,7 +506,9 @@ impl GameState {
                 self.rng.below(4) as u8,
                 self.rng.below(4) as u8,
             ])),
-            Pending::Decision { .. } => Err(EngineError::NoPendingChance),
+            Pending::Decision { .. } | Pending::GameOver { .. } => {
+                Err(EngineError::NoPendingChance)
+            }
         }
     }
 
@@ -484,6 +545,11 @@ impl GameState {
     /// chiede resta in cima alla pila.
     pub(crate) fn advance(&mut self) -> Pending {
         loop {
+            // Law 3.1: la vittoria è immediata, anche a metà di un'azione
+            if let Some(winner) = self.winner.or_else(|| self.points_winner()) {
+                self.winner = Some(winner);
+                return Pending::GameOver { winner };
+            }
             let Some(&step) = self.stack.last() else {
                 unreachable!("pila vuota: ogni turno ne prepara un altro");
             };
@@ -649,14 +715,49 @@ impl GameState {
                         Step::Birdsong,
                     ]);
                 }
-                Step::Birdsong | Step::Evening => {
+                Step::Birdsong => {
+                    self.stack.pop();
+                    // Law 3.3.1: il Dominio si controlla all'inizio dell'Alba
+                    if self.dominance_win(self.current) {
+                        self.winner = Some(self.current);
+                    }
+                    // Le azioni di fazione arrivano con T3.3+
+                }
+                Step::Evening => {
                     // Le azioni di fazione arrivano con T3.3+
                     self.stack.pop();
                 }
                 Step::Daylight => {
                     return Pending::Decision {
                         player: self.current,
-                        question: Question::Buttons(vec![Button::EndDaylight]),
+                        question: Question::Buttons(self.daylight_buttons(self.current)),
+                    };
+                }
+                Step::ActivateDominance { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.dominance_in_hand(player),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::TakeDominance { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.takeable_dominance(player),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::SpendForDominance { player, target } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.spendable_for(player, target),
+                            optional: false,
+                        },
                     };
                 }
                 Step::EndTurn => {
@@ -671,10 +772,15 @@ impl GameState {
         }
     }
 
-    /// Una carta giocata va dalla mano agli scarti.
+    /// Una carta giocata va dalla mano agli scarti; una carta Dominio invece resta
+    /// disponibile vicino alla mappa (Law 3.3.3).
     pub(crate) fn play_card(&mut self, player: usize, card: CardId) {
         self.players[player].hand.retain(|&c| c != card);
-        self.discard.push(card);
+        if self.cards.cards[usize::from(card)].dominance {
+            self.available_dominance.push(card);
+        } else {
+            self.discard.push(card);
+        }
     }
 
     /// Pesca la carta in cima al mazzo (non vuoto).

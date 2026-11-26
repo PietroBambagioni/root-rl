@@ -11,6 +11,7 @@ mod rng;
 mod state;
 #[cfg(test)]
 mod testutil;
+mod victory;
 
 pub use board::{ClearingState, MAX_PLAYERS};
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};

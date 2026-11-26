@@ -88,7 +88,7 @@ impl GameState {
         c.warriors[taker] -= warriors;
         let buildings = (hits - u32::from(warriors)).min(u32::from(c.buildings[taker])) as u8;
         c.buildings[taker] -= buildings;
-        self.players[dealer].vp += u32::from(buildings);
+        self.score(dealer, u32::from(buildings));
     }
 }
 

@@ -106,7 +106,7 @@ impl GameState {
             CraftEffect::Item(item) => {
                 self.item_supply[item as usize] -= 1;
                 self.players[player].items.push(item);
-                self.players[player].vp += craft.vp;
+                self.score(player, craft.vp);
                 self.play_card(player, card);
             }
             CraftEffect::Immediate => self.play_card(player, card),
@@ -122,15 +122,13 @@ impl GameState {
 mod tests {
     use crate::cards::Item;
     use crate::state::{Action, GameState, Step};
-    use crate::testutil::{game, give};
+    use crate::testutil::{clear_hand, game, give};
 
     // Mappa Autunno: 0 volpe, 1 coniglio, 2 topo (data/maps/fall.json)
 
-    /// Partita con la mano del giocatore 0 vuota, per controllare le carte offerte.
     fn empty_hand() -> GameState {
         let mut g = game(2);
-        let hand = std::mem::take(&mut g.players[0].hand);
-        g.deck.extend(hand);
+        clear_hand(&mut g, 0);
         g
     }
 

@@ -29,6 +29,8 @@ pub struct Map {
     pub clearings: Vec<Clearing>,
     /// Law 2.2.1: radure adiacenti tramite sentiero (indici, ordinati).
     pub adjacent: Vec<Vec<usize>>,
+    /// Law 3.3.1.II: le due coppie di angoli opposti.
+    pub opposite_corners: Vec<[usize; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +38,7 @@ struct MapJson {
     name: String,
     clearings: Vec<ClearingJson>,
     paths: Vec<[usize; 2]>,
+    opposite_corners: Vec<[usize; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +75,7 @@ impl Map {
                 })
                 .collect(),
             adjacent,
+            opposite_corners: raw.opposite_corners,
         })
     }
 }

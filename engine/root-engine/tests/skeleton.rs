@@ -173,5 +173,10 @@ fn all_four_maps_load() {
             fixed_suits,
             "{name}"
         );
+        // Law 3.3.1.II: due coppie di angoli opposti che coprono i quattro angoli
+        let mut paired: Vec<usize> = m.opposite_corners.iter().flatten().copied().collect();
+        paired.sort_unstable();
+        let corners: Vec<usize> = (0..12).filter(|&c| m.clearings[c].corner).collect();
+        assert_eq!(paired, corners, "{name}");
     }
 }
