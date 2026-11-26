@@ -17,6 +17,11 @@ public class Plugin : BasePlugin
     internal static ConfigEntry<bool> Autoplay = null!;
     internal static ConfigEntry<int> AutoplayAiLevel = null!;
     internal static ConfigEntry<bool> SkipIntro = null!;
+    internal static ConfigEntry<bool> AutoStart = null!;
+    internal static ConfigEntry<int> AutoStartGames = null!;
+    internal static ConfigEntry<int> AutoStartSeed = null!;
+    internal static ConfigEntry<float> AutoStartDelay = null!;
+    internal static ConfigEntry<float> AutoStartPostMatchDelay = null!;
     internal static ManualLogSource Logger = null!;
 
     public override void Load()
@@ -31,6 +36,12 @@ public class Plugin : BasePlugin
         Autoplay = Config.Bind("Autoplay", "Enabled", false, "Tutti i seggi umani giocati dall'IA del gioco");
         AutoplayAiLevel = Config.Bind("Autoplay", "AiLevel", 1, "Livello IA per i seggi umani convertiti");
         SkipIntro = Config.Bind("Speed", "SkipIntro", true, "Salta l'introduzione all'avvio del gioco");
+        // T2.4b: partite in serie dal modello config/rootagent.oracle.match.json (richiede Autoplay)
+        AutoStart = Config.Bind("AutoStart", "Enabled", false, "Avvia da solo le partite dal modello rootagent.oracle.match.json");
+        AutoStartGames = Config.Bind("AutoStart", "Games", 0, "Numero di partite da avviare (0 = senza limite)");
+        AutoStartSeed = Config.Bind("AutoStart", "Seed", 0, "Seed della prima partita, poi +1 per partita (0 = casuale)");
+        AutoStartDelay = Config.Bind("AutoStart", "DelaySeconds", 3f, "Attesa sulla schermata principale prima di avviare");
+        AutoStartPostMatchDelay = Config.Bind("AutoStart", "PostMatchDelaySeconds", 8f, "Attesa in più dopo il fine partita, prima della partita successiva");
 
         AddComponent<SpeedController>();
         var harmony = new Harmony("rootagent.oracle");
@@ -38,10 +49,18 @@ public class Plugin : BasePlugin
         {
             MessageLogger.Open(Paths.BepInExRootPath);
             harmony.PatchAll(typeof(MessageLogger));
+            harmony.PatchAll(typeof(MatchInitDump));
         }
         if (Autoplay.Value) harmony.PatchAll(typeof(AutoplayPatch));
         if (SkipIntro.Value) harmony.PatchAll(typeof(SkipIntroPatch));
-        Log.LogInfo($"RootOracle caricato: TimeScale={TimeScale.Value}, LogMessages={LogMessages.Value}, Autoplay={Autoplay.Value}");
+        if (AutoStart.Value)
+        {
+            AddComponent<AutoStarter>();
+            harmony.PatchAll(typeof(LandingFlowPatch));
+            harmony.PatchAll(typeof(GameResultsPatch));
+            harmony.PatchAll(typeof(FlowTrace));
+        }
+        Log.LogInfo($"RootOracle caricato: TimeScale={TimeScale.Value}, LogMessages={LogMessages.Value}, Autoplay={Autoplay.Value}, AutoStart={AutoStart.Value}");
     }
 }
 

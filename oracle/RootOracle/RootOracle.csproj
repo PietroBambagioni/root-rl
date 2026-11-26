@@ -24,6 +24,8 @@
     <Reference Include="$(BepInExDir)/interop/Utils.dll" Private="false" />
     <Reference Include="$(BepInExDir)/interop/tuber-canis.dll" Private="false" />
     <Reference Include="$(BepInExDir)/interop/tuber-client.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/core-commands.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/core-prompter.dll" Private="false" />
   </ItemGroup>
 
   <Target Name="CopyToPlugins" AfterTargets="Build">
