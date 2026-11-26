@@ -23,6 +23,7 @@
     <Reference Include="$(BepInExDir)/interop/DwdJson.dll" Private="false" />
     <Reference Include="$(BepInExDir)/interop/Utils.dll" Private="false" />
     <Reference Include="$(BepInExDir)/interop/tuber-canis.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/tuber-client.dll" Private="false" />
   </ItemGroup>
 
   <Target Name="CopyToPlugins" AfterTargets="Build">

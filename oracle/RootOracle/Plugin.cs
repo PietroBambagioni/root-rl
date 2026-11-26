@@ -16,6 +16,7 @@ public class Plugin : BasePlugin
     internal static ConfigEntry<bool> LogMessages = null!;
     internal static ConfigEntry<bool> Autoplay = null!;
     internal static ConfigEntry<int> AutoplayAiLevel = null!;
+    internal static ConfigEntry<bool> SkipIntro = null!;
     internal static ManualLogSource Logger = null!;
 
     public override void Load()
@@ -29,6 +30,7 @@ public class Plugin : BasePlugin
         // T2.4b: tutti i seggi giocati dall'IA (default off: la bottle resta giocabile a mano)
         Autoplay = Config.Bind("Autoplay", "Enabled", false, "Tutti i seggi umani giocati dall'IA del gioco");
         AutoplayAiLevel = Config.Bind("Autoplay", "AiLevel", 1, "Livello IA per i seggi umani convertiti");
+        SkipIntro = Config.Bind("Speed", "SkipIntro", true, "Salta l'introduzione all'avvio del gioco");
 
         AddComponent<SpeedController>();
         var harmony = new Harmony("rootagent.oracle");
@@ -38,6 +40,7 @@ public class Plugin : BasePlugin
             harmony.PatchAll(typeof(MessageLogger));
         }
         if (Autoplay.Value) harmony.PatchAll(typeof(AutoplayPatch));
+        if (SkipIntro.Value) harmony.PatchAll(typeof(SkipIntroPatch));
         Log.LogInfo($"RootOracle caricato: TimeScale={TimeScale.Value}, LogMessages={LogMessages.Value}, Autoplay={Autoplay.Value}");
     }
 }
