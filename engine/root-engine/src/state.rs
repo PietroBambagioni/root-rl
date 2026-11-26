@@ -144,6 +144,17 @@ pub(crate) enum Step {
         card: CardId,
         left: u8,
     },
+    /// Pesca `n` carte una alla volta (Law 2.1: a mazzo vuoto si rimescolano gli scarti).
+    Draw {
+        player: usize,
+        n: u8,
+    },
+    /// Law 6.6 (e la Sera di ogni fazione): scarta a scelta finché la mano supera cinque carte.
+    /// Lo avviano le fazioni (T3.3+); fino ad allora solo i test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    DiscardDown {
+        player: usize,
+    },
     ShuffleDeck,
     DealStartingHands,
     Turn,
@@ -184,7 +195,9 @@ pub struct GameState {
 }
 
 /// Law 5.1.3: carte della mano iniziale.
-const STARTING_HAND: usize = 3;
+const STARTING_HAND: u8 = 3;
+/// Limite di mano a fine Sera (Law 6.6 e le sezioni Sera delle altre fazioni).
+pub(crate) const HAND_LIMIT: usize = 5;
 
 impl GameState {
     pub fn new(map: Arc<Map>, cards: Arc<CardDb>, config: Config) -> Result<Self, EngineError> {
@@ -401,6 +414,10 @@ impl GameState {
                 self.start_craft(player, card);
             }
             (Some(Step::Craft { .. }), Action::Pass) => {}
+            (Some(Step::DiscardDown { player }), Action::Card(card)) => {
+                self.play_card(player, card);
+                self.stack.push(Step::DiscardDown { player });
+            }
             (Some(Step::CraftPayAny { player, card, left }), Action::Clearing(c)) => {
                 self.board[c].crafters_used[player] += 1;
                 if left > 1 {
@@ -581,9 +598,41 @@ impl GameState {
                 }
                 Step::DealStartingHands => {
                     self.stack.pop();
-                    // Law 5.1.3: ogni giocatore pesca tre carte
-                    for p in 0..self.players.len() {
-                        self.draw(p, STARTING_HAND);
+                    // Law 5.1.3: ogni giocatore pesca tre carte (il giocatore 0 per primo)
+                    for player in (0..self.players.len()).rev() {
+                        self.stack.push(Step::Draw {
+                            player,
+                            n: STARTING_HAND,
+                        });
+                    }
+                }
+                Step::Draw { player, n } => {
+                    if n == 0 || (self.deck.is_empty() && self.discard.is_empty()) {
+                        // mazzo e scarti vuoti: la Law non prevede altro, non si pesca
+                        self.stack.pop();
+                    } else if self.deck.is_empty() {
+                        self.reshuffle();
+                    } else {
+                        self.draw_one(player);
+                        self.stack.pop();
+                        self.stack.push(Step::Draw { player, n: n - 1 });
+                        if self.deck.is_empty() && !self.discard.is_empty() {
+                            // Law 2.1: il rimescolamento è immediato
+                            self.reshuffle();
+                        }
+                    }
+                }
+                Step::DiscardDown { player } => {
+                    if self.players[player].hand.len() <= HAND_LIMIT {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards: self.players[player].hand.clone(),
+                                optional: false,
+                            },
+                        };
                     }
                 }
                 Step::Turn => {
@@ -628,11 +677,17 @@ impl GameState {
         self.discard.push(card);
     }
 
-    /// Pesca dalla cima del mazzo. Il rimescolamento a mazzo vuoto arriva con T3.2.
-    fn draw(&mut self, player: usize, n: usize) {
-        let n = n.min(self.deck.len());
-        let drawn: Vec<CardId> = self.deck.drain(..n).collect();
-        self.players[player].hand.extend(drawn);
+    /// Pesca la carta in cima al mazzo (non vuoto).
+    fn draw_one(&mut self, player: usize) {
+        let card = self.deck.remove(0);
+        self.players[player].hand.push(card);
+    }
+
+    /// Law 2.1: gli scarti diventano il mazzo, da mescolare (evento casuale `Shuffle`).
+    /// L'ordine prima della permutazione è quello degli scarti, dal più vecchio.
+    fn reshuffle(&mut self) {
+        self.deck = std::mem::take(&mut self.discard);
+        self.stack.push(Step::ShuffleDeck);
     }
 }
 
@@ -642,4 +697,63 @@ fn is_permutation(perm: &[usize], n: usize) -> bool {
         && perm
             .iter()
             .all(|&i| i < n && !std::mem::replace(&mut seen[i], true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::game;
+
+    #[test]
+    fn empty_deck_reshuffles_the_discard_pile_mid_draw() {
+        // Law 2.1
+        let mut g = game(2);
+        let moved: Vec<CardId> = g.deck.drain(1..).collect();
+        g.discard.extend(&moved);
+        g.start(Step::Draw { player: 0, n: 2 });
+        // pescata l'ultima carta, gli scarti diventano il mazzo e si mescolano subito
+        assert!(g.discard.is_empty());
+        assert_eq!(
+            g.pending(),
+            &Pending::Chance(Chance::Shuffle { cards: moved.len() })
+        );
+        let identity = (0..moved.len()).collect();
+        g.resolve_chance(ChanceOutcome::Permutation(identity))
+            .unwrap();
+        assert_eq!(g.hand(0).len(), 5);
+        assert_eq!(g.hand(0)[4], moved[0]);
+        assert_eq!(g.deck(), &moved[1..]);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn nothing_to_draw_when_deck_and_discard_are_empty() {
+        let mut g = game(2);
+        g.deck.clear();
+        g.start(Step::Draw { player: 0, n: 2 });
+        assert_eq!(g.hand(0).len(), 3);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn discard_down_to_five_cards_of_your_choice() {
+        // Law 6.6
+        let mut g = game(2);
+        g.start(Step::DiscardDown { player: 0 });
+        // tre carte: nessuna domanda
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+        g.start(Step::Draw { player: 0, n: 4 });
+        g.start(Step::DiscardDown { player: 0 });
+        let hand = g.hand(0).to_vec();
+        // obbligatorio: niente Pass
+        assert_eq!(
+            g.legal_actions(),
+            hand.iter().map(|&c| Action::Card(c)).collect::<Vec<_>>()
+        );
+        g.apply(Action::Card(hand[6])).unwrap();
+        g.apply(Action::Card(hand[0])).unwrap();
+        assert_eq!(g.hand(0), &hand[1..6]);
+        assert_eq!(g.discard(), &[hand[6], hand[0]]);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
 }
