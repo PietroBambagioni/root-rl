@@ -170,7 +170,7 @@ Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quin
 ### M5 — Visione
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| [ ] T5.1 | Registrazione della mappa: omografia della plancia (keypoint o marker) da video tenuto in mano | Ogni radura localizzata con errore < 2% della larghezza della plancia | ⚠️ |
+| [x] T5.1 | Registrazione della mappa: omografia della plancia (keypoint o marker) da video tenuto in mano (`vision/board.py`, DLT + RANSAC + LM + raffinamento NCC sub-pixel, coordinate radure per le 4 mappe; errore < 0,1% su plance reali e sintetiche) | Ogni radura localizzata con errore < 2% della larghezza della plancia | ⚠️ |
 | [ ] T5.2 | Dataset: immagini sintetiche dai modelli 3D del gioco più foto reali annotate | Dataset ≥ 2k immagini reali + sintetiche | ✅ |
 | [ ] T5.3 | Rilevamento dei pezzi (YOLO): guerrieri, edifici e segnalini per fazione, con conteggio per radura | mAP@0.5 > 0.9 su un test set reale | ⚠️ |
 | [ ] T5.4 | Riconoscimento delle carte (mano e carte giocate) | Accuratezza > 98% | ⚠️ |
