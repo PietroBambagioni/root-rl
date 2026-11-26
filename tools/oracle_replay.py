@@ -8,13 +8,19 @@ Applicando gli eventi del salvataggio N allo stato del salvataggio N-1 si ottien
 (verificato: differenze solo negli attributi di interfaccia in BOOKKEEPING). Così si hanno
 tutti gli stati intermedi, anche durante i turni delle IA.
 
+Opzione B (T2.5b): i log della mod (BepInEx/oracle_logs/<gameID>.jsonl) contengono lo stato
+iniziale, TUTTI i messaggi del motore e istantanee dello stato completo a ogni inizio turno.
+`check_game_log` riparte dallo stato iniziale, applica i messaggi del flusso senza destinatario
+(to == "") e confronta con ogni istantanea.
+
 Uso: uv run python tools/oracle_replay.py extracted/saves/Fall_*.json   (verifica la catena)
+     uv run python tools/oracle_replay.py --log <gameID>.jsonl ...     (verifica i log della mod)
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import json
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -133,9 +139,49 @@ def check_chain(paths: list[Path]) -> list[tuple[str, str, list[str]]]:
     return results
 
 
+def _state_value(state_json: dict[str, Any]) -> dict[str, Any]:
+    """SerializedGameState con o senza involucro {"name", "value"}."""
+    return state_json if "entities" in state_json else state_json["value"]
+
+
+def check_game_log(path: Path) -> list[tuple[int, list[str]]]:
+    """Log della mod: replay dei messaggi senza destinatario, confronto a ogni istantanea.
+    Restituisce (seq dell'istantanea, differenze) per ogni istantanea."""
+    state: State | None = None
+    pending: list[dict[str, Any]] = []  # messaggi non ancora applicati
+    results = []
+    for raw in path.read_text().splitlines():
+        row = json.loads(raw)
+        if "snapshot" in row:
+            if state is None:
+                raise ValueError(f"{path.name}: istantanea prima dello stato iniziale")
+            state, pending = apply_events(state, pending), []
+            snap = flatten(_state_value(row["snapshot"])["entities"])
+            results.append((row["seq"], diff(state, snap)))
+            continue
+        if row["to"] != "":
+            continue  # copie per i singoli giocatori (eventualmente offuscate)
+        msg = row["msg"]["value"]["msg"] if row["msg"]["name"] == "SequenceMessage" else row["msg"]
+        if msg["name"] == "SerializedGameState" and state is None:
+            state = flatten(_state_value(msg)["entities"])
+        else:
+            pending.append(msg)
+    return results
+
+
 def main() -> None:
-    paths = sorted(Path(p) for p in sys.argv[1:])
-    for a, b, problems in check_chain(paths):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument("--log", action="store_true", help="i file sono log della mod (.jsonl)")
+    args = parser.parse_args()
+    if args.log:
+        for path in args.paths:
+            results = check_game_log(path)
+            bad = [(seq, p) for seq, p in results if p]
+            status = "OK" if not bad else f"{len(bad)} istantanee diverse, prima a seq {bad[0][0]}: {bad[0][1][:3]}"
+            print(f"{path.name}: {len(results)} istantanee, {status}")
+        return
+    for a, b, problems in check_chain(sorted(args.paths)):
         status = "OK" if not problems else f"{len(problems)} differenze: {problems[:3]}"
         print(f"{a} -> {b}: {status}")
 

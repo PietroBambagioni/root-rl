@@ -76,3 +76,18 @@ Misure (Mac M4 Pro, 48 GB, ×20): circa 1,1 core e 1,35 GB di RAM per istanza, c
 partita, e 4 istanze non si rallentano a vicenda. Il limite pratico è la RAM libera. Le istanze
 mostrano in console una `NullReferenceException` del client in `PlayerTurnSequence`, nei turni
 del seggio umano convertito a IA: è solo grafica, il motore e i log non ne risentono.
+
+## Log per partita con istantanee (T2.5b) ✅
+
+`BepInEx/oracle_logs/<gameID>.jsonl`, circa 20.000 righe e 5 MB per una partita a 2:
+- `{"seq": n, "to": "<accountID>|''", "store": bool, "msg": {...}}`: ogni messaggio del motore,
+  ripetuto per ogni destinatario. Il flusso con `to == ""` è **completo**: contiene le mani di
+  tutti i giocatori e l'ordine del mazzo (`Deck`, figli in ordine di pescata).
+- `{"seq": n, "snapshot": {...}}`: stato completo del motore prima del messaggio `n`, preso con
+  `new SerializeGameState(Match.Playmat, accounts, match).GetState()`, prima di ogni
+  `StartSequence "PlayerTurn"` e prima di `GameResults`.
+
+Verifica: `uv run python tools/oracle_replay.py --log <file>.jsonl`, che applica i messaggi
+`to == ""` dallo stato iniziale e confronta a ogni istantanea. Il test
+`tests/test_oracle_replay.py::test_real_game_logs_replay_exactly` controlla i log copiati in
+`extracted/oracle_logs/`.

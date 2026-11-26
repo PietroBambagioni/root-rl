@@ -1,13 +1,15 @@
 """Test del replayer dei salvataggi (tools/oracle_replay.py)."""
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-from oracle_replay import Entity, apply_events, check_chain, diff, load_save  # noqa: E402
+from oracle_replay import Entity, apply_events, check_chain, check_game_log, diff, load_save  # noqa: E402
 
 SAVES = Path(__file__).resolve().parent.parent / "extracted/saves"
+ORACLE_LOGS = Path(__file__).resolve().parent.parent / "extracted/oracle_logs"
 
 
 def tiny_state():
@@ -70,3 +72,55 @@ def test_real_save_chains_replay_exactly(game_map):
         assert problems == [], f"{a} -> {b}: {problems[:3]}"
         checked += 1
     assert checked > 0, f"nessun tratto con azioni delle IA per {game_map}"
+
+
+# --- T2.5b: log dei messaggi della mod (oracle_logs/<gameID>.jsonl) ---
+
+def tree(attr_c1):
+    """Stato serializzato come nel gioco: Board con due radure, un guerriero in c0."""
+    return {"gameID": "g", "entities": {
+        "entityID": "board", "entityName": "Board", "attributes": [], "children": [
+            {"entityID": "c0", "entityName": "BoardNode_0", "attributes": [], "children": [
+                {"entityID": "w1", "entityName": "Warrior", "attributes": [], "children": []}]},
+            {"entityID": "c1", "entityName": "BoardNode_1", "attributes": [{"name": 500047, "value": attr_c1}],
+             "children": []}]}}
+
+
+def line(seq, to, msg):
+    return json.dumps({"seq": seq, "to": to, "store": True,
+                       "msg": {"name": "SequenceMessage", "value": {"msg": msg}}})
+
+
+def write_log(tmp_path, snapshot_value):
+    """Stato iniziale, una modifica, un messaggio per un giocatore (da ignorare), istantanea."""
+    rows = [
+        line(0, "", {"name": "SerializedGameState", "value": tree("x")}),
+        line(1, "p1", ev("AttributeModified", entityID="c1", attribute={"name": 500047, "value": "solo-p1"})),
+        line(2, "", ev("AttributeModified", entityID="c1", attribute={"name": 500047, "value": "y"})),
+        json.dumps({"seq": 3, "snapshot": tree(snapshot_value)}),
+        line(3, "", ev("StartSequence", sequenceID="s", name="PlayerTurn", attributes=[])),
+    ]
+    path = tmp_path / "g.jsonl"
+    path.write_text("\n".join(rows) + "\n")
+    return path
+
+
+def test_game_log_matches_snapshot(tmp_path):
+    results = check_game_log(write_log(tmp_path, "y"))
+    assert results == [(3, [])]
+
+
+def test_game_log_detects_mismatch(tmp_path):
+    (seq, problems), = check_game_log(write_log(tmp_path, "z"))
+    assert seq == 3 and problems == ["BoardNode_1 c1: attributi diversi [500047]"]
+
+
+@pytest.mark.skipif(not ORACLE_LOGS.exists(), reason="log della mod assenti (extracted/ non è nel repo)")
+def test_real_game_logs_replay_exactly():
+    logs = sorted(ORACLE_LOGS.glob("*.jsonl"))
+    assert logs, "nessun log in extracted/oracle_logs"
+    for path in logs:
+        results = check_game_log(path)
+        assert results, f"{path.name}: nessuna istantanea"
+        bad = [(seq, p[:3]) for seq, p in results if p]
+        assert not bad, f"{path.name}: {bad[:3]}"
