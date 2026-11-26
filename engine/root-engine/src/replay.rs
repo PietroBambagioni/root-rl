@@ -80,6 +80,14 @@ pub(crate) struct Replay {
     checkpoints: Vec<Checkpoint>,
     /// Seggio del vincitore (GameResults); None se la partita non è finita.
     winner: Option<usize>,
+    /// Log troncato dove il gioco si allontana dalla Law (vedi `tools/oracle_to_replay.py`).
+    truncated: Option<Truncation>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Truncation {
+    seq: u64,
+    reason: String,
 }
 
 /// Punto di controllo mancato: lo stato del motore più vicino e, se lungo la ricerca la
@@ -239,7 +247,9 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
         let pooled = sorted(a.deck.iter().chain(&a.discard).cloned().collect());
         d += multiset_distance(&pooled, &b.discard);
     } else {
-        d += a.deck.len().abs_diff(b.deck.len()) as u32 + u32::from(a.deck != b.deck);
+        // come insieme: dopo un rimescolamento il gioco non manda l'ordine vero (le pescate si
+        // controllano già con le mani)
+        d += multiset_distance(&sorted(a.deck.clone()), &sorted(b.deck.clone()));
         d += multiset_distance(&a.discard, &b.discard);
     }
     d += multiset_distance(&a.items, &b.items);
@@ -495,9 +505,10 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
         }
         k += 1;
     }
-    if !nodes
-        .iter()
-        .any(|n| matches!(n.game.pending(), Pending::GameOver { .. }))
+    if r.truncated.is_none()
+        && !nodes
+            .iter()
+            .any(|n| matches!(n.game.pending(), Pending::GameOver { .. }))
     {
         return Err(format!(
             "{}: l'oracolo ha finito la partita, il motore no",
@@ -560,6 +571,7 @@ mod tests {
             deck: shuffles.next().unwrap(),
             refills: shuffles.collect(),
             checkpoints,
+            truncated: None,
             winner: match g.pending() {
                 Pending::GameOver { winner } => Some(*winner),
                 _ => None,
@@ -631,6 +643,9 @@ mod tests {
         let mut failures = Vec::new();
         for path in &paths {
             let r: Replay = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            if let Some(t) = &r.truncated {
+                eprintln!("{}: troncato a {} ({})", r.game, t.seq, t.reason);
+            }
             match replay(&r) {
                 Ok(skipped) if !skipped.is_empty() => {
                     eprintln!("{}: punti di controllo saltati (seq) {skipped:?}", r.game);

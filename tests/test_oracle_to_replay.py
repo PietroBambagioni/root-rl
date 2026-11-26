@@ -57,3 +57,29 @@ def test_converts_a_logged_game():
     # punti di controllo consecutivi tutti diversi (i doppioni non servono alla ricerca)
     states = [c["state"] for c in r["checkpoints"]]
     assert all(a != b for a, b in zip(states, states[1:]))
+
+
+LOGS = LOG.parent
+
+
+@pytest.mark.skipif(not (LOGS / "e88f43c1-1703-407e-bd5a-afdbb3baa6d5.jsonl").exists(), reason="log solo in locale")
+def test_refill_order_comes_from_the_draws():
+    # il gioco mette le carte nel mazzo in posizioni 0, 1, ... ma pesca la 18ª
+    r = convert(LOGS / "e88f43c1-1703-407e-bd5a-afdbb3baa6d5.jsonl")
+    assert r["truncated"] is None
+    (refill,) = r["refills"]
+    assert len(refill) == 37 and refill[0] == "bunny_roottea"
+
+
+@pytest.mark.skipif(not (LOGS / "7b5e0475-ea81-45b9-b65d-9f990a6a82e5.jsonl").exists(), reason="log solo in locale")
+def test_eyrie_cancel_on_a_decree_move_truncates():
+    r = convert(LOGS / "7b5e0475-ea81-45b9-b65d-9f990a6a82e5.jsonl")
+    assert r["truncated"]["seq"] == 10086
+    assert all(c["seq"] <= 10086 for c in r["checkpoints"])
+
+
+@pytest.mark.skipif(not (LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl").exists(), reason="log solo in locale")
+def test_late_refill_with_other_discards_truncates():
+    # Law 2.1: il motore rimescola appena il mazzo è vuoto, il gioco alla pesca successiva
+    r = convert(LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl")
+    assert r["truncated"]["seq"] == 24816 and r["refills"] == []

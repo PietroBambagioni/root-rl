@@ -6,8 +6,16 @@ proiezione dello stato (pezzi per radura, punti, mani, mazzo, scarti, oggetti, D
 motore cerca le azioni che portano da una proiezione alla successiva; se non le trova, è una
 differenza di regole.
 
-Il caso: l'ordine iniziale del mazzo e l'ordine dopo ogni rimescolamento (sequenza `Refill`)
-vengono dal log; i dadi li prova tutti il motore (sono pochi e la proiezione li distingue).
+Il caso: l'ordine iniziale del mazzo viene dal log; dopo un rimescolamento (sequenza `Refill`) il
+gioco non manda l'ordine vero (le carte entrano nel mazzo in posizioni 0, 1, ... ma si pescano in
+un altro ordine), quindi lo si ricostruisce dalle carte che escono dal mazzo dopo, più le restanti
+in un ordine qualsiasi. I dadi li prova tutti il motore (sono pochi e la proiezione li distingue).
+
+Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tronca (`truncated`):
+- rimescolamento alla pesca successiva invece che appena il mazzo è vuoto (Law 2.1), quando nel
+  frattempo sono cambiati gli scarti: da lì le pescate non si possono più confrontare;
+- "Cancel" dell'Eyrie sul numero di guerrieri di una carta Muovi del Decreto: per il gioco la carta
+  è risolta senza muovere, per la Law 7.5.2 no.
 
 Uso: uv run python tools/oracle_to_replay.py <log.jsonl>... --out extracted/oracle_replays
 """
@@ -23,6 +31,8 @@ from oracle_replay import State, _state_value, apply_in_place, flatten
 FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie"}
 DECREE = ["RecruitDecree", "MoveDecree", "BattleDecree", "BuildDecree"]
 VIZIER = "root.eyrie.loyalvizier"
+NUMBER_TO_MOVE = "tuber.canis.actions.MovePiece.NumberToMove"
+DECREE_MOVE = "EyrieDynastiesDaylightAction_Move"
 
 
 def _children(s: State, eid: str, name: str | None = None) -> list[str]:
@@ -105,7 +115,20 @@ def convert(path: Path) -> dict[str, Any]:
     root = ""
     refills: list[list[str]] = []
     checkpoints: list[dict[str, Any]] = []
-    out: dict[str, Any] = {"game": path.stem, "winner": None}
+    out: dict[str, Any] = {"game": path.stem, "winner": None, "truncated": None}
+    deck = discard = ""
+    emptied: list[str] | None = None  # scarti quando il mazzo si è svuotato (Law 2.1)
+    decree_move = cancel_counts = False
+    drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
+
+    def close_refill() -> None:
+        """L'ultimo rimescolamento nell'ordine in cui le carte sono uscite, poi le altre."""
+        if not refills:
+            return
+        rest = list(refills[-1])
+        for c in drawn:
+            rest.remove(c)
+        refills[-1] = drawn + rest
 
     def checkpoint(seq: int) -> None:
         proj = project(state, root)
@@ -117,6 +140,18 @@ def convert(path: Path) -> dict[str, Any]:
         seq = int(row["seq"])
         if "request" in row and state is not None:
             checkpoint(seq)
+            req = row["request"]["value"]
+            prompt = (req.get("prompt") or {}).get("id", "")
+            eyrie = any(a["name"] == 500011 and a["value"] == "EyrieDynasties" for a in req.get("attributes", []))
+            if prompt != NUMBER_TO_MOVE and not prompt.endswith("SelectDestination"):
+                decree_move = prompt.endswith(DECREE_MOVE)
+            cancel_counts = prompt == NUMBER_TO_MOVE and eyrie and decree_move
+            continue
+        if "response" in row and cancel_counts:
+            cancel_counts = False
+            if row["response"]["msg"]["value"].get("selection") == 0:
+                out["truncated"] = {"seq": seq, "reason": "Cancel dell'Eyrie su una carta Muovi del Decreto"}
+                break
             continue
         if "msg" not in row or row["to"] != "":
             continue
@@ -128,16 +163,30 @@ def convert(path: Path) -> dict[str, Any]:
                 out["map"] = state[_child(state, root, "Board")].attrs[500189].lower()
                 out["factions"] = [FACTIONS[state[p].attrs[500011]] for p in seats(state, root)]
                 out["deck"] = project(state, root)["deck"]
+                deck, discard = _child(state, root, "Deck"), _child(state, root, "Discard")
             continue
         if msg["name"] == "GameResults":
             won = [r["faction"] for r in msg["value"]["results"] if r["didWin"]]
             out["winner"] = out["factions"].index(FACTIONS[won[0]]) if won else None
+        if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
+            drawn.append(_kind(state, msg["value"]["entityID"]))
         apply_in_place(state, [msg])
+        if deck and emptied is None and not state[deck].children:
+            emptied = sorted(_kind(state, c) for c in state[discard].children)
         if msg["name"] == "StopSequence" and msg["value"]["name"].startswith("Refill"):
-            refills.append(project(state, root)["deck"])
+            refill = project(state, root)["deck"]
+            if emptied is not None and sorted(refill) != emptied:
+                out["truncated"] = {"seq": seq, "reason": "rimescolamento con scarti diversi da quelli della Law 2.1"}
+                break
+            emptied = None
+            close_refill()
+            drawn = []
+            refills.append(refill)
     if not checkpoints:
         raise ValueError(f"{path.name}: nessuna decisione nel log (serve la mod con T2.5c)")
-    checkpoint(seq)  # stato finale
+    if out["truncated"] is None:
+        checkpoint(seq)  # stato finale
+    close_refill()
     out["refills"] = refills
     out["checkpoints"] = checkpoints
     return out
@@ -156,7 +205,8 @@ def main() -> None:
             print(f"saltato: {err}")
             continue
         (args.out / f"{log.stem}.json").write_text(json.dumps(replay))
-        print(f"{log.stem}: {replay['map']} {replay['factions']}, {len(replay['checkpoints'])} punti di controllo, {len(replay['refills'])} rimescolamenti")
+        cut = f", troncato a {replay['truncated']['seq']}: {replay['truncated']['reason']}" if replay["truncated"] else ""
+        print(f"{log.stem}: {replay['map']} {replay['factions']}, {len(replay['checkpoints'])} punti di controllo, {len(replay['refills'])} rimescolamenti{cut}")
 
 
 if __name__ == "__main__":
