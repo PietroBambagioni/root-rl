@@ -218,6 +218,10 @@ pub(crate) enum Step {
     #[cfg_attr(not(test), allow(dead_code))]
     Craft {
         player: usize,
+        /// La prima carta dopo il bottone non si può rifiutare: il bottone c'è solo se si può
+        /// fabbricare, e rifiutare riporterebbe al menu senza cambiare nulla (un ciclo infinito
+        /// per l'agente).
+        first: bool,
     },
     /// Law 4.1.1: paga `left` pezzi di seme qualsiasi per `card`, uno per domanda.
     CraftPayAny {
@@ -731,7 +735,10 @@ impl GameState {
                     Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
                     Button::Craft => {
                         self.turn_state.crafted = true;
-                        self.stack.push(Step::Craft { player });
+                        self.stack.push(Step::Craft {
+                            player,
+                            first: true,
+                        });
                     }
                     Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
                     Button::March => {
@@ -944,9 +951,12 @@ impl GameState {
             ) => {
                 self.resolve_ambush(attacker, defender, clearing);
             }
-            (Some(Step::Craft { player }), Action::Card(card)) => {
+            (Some(Step::Craft { player, .. }), Action::Card(card)) => {
                 // dopo questa carta se ne può fabbricare un'altra
-                self.stack.push(Step::Craft { player });
+                self.stack.push(Step::Craft {
+                    player,
+                    first: false,
+                });
                 self.start_craft(player, card);
             }
             (Some(Step::Craft { .. }), Action::Pass) => {}
@@ -1418,7 +1428,7 @@ impl GameState {
                         };
                     }
                 }
-                Step::Craft { player } => {
+                Step::Craft { player, first } => {
                     let cards = self.craftable(player);
                     if cards.is_empty() {
                         self.stack.pop();
@@ -1427,7 +1437,7 @@ impl GameState {
                             player,
                             question: Question::Card {
                                 cards,
-                                optional: true,
+                                optional: !first,
                             },
                         };
                     }

@@ -158,7 +158,10 @@ mod tests {
         let mut g = empty_hand();
         place_workshops(&mut g, 0, 2);
         let card = give(&mut g, 0, "fox_foxfolksteel");
-        g.start(Step::Craft { player: 0 });
+        g.start(Step::Craft {
+            player: 0,
+            first: false,
+        });
         assert_eq!(g.legal_actions(), vec![Action::Card(card), Action::Pass]);
         g.apply(Action::Card(card)).unwrap();
         assert_eq!(g.items(0), &[Item::Sword]);
@@ -186,7 +189,10 @@ mod tests {
         place_workshops(&mut g, 0, 1);
         let anvil = give(&mut g, 0, "fox_anvil");
         let crossbow = give(&mut g, 0, "mouse_crossbow");
-        g.start(Step::Craft { player: 0 });
+        g.start(Step::Craft {
+            player: 0,
+            first: false,
+        });
         g.apply(Action::Card(anvil)).unwrap();
         assert_eq!(g.craftable(0), Vec::<u16>::new());
         // al turno successivo il pezzo si riattiva
@@ -211,7 +217,10 @@ mod tests {
         place_workshops(&mut g, 0, 2);
         let first = give(&mut g, 0, "bird_armorers");
         let second = give(&mut g, 0, "bird_armorers");
-        g.start(Step::Craft { player: 0 });
+        g.start(Step::Craft {
+            player: 0,
+            first: false,
+        });
         g.apply(Action::Card(first)).unwrap();
         assert_eq!(g.crafted(0), &[first]);
         assert!(g.hand(0).contains(&second));
@@ -228,7 +237,10 @@ mod tests {
         let claim = give(&mut g, 0, "bird_royalclaim");
         assert!(g.craftable(0).is_empty());
         place_workshops(&mut g, 2, 1);
-        g.start(Step::Craft { player: 0 });
+        g.start(Step::Craft {
+            player: 0,
+            first: false,
+        });
         g.apply(Action::Card(claim)).unwrap();
         assert_eq!(
             g.legal_actions(),

@@ -617,8 +617,19 @@ mod tests {
         };
         let i = craft(&g).expect("crafting offerto");
         g.apply(Action::Button(i)).unwrap();
-        g.apply(Action::Pass).unwrap();
-        assert_eq!(craft(&g), Some(i));
+        // la prima carta non si rifiuta (niente ciclo bottone → Pass)
+        let cards = g.legal_actions();
+        assert!(!cards.contains(&Action::Pass));
+        g.apply(cards[0]).unwrap();
+        // senza altre carte da fabbricare si torna subito al menu, altrimenti si passa
+        if g.legal_actions().contains(&Action::Pass) {
+            g.apply(Action::Pass).unwrap();
+        }
+        // di nuovo al menu del Giorno, prima del Decreto
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision { question: Question::Buttons(b), .. } if b[0] == Button::ResolveDecree
+        ));
     }
 
     #[test]
