@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use root_engine::{
-    Action, Button, CardDb, Chance, ChanceOutcome, Config, EngineError, GameState, Map, Pending,
-    Question, Suit,
+    Action, Button, CardDb, Chance, ChanceOutcome, Config, EngineError, Faction, GameState, Map,
+    Pending, Question, Suit,
 };
 
 fn data(path: &str) -> String {
@@ -20,8 +20,15 @@ fn base_deck() -> Arc<CardDb> {
     Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap())
 }
 
+fn config(players: usize, seed: u64) -> Config {
+    Config {
+        factions: vec![Faction::Generic; players],
+        seed,
+    }
+}
+
 fn new_game(players: usize, seed: u64) -> GameState {
-    GameState::new(fall(), base_deck(), Config { players, seed }).unwrap()
+    GameState::new(fall(), base_deck(), config(players, seed)).unwrap()
 }
 
 /// Risolve il nodo di caso in attesa con il RNG dello stato.
@@ -67,7 +74,7 @@ fn two_players_remove_dominance_cards() {
 #[test]
 fn player_count_out_of_range_is_rejected() {
     for players in [1, 6] {
-        let err = GameState::new(fall(), base_deck(), Config { players, seed: 1 }).unwrap_err();
+        let err = GameState::new(fall(), base_deck(), config(players, 1)).unwrap_err();
         assert_eq!(err, EngineError::InvalidConfig);
     }
 }

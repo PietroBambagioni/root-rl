@@ -104,8 +104,9 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
+    use crate::board::BuildingKind;
     use crate::state::{Action, Button, ChanceOutcome, GameState, Pending, Question, Step};
-    use crate::testutil::{card, clear_hand, game, give};
+    use crate::testutil::{card, clear_hand, game, give, place_buildings};
 
     // Mappa Autunno: volpe 0, 5, 7, 10; angoli opposti (0, 8) e (2, 11)
 
@@ -126,7 +127,7 @@ mod tests {
         let mut g = game(2);
         g.players[0].vp = 29;
         g.board[0].warriors = [1, 0, 0, 0, 0];
-        g.board[0].buildings = [0, 1, 0, 0, 0];
+        place_buildings(&mut g, 0, 1, BuildingKind::Sawmill, 1);
         g.start(Step::BattleClearing { attacker: 0 });
         g.apply(Action::Clearing(0)).unwrap();
         g.apply(Action::Player(1)).unwrap();

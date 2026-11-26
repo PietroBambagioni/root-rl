@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use crate::board::{ClearingState, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
+use crate::faction::Faction;
 use crate::map::Map;
 use crate::rng::Rng;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// Law 5.1.1: da 2 a 5 giocatori (base).
-    pub players: usize,
+    /// Una fazione per seggio, in ordine di turno. Law 5.1.1: da 2 a 5 giocatori (base).
+    pub factions: Vec<Faction>,
     pub seed: u64,
 }
 
@@ -185,8 +186,9 @@ pub(crate) enum Step {
     EndTurn,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Player {
+    pub(crate) faction: Faction,
     pub(crate) hand: Vec<CardId>,
     pub(crate) vp: u32,
     /// Law 4.1.3: carte con effetto permanente fabbricate (area di gioco).
@@ -220,6 +222,19 @@ pub struct GameState {
     pub(crate) pending: Pending,
 }
 
+impl Player {
+    fn new(faction: Faction) -> Self {
+        Self {
+            faction,
+            hand: Vec::new(),
+            vp: 0,
+            crafted: Vec::new(),
+            items: Vec::new(),
+            dominance: None,
+        }
+    }
+}
+
 /// Law 5.1.3: carte della mano iniziale.
 const STARTING_HAND: u8 = 3;
 /// Limite di mano a fine Sera (Law 6.6 e le sezioni Sera delle altre fazioni).
@@ -227,12 +242,13 @@ pub(crate) const HAND_LIMIT: usize = 5;
 
 impl GameState {
     pub fn new(map: Arc<Map>, cards: Arc<CardDb>, config: Config) -> Result<Self, EngineError> {
-        if !(2..=5).contains(&config.players) {
+        let n = config.factions.len();
+        if !(2..=MAX_PLAYERS).contains(&n) {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
         let deck = (0..cards.cards.len())
-            .filter(|&i| config.players > 2 || !cards.cards[i].dominance)
+            .filter(|&i| n > 2 || !cards.cards[i].dominance)
             .map(|i| i as CardId)
             .collect();
         let board = vec![ClearingState::default(); map.clearings.len()];
@@ -240,7 +256,7 @@ impl GameState {
             map,
             cards,
             rng: Rng::new(config.seed),
-            players: vec![Player::default(); config.players],
+            players: config.factions.iter().map(|&f| Player::new(f)).collect(),
             board,
             deck,
             discard: Vec::new(),

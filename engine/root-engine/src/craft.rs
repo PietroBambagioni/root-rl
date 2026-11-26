@@ -11,7 +11,13 @@ impl GameState {
     /// Pezzi di crafting non ancora attivati in questo turno, per radura.
     fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
         let c = &self.board[clearing];
-        c.crafters[player].saturating_sub(c.crafters_used[player])
+        let piece = self.players[player].faction.crafting_piece();
+        let pieces = c
+            .buildings
+            .iter()
+            .filter(|b| b.owner == player && b.kind == piece)
+            .count() as u8;
+        pieces.saturating_sub(c.crafters_used[player])
     }
 
     pub(crate) fn spare_crafter_clearings(&self, player: usize) -> Vec<usize> {
@@ -120,11 +126,17 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
+    use crate::board::BuildingKind;
     use crate::cards::Item;
     use crate::state::{Action, GameState, Step};
-    use crate::testutil::{clear_hand, game, give};
+    use crate::testutil::{clear_hand, game, give, place_buildings};
 
     // Mappa Autunno: 0 volpe, 1 coniglio, 2 topo (data/maps/fall.json)
+
+    /// Officine del giocatore 0: per `Faction::Generic` sono i pezzi di crafting.
+    fn place_workshops(g: &mut GameState, clearing: usize, n: usize) {
+        place_buildings(g, clearing, 0, BuildingKind::Workshop, n);
+    }
 
     fn empty_hand() -> GameState {
         let mut g = game(2);
@@ -136,7 +148,7 @@ mod tests {
     fn crafting_an_item_takes_it_scores_and_discards() {
         // Law 4.1.2 e 3.2.2: Foxfolk Steel costa due volpi, dà una spada e 2 punti
         let mut g = empty_hand();
-        g.board[0].crafters[0] = 2;
+        place_workshops(&mut g, 0, 2);
         let card = give(&mut g, 0, "fox_foxfolksteel");
         g.start(Step::Craft { player: 0 });
         assert_eq!(g.legal_actions(), vec![Action::Card(card), Action::Pass]);
@@ -153,7 +165,7 @@ mod tests {
     fn cost_needs_crafting_pieces_of_matching_suits() {
         // Law 4.1.1: il seme del pezzo è quello della radura
         let mut g = empty_hand();
-        g.board[2].crafters[0] = 2; // topo
+        place_workshops(&mut g, 2, 2); // topo
         give(&mut g, 0, "fox_foxfolksteel");
         let sack = give(&mut g, 0, "mouse_mouseinasack");
         assert_eq!(g.craftable(0), vec![sack]);
@@ -163,7 +175,7 @@ mod tests {
     fn each_crafting_piece_once_per_turn() {
         // Law 4.1.1
         let mut g = empty_hand();
-        g.board[0].crafters[0] = 1;
+        place_workshops(&mut g, 0, 1);
         let anvil = give(&mut g, 0, "fox_anvil");
         let crossbow = give(&mut g, 0, "mouse_crossbow");
         g.start(Step::Craft { player: 0 });
@@ -178,7 +190,7 @@ mod tests {
     fn item_missing_from_supply_cannot_be_crafted() {
         // Law 4.1.2
         let mut g = empty_hand();
-        g.board[0].crafters[0] = 1;
+        place_workshops(&mut g, 0, 1);
         give(&mut g, 0, "fox_anvil");
         g.item_supply[Item::Hammer as usize] = 0;
         assert!(g.craftable(0).is_empty());
@@ -188,7 +200,7 @@ mod tests {
     fn persistent_goes_to_play_area_without_duplicates() {
         // Law 4.1.3 e 4.1.4: Armorers costa una volpe, ce ne sono due copie
         let mut g = empty_hand();
-        g.board[0].crafters[0] = 2;
+        place_workshops(&mut g, 0, 2);
         let first = give(&mut g, 0, "bird_armorers");
         let second = give(&mut g, 0, "bird_armorers");
         g.start(Step::Craft { player: 0 });
@@ -203,11 +215,11 @@ mod tests {
     fn any_suit_cost_asks_which_clearings_to_activate() {
         // Law 4.1.1: Royal Claim costa quattro pezzi di seme qualsiasi
         let mut g = empty_hand();
-        g.board[0].crafters[0] = 2;
-        g.board[1].crafters[0] = 1;
+        place_workshops(&mut g, 0, 2);
+        place_workshops(&mut g, 1, 1);
         let claim = give(&mut g, 0, "bird_royalclaim");
         assert!(g.craftable(0).is_empty());
-        g.board[2].crafters[0] = 1;
+        place_workshops(&mut g, 2, 1);
         g.start(Step::Craft { player: 0 });
         g.apply(Action::Card(claim)).unwrap();
         assert_eq!(

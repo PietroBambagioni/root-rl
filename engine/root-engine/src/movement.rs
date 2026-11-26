@@ -39,8 +39,9 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
+    use crate::board::BuildingKind;
     use crate::state::{Action, Pending, Question, Step};
-    use crate::testutil::game;
+    use crate::testutil::{game, place_buildings};
 
     // Mappa Autunno: radura 0 adiacente a 1, 3, 4 (data/maps/fall.json)
 
@@ -79,7 +80,7 @@ mod tests {
         let mut g = game(2);
         g.board[0].warriors = [1, 2, 0, 0, 0];
         g.board[1].warriors = [0, 1, 0, 0, 0];
-        g.board[3].buildings = [1, 0, 0, 0, 0];
+        place_buildings(&mut g, 3, 0, BuildingKind::Workshop, 1);
         assert_eq!(g.move_destinations(0, 0), vec![3]);
         // il giocatore 1 governa la partenza: va ovunque
         assert_eq!(g.move_destinations(1, 0), vec![1, 3, 4]);

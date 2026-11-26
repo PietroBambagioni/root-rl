@@ -5,6 +5,7 @@ mod battle;
 mod board;
 mod cards;
 mod craft;
+mod faction;
 mod map;
 mod movement;
 mod rng;
@@ -13,8 +14,9 @@ mod state;
 mod testutil;
 mod victory;
 
-pub use board::{ClearingState, MAX_PLAYERS};
+pub use board::{Building, BuildingKind, ClearingState, Token, TokenKind, MAX_PLAYERS};
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
+pub use faction::Faction;
 pub use map::{Clearing, Map, Suit};
 pub use rng::Rng;
 pub use state::{

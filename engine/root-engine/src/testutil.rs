@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
+use crate::board::{Building, BuildingKind};
 use crate::cards::{CardDb, CardId};
+use crate::faction::Faction;
 use crate::map::Map;
 use crate::state::{Config, GameState, Step};
 
@@ -10,8 +12,15 @@ use crate::state::{Config, GameState, Step};
 pub(crate) fn game(players: usize) -> GameState {
     let map = Map::from_json(include_str!("../../../data/maps/fall.json")).unwrap();
     let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
-    let mut g =
-        GameState::new(Arc::new(map), Arc::new(cards), Config { players, seed: 1 }).unwrap();
+    let mut g = GameState::new(
+        Arc::new(map),
+        Arc::new(cards),
+        Config {
+            factions: vec![Faction::Generic; players],
+            seed: 1,
+        },
+    )
+    .unwrap();
     let outcome = g.sample_chance().unwrap();
     g.resolve_chance(outcome).unwrap();
     g
@@ -54,4 +63,18 @@ pub(crate) fn card(g: &GameState, kind: &str) -> CardId {
         .find(|&i| g.cards.cards[i].kind == kind)
         .map(|i| i as CardId)
         .unwrap_or_else(|| panic!("{kind} non esiste"))
+}
+
+/// Mette `n` edifici `kind` del giocatore `owner` nella radura.
+pub(crate) fn place_buildings(
+    g: &mut GameState,
+    clearing: usize,
+    owner: usize,
+    kind: BuildingKind,
+    n: usize,
+) {
+    let b = Building { owner, kind };
+    g.board[clearing]
+        .buildings
+        .extend(std::iter::repeat_n(b, n));
 }

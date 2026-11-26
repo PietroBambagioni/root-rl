@@ -1,0 +1,21 @@
+//! Fazioni ai seggi. Le regole di ciascuna sono nei passi della pila (`state.rs`) e nei moduli
+//! della fazione; qui solo le proprietà che servono alle regole comuni.
+
+use crate::board::BuildingKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Faction {
+    /// Solo per i test delle regole comuni: nessun setup né azioni di fazione; le officine
+    /// fanno da pezzi di crafting.
+    #[doc(hidden)]
+    Generic,
+}
+
+impl Faction {
+    /// Law 4.1.1: il pezzo di crafting della fazione (sezione Crafting della sua scheda).
+    pub(crate) fn crafting_piece(self) -> BuildingKind {
+        match self {
+            Faction::Generic => BuildingKind::Workshop,
+        }
+    }
+}

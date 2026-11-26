@@ -22,7 +22,9 @@ impl GameState {
     pub(crate) fn battle_defenders(&self, attacker: usize, clearing: usize) -> Vec<usize> {
         let c = &self.board[clearing];
         (0..self.players.len())
-            .filter(|&p| p != attacker && c.warriors[p] + c.buildings[p] > 0)
+            .filter(|&p| {
+                p != attacker && (c.warriors[p] > 0 || c.buildings_of(p) + c.tokens_of(p) > 0)
+            })
             .collect()
     }
 
@@ -81,21 +83,34 @@ impl GameState {
 
     /// Law 4.3.6: ogni colpo rimuove un pezzo; prima tutti i guerrieri, poi edifici e segnalini.
     /// Law 3.2.1: un punto per ogni edificio o segnalino nemico rimosso.
-    /// Senza tipi di edificio (arrivano con T3.3) l'ordine tra edifici non è ancora una scelta.
+    /// Per ora edifici e segnalini si tolgono in ordine di lista: la scelta di chi subisce i
+    /// colpi arriva nel prossimo passo.
     fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
         let c = &mut self.board[clearing];
         let warriors = hits.min(u32::from(c.warriors[taker])) as u8;
         c.warriors[taker] -= warriors;
-        let buildings = (hits - u32::from(warriors)).min(u32::from(c.buildings[taker])) as u8;
-        c.buildings[taker] -= buildings;
-        self.score(dealer, u32::from(buildings));
+        let mut left = hits - u32::from(warriors);
+        let mut removed = 0;
+        while left > 0 {
+            if let Some(i) = c.buildings.iter().position(|b| b.owner == taker) {
+                c.buildings.remove(i);
+            } else if let Some(i) = c.tokens.iter().position(|t| t.owner == taker) {
+                c.tokens.remove(i);
+            } else {
+                break;
+            }
+            left -= 1;
+            removed += 1;
+        }
+        self.score(dealer, removed);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::board::BuildingKind;
     use crate::state::{Action, Chance, ChanceOutcome, Pending, Question, Step};
-    use crate::testutil::{game, give};
+    use crate::testutil::{game, give, place_buildings};
 
     // Mappa Autunno: la radura 0 è volpe (data/maps/fall.json)
 
@@ -140,10 +155,10 @@ mod tests {
         // Law 4.3.5.II e 3.2.1
         let mut g = game(2);
         g.board[0].warriors = [1, 0, 0, 0, 0];
-        g.board[0].buildings = [0, 2, 0, 0, 0];
+        place_buildings(&mut g, 0, 1, BuildingKind::Sawmill, 2);
         start_battle(&mut g);
         g.resolve_chance(ChanceOutcome::Dice([1, 0])).unwrap();
-        assert_eq!(g.board[0].buildings[1], 0);
+        assert_eq!(g.board[0].buildings_of(1), 0);
         assert_eq!(g.vp(0), 2);
     }
 
@@ -152,10 +167,10 @@ mod tests {
         // Law 4.3.6
         let mut g = game(2);
         g.board[0].warriors = [3, 1, 0, 0, 0];
-        g.board[0].buildings = [0, 1, 0, 0, 0];
+        place_buildings(&mut g, 0, 1, BuildingKind::Sawmill, 1);
         start_battle(&mut g);
         g.resolve_chance(ChanceOutcome::Dice([1, 0])).unwrap();
-        assert_eq!((g.board[0].warriors[1], g.board[0].buildings[1]), (0, 1));
+        assert_eq!((g.board[0].warriors[1], g.board[0].buildings_of(1)), (0, 1));
         assert_eq!(g.vp(0), 0);
     }
 
