@@ -33,6 +33,8 @@ uv run pytest -q        # test Python
 cargo test              # test Rust (quando esisterà engine/)
 cargo clippy -- -D warnings && cargo fmt --check
 ```
+⚠️ Prima di un commit lancia i test **senza pipe** (`uv run pytest -q`, non `uv run pytest -q | tail`):
+la pipe nasconde l'exit code e si rischia di committare con test rossi.
 
 ## Convenzioni
 - **Nomi** (variabili, funzioni, tipi) in **inglese**. **Commenti e documentazione** in **italiano**.

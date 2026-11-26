@@ -45,7 +45,9 @@ def main() -> None:
     parser.add_argument("--bottle", default="games")
     args = parser.parse_args()
     src = BOTTLES / args.bottle / SAVES_SUBDIR
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    # Una cartella per bottle: le catene di salvataggi di bottle diverse non vanno mescolate
+    out_dir = OUT_DIR if args.bottle == "games" else OUT_DIR.with_name(f"saves_{args.bottle}")
+    out_dir.mkdir(parents=True, exist_ok=True)
     seen: dict[str, str] = {}
     last_prefix = ""  # il gioco salva dopo ogni azione: stampa solo se cambia mappa/semi/turno
     print(f"in ascolto su {src}", flush=True)
@@ -59,7 +61,7 @@ def main() -> None:
                 continue
             seen[save.name] = digest
             name = describe(save, src / "_GameMetaData")
-            shutil.copy2(save, OUT_DIR / name)
+            shutil.copy2(save, out_dir / name)
             prefix = name.rsplit("_", 1)[0]
             if prefix != last_prefix:
                 print(f"copiato {name}", flush=True)
