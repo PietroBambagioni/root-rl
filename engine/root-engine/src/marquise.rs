@@ -692,6 +692,34 @@ mod tests {
     }
 
     #[test]
+    fn field_hospitals_come_after_the_battle_and_need_the_keep() {
+        // Law 6.2.3 e 4.3.6: le reazioni alla rimozione si risolvono a battaglia finita; se il
+        // Mastio cade nella stessa battaglia non c'è più dove tornare
+        let mut g = set_up();
+        give(&mut g, 0, "bird_crossbow");
+        g.board[11].warriors = [1, 3, 0, 0, 0];
+        g.start(Step::BattleClearing { attacker: 1 });
+        g.apply(Action::Clearing(11)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 0])).unwrap();
+        let keep = Action::Piece(Piece::Token(TokenKind::Keep));
+        assert!(g.legal_actions().contains(&keep), "{:?}", g.legal_actions());
+        g.apply(keep).unwrap();
+        assert!(g.keep_clearing(0).is_none());
+        assert!(
+            !matches!(
+                g.pending(),
+                Pending::Decision {
+                    player: 0,
+                    question: Question::Card { .. }
+                }
+            ),
+            "{:?}",
+            g.pending()
+        );
+    }
+
+    #[test]
     fn field_hospitals_after_an_ambush_come_before_the_roll() {
         // Law 6.2.3 e 4.3.1.II: la Marquise attacca in 1 (coniglio) con 3 guerrieri
         let mut g = set_up();

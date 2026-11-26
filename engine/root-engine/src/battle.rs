@@ -115,18 +115,30 @@ impl GameState {
         }
         attacker_hits += u32::from(mods.brutal);
         defender_hits += u32::from(mods.sappers);
-        // Law 4.3.5: i colpi si contano prima e si assegnano dopo, quindi l'ordine non conta
-        self.deal_hits(attacker, defender, clearing, attacker_hits);
-        self.deal_hits(defender, attacker, clearing, defender_hits);
+        // Law 4.3.6: prima i guerrieri di entrambi; poi edifici e segnalini, prima quelli del
+        // difensore (come nel gioco: i colpi dell'attaccante e poi quelli del difensore); le
+        // reazioni alla rimozione (es. Ospedali da campo) a battaglia finita
+        let to_defender = self.remove_warriors(defender, clearing, attacker_hits);
+        let to_attacker = self.remove_warriors(attacker, clearing, defender_hits);
+        if to_attacker.0 > 0 {
+            self.warriors_removed(attacker, clearing, to_attacker.0);
+        }
+        if to_defender.0 > 0 {
+            self.warriors_removed(defender, clearing, to_defender.0);
+        }
+        self.push_remove_pieces(defender, attacker, clearing, to_attacker.1);
+        self.push_remove_pieces(attacker, defender, clearing, to_defender.1);
     }
 
-    /// Law 4.3.6: ogni colpo rimuove un pezzo; prima tutti i guerrieri, poi edifici e
-    /// segnalini, nell'ordine scelto da chi subisce i colpi (passo `RemovePieces`).
-    fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
+    /// Toglie i guerrieri colpiti: (guerrieri tolti, colpi rimasti per edifici e segnalini).
+    fn remove_warriors(&mut self, taker: usize, clearing: usize, hits: u32) -> (u8, u32) {
         let c = &mut self.board[clearing];
         let warriors = hits.min(u32::from(c.warriors[taker])) as u8;
         c.warriors[taker] -= warriors;
-        let left = hits - u32::from(warriors);
+        (warriors, hits - u32::from(warriors))
+    }
+
+    fn push_remove_pieces(&mut self, dealer: usize, taker: usize, clearing: usize, left: u32) {
         if left > 0 && !self.pieces_of(taker, clearing).is_empty() {
             self.stack.push(Step::RemovePieces {
                 dealer,
@@ -135,6 +147,13 @@ impl GameState {
                 left: left as u8,
             });
         }
+    }
+
+    /// Law 4.3.6: ogni colpo rimuove un pezzo; prima tutti i guerrieri, poi edifici e
+    /// segnalini, nell'ordine scelto da chi subisce i colpi (passo `RemovePieces`).
+    fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
+        let (warriors, left) = self.remove_warriors(taker, clearing, hits);
+        self.push_remove_pieces(dealer, taker, clearing, left);
         if warriors > 0 {
             self.warriors_removed(taker, clearing, warriors);
         }

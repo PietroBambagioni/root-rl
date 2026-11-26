@@ -1200,7 +1200,8 @@ impl GameState {
                     player, clearing, ..
                 } => {
                     let cards = self.matching_cards(player, clearing);
-                    if cards.is_empty() {
+                    // Law 6.2.3: serve il Mastio sulla mappa (può essere caduto nella battaglia)
+                    if cards.is_empty() || self.keep_clearing(player).is_none() {
                         self.stack.pop();
                     } else {
                         return Pending::Decision {
