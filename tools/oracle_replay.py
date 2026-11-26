@@ -176,6 +176,62 @@ def check_game_log(path: Path) -> list[tuple[int, list[str]]]:
     return results
 
 
+def _check_choice(req: dict[str, Any], resp: dict[str, Any]) -> str | None:
+    """La risposta è tra le opzioni legali della richiesta? None se sì, altrimenti il motivo.
+
+    Protocollo osservato (T2.5c): una risposta senza scelta (niente "selection" o lista vuota)
+    = "passa", ammessa solo se la richiesta non è obbligatoria. Nei menu con più voci l'IA può
+    indicare la voce con una selezione parziale e il motore completa l'azione (es. Recruit),
+    quindi il minimo di bersagli non si verifica; si verificano voce, bersagli legali e massimo."""
+    kind, q, r = req["name"], req["value"], resp["msg"]["value"]
+    sel = r.get("selection")
+    chosen_any = sel is not None and (
+        kind != "SelectionWithTargetsRequired"
+        or any(tr.get("entityList") for tr in sel["targetResponses"])
+        or not all(q["targetMap"].get(sel["entityID"], [None]))  # voce senza bersagli: si sceglie l'entità
+    )
+    if not chosen_any:
+        return "salto di una scelta obbligatoria" if q.get("forced", True) else None
+    if kind == "SelectionWithTargetsRequired":
+        infos = q["targetMap"].get(sel["entityID"])
+        if infos is None:
+            return f"voce {sel['entityID']} non tra quelle richieste"
+        for info, tr in zip(infos, sel["targetResponses"]):
+            chosen = tr.get("entityList", [])
+            if not set(chosen) <= set(info["validTargets"]):
+                return f"bersagli {chosen} non tra {info['validTargets']}"
+            if len(chosen) > info.get("numberToSelect", len(chosen)):
+                return f"{len(chosen)} bersagli, massimo {info['numberToSelect']}"
+        return None
+    if kind == "IntChoiceRequired":
+        return None if q["min"] <= sel <= q["amount"] else f"{sel} fuori da {q['min']}..{q['amount']}"
+    if kind == "ArchetypeCustomChoiceRequired":
+        return None if 0 <= sel < len(q["buttons"]) else f"bottone {sel} su {len(q['buttons'])}"
+    return f"tipo di richiesta sconosciuto {kind}"
+
+
+def check_decisions(path: Path) -> tuple[int, list[str]]:
+    """T2.5c: ogni risposta ha la sua richiesta (stesso counter) ed è tra le opzioni legali.
+    Restituisce (numero di risposte, problemi)."""
+    requests: dict[int, dict[str, Any]] = {}
+    n, problems = 0, []
+    for raw in path.read_text().splitlines():
+        row = json.loads(raw)
+        if "request" in row:
+            requests[row["request"]["value"]["counter"]] = row["request"]
+        elif "response" in row:
+            n += 1
+            counter = row["response"]["counter"]
+            req = requests.pop(counter, None)
+            if req is None:
+                problems.append(f"risposta {counter} senza richiesta")
+                continue
+            why = _check_choice(req, row["response"])
+            if why:
+                problems.append(f"risposta {counter} ({req['name']}): {why}")
+    return n, problems
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+", type=Path)
@@ -186,6 +242,11 @@ def main() -> None:
             results = check_game_log(path)
             bad = [(seq, p) for seq, p in results if p]
             status = "OK" if not bad else f"{len(bad)} istantanee diverse, prima a seq {bad[0][0]}: {bad[0][1][:3]}"
+            n, problems = check_decisions(path)
+            if problems:
+                status += f" | decisioni: {len(problems)} problemi su {n}: {problems[:2]}"
+            elif n:
+                status += f" | {n} decisioni OK"
             print(f"{path.name}: {len(results)} istantanee, {status}")
         return
     for a, b, problems in check_chain(sorted(args.paths)):

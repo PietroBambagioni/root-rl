@@ -2,8 +2,11 @@ using System;
 using System.IO;
 using Canis.actions;
 using Canis.json.events;
+using Canis.matchThread;
 using Canis.utils.ids;
 using HarmonyLib;
+using Networking.selection.messages;
+using tuber.canis;
 
 namespace RootOracle;
 
@@ -16,6 +19,8 @@ namespace RootOracle;
 // turno (StartSequence "PlayerTurn") e prima di GameResults:
 //   {"seq": n, "snapshot": <SerializedGameState>}
 // Un'istantanea con seq n = stato dopo i messaggi con seq < n.
+// Decisioni (T2.5c, vedi DecisionLogger): richieste {"seq": n, "request": ...} e risposte
+// {"seq": n, "response": {"counter": c, "msg": ...}}, con n = seq del prossimo messaggio.
 [HarmonyPatch(typeof(Canis.Match), nameof(Canis.Match.DispatchMessage))]
 internal static class MessageLogger
 {
@@ -65,6 +70,15 @@ internal static class MessageLogger
         Plugin.Logger.LogInfo($"MessageLogger: nuova partita {gameID}");
     }
 
+    // Riga extra (decisioni) nel file della partita in corso, senza consumare un seq
+    internal static void WriteExtra(string kind, string json)
+    {
+        lock (Lock)
+        {
+            _writer?.WriteLine($"{{\"seq\":{_seq},\"{kind}\":{json}}}");
+        }
+    }
+
     private static bool IsCheckpoint(string json) =>
         json.Contains("\"name\":\"GameResults\"") ||
         (json.Contains("\"name\":\"StartSequence\"") && json.Contains("\"name\":\"PlayerTurn\""));
@@ -76,5 +90,48 @@ internal static class MessageLogger
         foreach (AccountID a in match.HumanAccountIDs) accounts.Add(a);
         var state = new SerializeGameState(match.Playmat, accounts.Cast<Il2CppSystem.Collections.Generic.IEnumerable<AccountID>>(), match).GetState();
         _writer!.WriteLine($"{{\"seq\":{_seq},\"snapshot\":{Canis.json.JSON.ToJSON(state, false)}}}");
+    }
+}
+
+// T2.5c: decisioni di ogni giocatore. Richiesta = tipo di scelta + opzioni legali,
+// risposta = scelta fatta (stesso counter). Tre punti candidati, da confermare sul campo.
+[HarmonyPatch]
+internal static class DecisionLogger
+{
+    // Richiesta passata all'IA prima che decida
+    [HarmonyPatch(typeof(TuberMatch), nameof(TuberMatch.GetPreAIDecisionAction)), HarmonyPrefix]
+    private static void AIRequest(SelectionMessage selection) => Log("request", selection);
+
+    // Richiesta registrata per un giocatore (umano)
+    [HarmonyPatch(typeof(Canis.Match), nameof(Canis.Match.SetPlayerSelectionMessage)), HarmonyPrefix]
+    private static void PlayerRequest(SelectionMessage selectionMsg) => Log("request_player", selectionMsg);
+
+    // Risposta consumata dal thread della partita
+    [HarmonyPatch(typeof(MatchThreadV2), nameof(MatchThreadV2.ConsumeCounter)), HarmonyPrefix]
+    private static void Response(int counter, Il2CppSystem.Object message)
+    {
+        if (message == null) return;
+        try
+        {
+            string json = Canis.json.JSON.ToJSON(message, false);
+            MessageLogger.WriteExtra("response", $"{{\"counter\":{counter},\"msg\":{json}}}");
+        }
+        catch (Exception e)
+        {
+            Plugin.Logger.LogWarning($"DecisionLogger response: {e.GetType().Name}: {e.Message}");
+        }
+    }
+
+    private static void Log(string kind, SelectionMessage msg)
+    {
+        if (msg == null) return;
+        try
+        {
+            MessageLogger.WriteExtra(kind, Canis.json.JSON.ToJSON(msg, false));
+        }
+        catch (Exception e)
+        {
+            Plugin.Logger.LogWarning($"DecisionLogger {kind}: {e.GetType().Name}: {e.Message}");
+        }
     }
 }

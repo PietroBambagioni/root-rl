@@ -91,3 +91,25 @@ Verifica: `uv run python tools/oracle_replay.py --log <file>.jsonl`, che applica
 `to == ""` dallo stato iniziale e confronta a ogni istantanea. Il test
 `tests/test_oracle_replay.py::test_real_game_logs_replay_exactly` controlla i log copiati in
 `extracted/oracle_logs/`.
+
+## Decisioni (T2.5c) ✅
+
+Righe aggiuntive nel `.jsonl` della partita, con `seq` uguale a quello del prossimo messaggio:
+- `{"seq": n, "request": {...}}`: richiesta all'IA, da `TuberMatch.GetPreAIDecisionAction(SelectionMessage)`.
+  `request_player` è la stessa cosa per l'umano, da `Match.SetPlayerSelectionMessage`, e non
+  compare in autoplay.
+- `{"seq": n, "response": {"counter": c, "msg": {...}}}`: risposta, da `MatchThreadV2.ConsumeCounter`.
+
+| Richiesta | Risposta | Opzioni legali |
+|---|---|---|
+| `SelectionWithTargetsRequired` | `SelectionWithTargets` | `targetMap`: voce (entità) → `validTargets`, `numberToSelect`, `minimumToSelect` |
+| `IntChoiceRequired` (es. `MoveNumber`) | `GameCustomChoice` | numero tra `min` e `amount` |
+| `ArchetypeCustomChoiceRequired` (es. leader delle Aquile) | `GameCustomChoice` | indice in `buttons` |
+
+Protocollo osservato:
+- Risposta senza scelta, cioè senza `selection` o con lista vuota: vale **"passa"** ed è ammessa
+  solo con `forced: false`. Esempi: chiudere il Decreto, `NoActions`.
+- Nei **menu** con più voci, per esempio `MarquiseDeCatChoicePhase` (muovi/recluta/combatti),
+  l'IA indica la voce con una selezione anche parziale e il motore completa l'azione: Recruit con
+  1 radura indicata mette guerrieri in tutte le radure con reclutatore (Law 6.5.3).
+- Voci senza bersagli, per esempio `DaylightActivations`: si sceglie l'entità della voce.

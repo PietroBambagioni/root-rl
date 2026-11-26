@@ -50,6 +50,7 @@ public class Plugin : BasePlugin
             MessageLogger.Open(Paths.BepInExRootPath);
             harmony.PatchAll(typeof(MessageLogger));
             harmony.PatchAll(typeof(MatchInitDump));
+            harmony.PatchAll(typeof(DecisionLogger));
         }
         if (Autoplay.Value) harmony.PatchAll(typeof(AutoplayPatch));
         if (SkipIntro.Value) harmony.PatchAll(typeof(SkipIntroPatch));

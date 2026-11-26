@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-from oracle_replay import Entity, apply_events, check_chain, check_game_log, diff, load_save  # noqa: E402
+from oracle_replay import Entity, apply_events, check_chain, check_decisions, check_game_log, diff, load_save  # noqa: E402
 
 SAVES = Path(__file__).resolve().parent.parent / "extracted/saves"
 ORACLE_LOGS = Path(__file__).resolve().parent.parent / "extracted/oracle_logs"
@@ -135,3 +135,75 @@ def test_diff_treats_empty_list_as_absent():
     assert diff(a, b) == []
     c = {"p": Entity("Player", None, attrs={500121: ["x"]})}
     assert diff(c, b) == ["Player p: attributi diversi [500121]"]
+
+
+# --- T2.5c: decisioni (richiesta → risposta) ---
+
+def decision_log(tmp_path, rows):
+    path = tmp_path / "d.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return path
+
+
+def req_targets(counter, valid, n=1, minimum=1):
+    return {"seq": 0, "request": {"name": "SelectionWithTargetsRequired", "value": {"counter": counter, "targetMap": {
+        "src": [{"validTargets": valid, "numberToSelect": n, "minimumToSelect": minimum}]}}}}
+
+
+def resp_targets(counter, chosen):
+    return {"seq": 0, "response": {"counter": counter, "msg": {"name": "SelectionWithTargets", "value": {
+        "counter": counter, "selection": {"entityID": "src", "targetResponses": [
+            {"entityList": chosen, "name": "EntityListTargetResponse"}]}}}}}
+
+
+def req_int(counter, lo, hi):
+    return {"seq": 0, "request": {"name": "IntChoiceRequired", "value": {"counter": counter, "min": lo, "amount": hi}}}
+
+
+def req_buttons(counter, k):
+    return {"seq": 0, "request": {"name": "ArchetypeCustomChoiceRequired",
+                                  "value": {"counter": counter, "buttons": [[] for _ in range(k)]}}}
+
+
+def resp_choice(counter, sel):
+    return {"seq": 0, "response": {"counter": counter, "msg": {"name": "GameCustomChoice",
+                                                               "value": {"counter": counter, "selection": sel}}}}
+
+
+def test_decisions_valid(tmp_path):
+    rows = [req_targets(1, ["a", "b"]), resp_targets(1, ["b"]), req_int(2, 1, 6), resp_choice(2, 6),
+            req_buttons(3, 4), resp_choice(3, 3)]
+    assert check_decisions(decision_log(tmp_path, rows)) == (3, [])
+
+
+def test_decisions_detect_illegal_choices(tmp_path):
+    rows = [req_targets(1, ["a", "b"]), resp_targets(1, ["z"]), req_int(2, 1, 6), resp_choice(2, 7),
+            req_buttons(3, 4), resp_choice(3, 4), resp_choice(9, 0)]
+    n, problems = check_decisions(decision_log(tmp_path, rows))
+    assert n == 4 and len(problems) == 4
+    assert problems[-1] == "risposta 9 senza richiesta"
+
+
+def test_decisions_skip_only_when_not_forced(tmp_path):
+    # Risposta senza "selection" = salta; ammessa solo se la richiesta non è obbligatoria
+    skip = {"seq": 0, "response": {"counter": 1, "msg": {"name": "SelectionWithTargets", "value": {"counter": 1}}}}
+    optional = req_targets(1, ["a"])
+    optional["request"]["value"]["forced"] = False
+    assert check_decisions(decision_log(tmp_path, [optional, skip])) == (1, [])
+    forced = req_targets(1, ["a"])
+    forced["request"]["value"]["forced"] = True
+    n, problems = check_decisions(decision_log(tmp_path, [forced, skip]))
+    assert problems == ["risposta 1 (SelectionWithTargetsRequired): salto di una scelta obbligatoria"]
+
+
+def test_decisions_partial_menu_choice_and_empty_pass(tmp_path):
+    # Nei menu l'IA indica la voce con una selezione parziale e il motore completa l'azione
+    # (es. Recruit: 1 radura indicata, guerrieri in tutte le radure con reclutatore)
+    partial = req_targets(1, ["a", "b"], n=2, minimum=2)
+    # Lista vuota su una scelta facoltativa = passa (es. NoActions)
+    optional = req_targets(2, [], n=1, minimum=1)
+    optional["request"]["value"]["forced"] = False
+    too_many = req_targets(3, ["a", "b"], n=1, minimum=1)
+    rows = [partial, resp_targets(1, ["a"]), optional, resp_targets(2, []), too_many, resp_targets(3, ["a", "b"])]
+    n, problems = check_decisions(decision_log(tmp_path, rows))
+    assert n == 3 and problems == ["risposta 3 (SelectionWithTargetsRequired): 2 bersagli, massimo 1"]
