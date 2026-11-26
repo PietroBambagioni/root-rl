@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use crate::board::ClearingState;
 use crate::cards::{CardDb, CardId};
 use crate::map::Map;
 use crate::rng::Rng;
@@ -38,6 +39,13 @@ pub enum Pending {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {
     Buttons(Vec<Button>),
+    /// Scegli una radura tra queste (indici, in ordine crescente).
+    Clearing(Vec<usize>),
+    /// Scegli un numero tra min e max compresi.
+    Number {
+        min: u32,
+        max: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,10 +53,14 @@ pub enum Button {
     EndDaylight,
 }
 
-/// Risposta: indice dell'opzione scelta.
+/// Risposta alla domanda in attesa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Indice del bottone scelto.
     Button(usize),
+    /// Radura scelta.
+    Clearing(usize),
+    Number(u32),
 }
 
 /// Evento casuale (PLAN.md §3): l'esito si estrae col RNG o si inietta da un log dell'oracolo.
@@ -64,7 +76,22 @@ pub enum ChanceOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
+    // Law 4.2: un movimento = radura di partenza, radura di arrivo, numero di guerrieri.
+    // Lo avviano le azioni di fazione (T3.3+); fino ad allora solo i test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    MoveOrigin {
+        player: usize,
+    },
+    MoveDestination {
+        player: usize,
+        from: usize,
+    },
+    MoveCount {
+        player: usize,
+        from: usize,
+        to: usize,
+    },
     ShuffleDeck,
     DealStartingHands,
     Turn,
@@ -81,17 +108,19 @@ struct Player {
 
 #[derive(Clone, Debug)]
 pub struct GameState {
-    map: Arc<Map>,
+    pub(crate) map: Arc<Map>,
     cards: Arc<CardDb>,
     rng: Rng,
     players: Vec<Player>,
+    /// Pezzi sulla mappa, uno per radura (stesso indice di `map.clearings`).
+    pub(crate) board: Vec<ClearingState>,
     /// La cima del mazzo è l'indice 0.
     deck: Vec<CardId>,
     current: usize,
     turn: u32,
-    stack: Vec<Step>,
+    pub(crate) stack: Vec<Step>,
     /// Sempre valorizzato: ogni pila produce prima o poi un input richiesto.
-    pending: Pending,
+    pub(crate) pending: Pending,
 }
 
 /// Law 5.1.3: carte della mano iniziale.
@@ -107,11 +136,13 @@ impl GameState {
             .filter(|&i| config.players > 2 || !cards.cards[i].dominance)
             .map(|i| i as CardId)
             .collect();
+        let board = vec![ClearingState::default(); map.clearings.len()];
         let mut state = Self {
             map,
             cards,
             rng: Rng::new(config.seed),
             players: vec![Player::default(); config.players],
+            board,
             deck,
             current: 0,
             turn: 1,
@@ -134,6 +165,10 @@ impl GameState {
 
     pub fn card_db(&self) -> &CardDb {
         &self.cards
+    }
+
+    pub fn board(&self) -> &[ClearingState] {
+        &self.board
     }
 
     pub fn deck(&self) -> &[CardId] {
@@ -160,6 +195,14 @@ impl GameState {
                 question: Question::Buttons(b),
                 ..
             } => (0..b.len()).map(Action::Button).collect(),
+            Pending::Decision {
+                question: Question::Clearing(c),
+                ..
+            } => c.iter().copied().map(Action::Clearing).collect(),
+            Pending::Decision {
+                question: Question::Number { min, max },
+                ..
+            } => (*min..=*max).map(Action::Number).collect(),
             Pending::Chance(_) => Vec::new(),
         }
     }
@@ -175,6 +218,15 @@ impl GameState {
         match (step, action) {
             // Law 1.4.1: finito il Giorno si passa alla Sera (passo successivo nella pila)
             (Some(Step::Daylight), Action::Button(_)) => {}
+            (Some(Step::MoveOrigin { player }), Action::Clearing(from)) => {
+                self.stack.push(Step::MoveDestination { player, from });
+            }
+            (Some(Step::MoveDestination { player, from }), Action::Clearing(to)) => {
+                self.stack.push(Step::MoveCount { player, from, to });
+            }
+            (Some(Step::MoveCount { player, from, to }), Action::Number(n)) => {
+                self.move_warriors(player, from, to, n as u8);
+            }
             _ => unreachable!("decisione in attesa senza il passo che l'ha chiesta"),
         }
         self.pending = self.advance();
@@ -209,12 +261,32 @@ impl GameState {
 
     /// Esegue i passi automatici e restituisce il prossimo input richiesto. Il passo che lo
     /// chiede resta in cima alla pila.
-    fn advance(&mut self) -> Pending {
+    pub(crate) fn advance(&mut self) -> Pending {
         loop {
             let Some(&step) = self.stack.last() else {
                 unreachable!("pila vuota: ogni turno ne prepara un altro");
             };
             match step {
+                Step::MoveOrigin { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.move_origins(player)),
+                    };
+                }
+                Step::MoveDestination { player, from } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.move_destinations(player, from)),
+                    };
+                }
+                Step::MoveCount { player, from, .. } => {
+                    // Law 4.2: qualsiasi numero, più di zero, dei propri guerrieri
+                    let max = u32::from(self.board[from].warriors[player]);
+                    return Pending::Decision {
+                        player,
+                        question: Question::Number { min: 1, max },
+                    };
+                }
                 Step::ShuffleDeck => {
                     return Pending::Chance(Chance::Shuffle {
                         cards: self.deck.len(),

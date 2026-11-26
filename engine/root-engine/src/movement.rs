@@ -1,0 +1,109 @@
+//! Movimento (Law 4.2). La sequenza di domande è in `state.rs` (passi `Move*`).
+
+use crate::state::GameState;
+
+impl GameState {
+    /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe.
+    fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
+        self.board[from].ruler() == Some(player) || self.board[to].ruler() == Some(player)
+    }
+
+    /// Radure adiacenti (Law 2.2.1) verso cui il giocatore può muovere da `from`.
+    pub(crate) fn move_destinations(&self, player: usize, from: usize) -> Vec<usize> {
+        self.map.adjacent[from]
+            .iter()
+            .copied()
+            .filter(|&to| self.may_move_between(player, from, to))
+            .collect()
+    }
+
+    /// Radure con guerrieri del giocatore da cui esiste almeno un movimento legale.
+    pub(crate) fn move_origins(&self, player: usize) -> Vec<usize> {
+        (0..self.board.len())
+            .filter(|&c| self.board[c].warriors[player] > 0)
+            .filter(|&c| !self.move_destinations(player, c).is_empty())
+            .collect()
+    }
+
+    /// Il giocatore ha almeno un movimento legale? Le azioni di fazione che muovono vanno
+    /// offerte solo in questo caso.
+    pub fn can_move(&self, player: usize) -> bool {
+        !self.move_origins(player).is_empty()
+    }
+
+    pub(crate) fn move_warriors(&mut self, player: usize, from: usize, to: usize, n: u8) {
+        self.board[from].warriors[player] -= n;
+        self.board[to].warriors[player] += n;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::state::{Action, Pending, Question, Step};
+    use crate::testutil::game;
+
+    // Mappa Autunno: radura 0 adiacente a 1, 3, 4 (data/maps/fall.json)
+
+    #[test]
+    fn move_asks_origin_destination_count_then_moves() {
+        let mut g = game(2);
+        g.board[0].warriors[0] = 3;
+        g.start(Step::MoveOrigin { player: 0 });
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(0)]);
+        g.apply(Action::Clearing(0)).unwrap();
+        // governa la partenza: può andare in tutte le adiacenti
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Clearing(vec![1, 3, 4])
+            }
+        );
+        g.apply(Action::Clearing(4)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Number { min: 1, max: 3 }
+            }
+        );
+        g.apply(Action::Number(2)).unwrap();
+        assert_eq!((g.board[0].warriors[0], g.board[4].warriors[0]), (1, 2));
+        // movimento finito: si torna alla domanda di prima (fine del Giorno)
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn must_rule_origin_or_destination() {
+        // Law 4.2.1: in 0 governa il giocatore 1; il giocatore 0 può andare solo dove governa
+        let mut g = game(2);
+        g.board[0].warriors = [1, 2, 0, 0, 0];
+        g.board[1].warriors = [0, 1, 0, 0, 0];
+        g.board[3].buildings = [1, 0, 0, 0, 0];
+        assert_eq!(g.move_destinations(0, 0), vec![3]);
+        // il giocatore 1 governa la partenza: va ovunque
+        assert_eq!(g.move_destinations(1, 0), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn no_origin_without_a_legal_destination() {
+        let mut g = game(2);
+        g.board[0].warriors = [1, 2, 0, 0, 0];
+        assert_eq!(g.move_origins(0), Vec::<usize>::new());
+        assert!(!g.can_move(0));
+        assert!(g.can_move(1));
+    }
+
+    #[test]
+    fn illegal_choices_are_rejected() {
+        let mut g = game(2);
+        g.board[0].warriors[0] = 2;
+        g.start(Step::MoveOrigin { player: 0 });
+        assert!(g.apply(Action::Clearing(5)).is_err());
+        g.apply(Action::Clearing(0)).unwrap();
+        assert!(g.apply(Action::Clearing(2)).is_err()); // 2 non è adiacente a 0
+        g.apply(Action::Clearing(1)).unwrap();
+        assert!(g.apply(Action::Number(0)).is_err());
+        assert!(g.apply(Action::Number(3)).is_err());
+    }
+}
