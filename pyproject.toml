@@ -1,0 +1,19 @@
+[project]
+name = "root-agent"
+version = "0.0.1"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "gymnasium>=1.0",
+    "pettingzoo>=1.24",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["prototype"]

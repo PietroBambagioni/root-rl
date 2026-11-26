@@ -1,0 +1,59 @@
+# Istruzioni per agenti AI (Gemini, ChatGPT, Claude…)
+
+Leggi questo file **per intero** prima di toccare il codice. `GEMINI.md` è un link a questo file.
+
+## Il progetto in 5 righe
+Agente di reinforcement learning per il gioco da tavolo **Root** (Leder Games).
+1. **Motore regole in Rust** (`engine/`): veloce, deterministico, testato.
+2. **Oracolo**: il gioco digitale ufficiale (in `game/`, solo locale), con una mod che registra le partite. Confrontiamo il nostro motore con quelle partite.
+3. **Training RL in Python** (PPO in self-play) sul motore Rust.
+4. **Visione**: il telefono inquadra il tavolo e l'agente dice la mossa.
+
+Il piano completo e lo stato dei task sono in `PLAN.md`.
+
+## Regole non negoziabili
+1. **Fai solo il task che ti è stato assegnato** (ID tipo `T1.3` in `PLAN.md`). Non aggiungere funzioni, refactoring o "miglioramenti" non richiesti. Se noti un problema altrove, **scrivilo nella risposta**, non correggerlo.
+2. **Niente dal gioco originale nel repository.** Non committare mai `game/`, `extracted/`, codice decompilato, asset o PDF. Il motore Rust è scritto da noi a partire dalla *Law of Root*. Il codice decompilato si può **leggere**, non copiare.
+3. **Ogni regola implementata cita la sezione della Law** in un commento, es. `// Law 6.4.2: Overwork`. Il PDF è in `docs/Root_Base_Law_Oct_2025.pdf`.
+4. **Se una regola è ambigua, fermati e chiedi.** Non inventare. Scrivi la domanda citando la sezione della Law.
+5. **Prima i test, poi il codice.** Il task è finito solo quando i test passano.
+6. **Un commit per ogni task funzionante e testato.** Mai committare con test rossi.
+
+## Come si esegue un task
+1. Leggi il task in `PLAN.md`: obiettivo, file da toccare, criterio "fatto quando".
+2. Scrivi prima i test che descrivono il comportamento atteso.
+3. Implementa il minimo indispensabile per farli passare.
+4. Lancia **tutti** i test (comandi sotto). Devono essere tutti verdi.
+5. Fai il commit con il formato qui sotto e segna il task come `[x]` in `PLAN.md`.
+
+## Comandi
+```bash
+uv sync                 # installa l'ambiente Python
+uv run pytest -q        # test Python
+cargo test              # test Rust (quando esisterà engine/)
+cargo clippy -- -D warnings && cargo fmt --check
+```
+
+## Convenzioni
+- **Nomi** (variabili, funzioni, tipi) in **inglese**. **Commenti e documentazione** in **italiano**.
+- Rust: niente `unsafe`, niente `unwrap()` fuori dai test, stato del gioco in un'unica struct `GameState` con `Clone`.
+- Python: type hints ovunque, `numpy` per gli array, niente dipendenze nuove senza chiedere.
+- Casualità: **sempre** tramite il RNG con seed presente nello stato. Stesso seed ⇒ stessa partita.
+
+## Formato dei commit
+```
+<area>: <cosa fa, all'imperativo>  [T<id task>]
+
+<perché, 1-3 righe se serve>
+```
+Esempio: `engine: implement Marquise overwork action [T2.4]`
+
+## Struttura delle cartelle
+| Cartella | Contenuto | Nel repo? |
+|---|---|---|
+| `prototype/` | Primo motore Python (congelato, solo riferimento) | sì |
+| `engine/` | Motore Rust (da creare) | sì |
+| `tests/` | Test Python | sì |
+| `docs/` | PDF delle regole | **no** (solo locale) |
+| `game/` | Copia del gioco digitale | **no** |
+| `extracted/` | Dump del codice e degli asset del gioco | **no** |

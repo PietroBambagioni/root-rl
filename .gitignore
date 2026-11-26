@@ -1,0 +1,22 @@
+# Gioco originale e tutto ciò che ne deriva: MAI nel repository
+game/
+extracted/
+tools/bin/
+
+# Documenti con copyright (restano solo in locale)
+docs/*.pdf
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Rust
+target/
+
+# Training
+runs/
+checkpoints/
+
+.DS_Store
