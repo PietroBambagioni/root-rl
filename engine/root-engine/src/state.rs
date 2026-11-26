@@ -84,6 +84,12 @@ pub enum Button {
     ResolveDecree,
     /// Esattore: una volta nel Giorno, togli un tuo guerriero per pescare una carta.
     TaxCollector,
+    /// Fine delle abilità dell'Alba.
+    EndBirdsong,
+    /// Pretesa reale: scartala per un punto per radura governata.
+    RoyalClaim,
+    /// Imboscata ai viandanti: prendi una carta a caso da un altro giocatore, che segna un punto.
+    StandAndDeliver,
     /// Law 3.3.1: attiva una carta Dominio dalla mano.
     ActivateDominance,
     /// Law 3.3.4: prendi una carta Dominio disponibile spendendo una carta del suo seme.
@@ -130,6 +136,10 @@ pub enum Chance {
     },
     /// Law 4.3.3: i due dadi di battaglia (facce 0-3).
     BattleDice,
+    /// Una carta a caso dalla mano di un giocatore (`cards` carte), es. Imboscata ai viandanti.
+    RandomCard {
+        cards: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +147,8 @@ pub enum ChanceOutcome {
     /// Nuovo mazzo: posizione i ← carta che era in posizione perm[i].
     Permutation(Vec<usize>),
     Dice([u8; 2]),
+    /// Posizione nella mano della carta presa a caso.
+    Index(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +333,19 @@ pub(crate) enum Step {
     BirdsongStart,
     DaylightStart,
     EveningStart,
+    /// Abilità attivabili nell'Alba (dopo i passi di fazione, come nel gioco).
+    BirdsongCards {
+        player: usize,
+    },
+    /// Imboscata ai viandanti: a chi prendere la carta.
+    StandAndDeliver {
+        player: usize,
+    },
+    /// La carta presa a caso (nodo di caso `RandomCard`).
+    StealCard {
+        player: usize,
+        from: usize,
+    },
     /// Covo di comando: a inizio Giorno, battaglia facoltativa.
     CommandWarren {
         player: usize,
@@ -356,6 +381,8 @@ pub(crate) struct TurnState {
     pub(crate) despot_scored: bool,
     /// Esattore già usato in questo Giorno.
     pub(crate) tax_collected: bool,
+    /// Imboscata ai viandanti già usata in questa Alba.
+    pub(crate) stood_and_delivered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -623,6 +650,9 @@ impl GameState {
                         offered: true,
                     }),
                     Button::TaxCollector => self.stack.push(Step::TaxCollector { player }),
+                    Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
+                        unreachable!("bottone dell'Alba nel menu del Giorno")
+                    }
                     Button::ActivateDominance => {
                         self.stack.push(Step::ActivateDominance { player });
                     }
@@ -912,6 +942,16 @@ impl GameState {
                 });
             }
             (Some(Step::CommandWarren { .. }), Action::Pass) => {}
+            (Some(Step::BirdsongCards { player }), Action::Button(i)) => {
+                let button = self.birdsong_menu(player)[i];
+                if button != Button::EndBirdsong {
+                    self.stack.push(Step::BirdsongCards { player });
+                }
+                self.use_birdsong_card(player, button);
+            }
+            (Some(Step::StandAndDeliver { player }), Action::Player(from)) => {
+                self.stack.push(Step::StealCard { player, from });
+            }
             (Some(Step::BetterBurrowBank { player }), Action::Player(other)) => {
                 self.burrow_bank_draw(player, other);
             }
@@ -1029,6 +1069,10 @@ impl GameState {
                 self.rng.below(4) as u8,
                 self.rng.below(4) as u8,
             ])),
+            Pending::Chance(Chance::RandomCard { cards }) => {
+                let n = *cards as u64;
+                Ok(ChanceOutcome::Index(self.rng.below(n) as usize))
+            }
             Pending::Decision { .. } | Pending::GameOver { .. } => {
                 Err(EngineError::NoPendingChance)
             }
@@ -1057,6 +1101,12 @@ impl GameState {
                     unreachable!("dadi in attesa senza il passo BattleRoll");
                 };
                 self.resolve_roll(attacker, defender, clearing, dice);
+            }
+            (Chance::RandomCard { cards }, ChanceOutcome::Index(i)) if i < *cards => {
+                let Some(Step::StealCard { player, from }) = self.stack.pop() else {
+                    unreachable!("carta a caso in attesa senza il passo StealCard");
+                };
+                self.steal_card(player, from, i);
             }
             _ => return Err(EngineError::InvalidOutcome),
         }
@@ -1540,6 +1590,28 @@ impl GameState {
                         };
                     }
                 }
+                Step::BirdsongCards { player } => {
+                    let menu = self.birdsong_menu(player);
+                    if menu.len() == 1 {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Buttons(menu),
+                        };
+                    }
+                }
+                Step::StandAndDeliver { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.stand_and_deliver_targets(player)),
+                    };
+                }
+                Step::StealCard { from, .. } => {
+                    return Pending::Chance(Chance::RandomCard {
+                        cards: self.players[from].hand.len(),
+                    });
+                }
                 Step::BetterBurrowBank { player } => {
                     return Pending::Decision {
                         player,
@@ -1553,6 +1625,8 @@ impl GameState {
                         self.winner = Some(self.current);
                     }
                     let player = self.current;
+                    // le abilità dell'Alba si offrono dopo i passi di fazione
+                    self.stack.push(Step::BirdsongCards { player });
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.4: un legno per segheria
                         self.start_placement(player, marquise::Placement::Wood);

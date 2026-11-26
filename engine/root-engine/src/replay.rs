@@ -309,6 +309,13 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
                 Some(next)
             })
             .collect(),
+        Pending::Chance(Chance::RandomCard { cards }) => (0..*cards)
+            .filter_map(|i| {
+                let mut next = node.clone();
+                next.game.resolve_chance(ChanceOutcome::Index(i)).ok()?;
+                Some(next)
+            })
+            .collect(),
         Pending::Chance(Chance::Shuffle { .. }) => {
             let Some(perm) = shuffles
                 .get(node.shuffle)

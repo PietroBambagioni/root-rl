@@ -15,6 +15,8 @@ pub(crate) const TAX_COLLECTOR: &str = "fox_taxcollector";
 pub(crate) const BETTER_BURROW_BANK: &str = "bunny_betterburrowbank";
 pub(crate) const COMMAND_WARREN: &str = "bunny_commandwarren";
 pub(crate) const COBBLER: &str = "bunny_cobbler";
+pub(crate) const ROYAL_CLAIM: &str = "bird_royalclaim";
+pub(crate) const STAND_AND_DELIVER: &str = "fox_standanddeliver";
 const FAVORS: [&str; 3] = [
     "fox_favorofthefoxes",
     "bunny_favoroftherabbits",
@@ -184,6 +186,62 @@ impl GameState {
         }
     }
 
+    pub(crate) fn stand_and_deliver_targets(&self, player: usize) -> Vec<usize> {
+        self.others(player)
+            .into_iter()
+            .filter(|&p| !self.players[p].hand.is_empty())
+            .collect()
+    }
+
+    /// Abilità dell'Alba disponibili; la prima chiude il menu.
+    pub(crate) fn birdsong_menu(&self, player: usize) -> Vec<Button> {
+        let mut menu = vec![Button::EndBirdsong];
+        if self.crafted_card(player, ROYAL_CLAIM).is_some() {
+            menu.push(Button::RoyalClaim);
+        }
+        // una volta per Alba, verso un giocatore con almeno una carta
+        if self.crafted_card(player, STAND_AND_DELIVER).is_some()
+            && !self.turn_state.stood_and_delivered
+            && !self.stand_and_deliver_targets(player).is_empty()
+        {
+            menu.push(Button::StandAndDeliver);
+        }
+        menu
+    }
+
+    pub(crate) fn use_birdsong_card(&mut self, player: usize, button: Button) {
+        match button {
+            Button::RoyalClaim => {
+                if let Some(card) = self.crafted_card(player, ROYAL_CLAIM) {
+                    self.discard_crafted(player, card);
+                }
+                let ruled = (0..self.board.len())
+                    .filter(|&c| self.ruler(c) == Some(player))
+                    .count();
+                self.score(player, ruled as u32);
+            }
+            Button::StandAndDeliver => {
+                self.turn_state.stood_and_delivered = true;
+                match self.stand_and_deliver_targets(player).as_slice() {
+                    [only] => self.stack.push(Step::StealCard {
+                        player,
+                        from: *only,
+                    }),
+                    _ => self.stack.push(Step::StandAndDeliver { player }),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// La carta in posizione `index` passa dalla mano di `from` a quella di `player`; `from`
+    /// segna un punto.
+    pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize) {
+        let card = self.players[from].hand.remove(index);
+        self.players[player].hand.push(card);
+        self.score(from, 1);
+    }
+
     pub(crate) fn own_warrior_clearings(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
             .filter(|&c| self.board[c].warriors[player] > 0)
@@ -254,8 +312,8 @@ impl GameState {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        ARMORERS, BETTER_BURROW_BANK, BRUTAL_TACTICS, COBBLER, COMMAND_WARREN, SAPPERS,
-        SCOUTING_PARTY, TAX_COLLECTOR,
+        ARMORERS, BETTER_BURROW_BANK, BRUTAL_TACTICS, COBBLER, COMMAND_WARREN, ROYAL_CLAIM,
+        SAPPERS, SCOUTING_PARTY, STAND_AND_DELIVER, TAX_COLLECTOR,
     };
     use crate::board::BuildingKind;
     use crate::cards::CardId;
@@ -398,6 +456,56 @@ pub(crate) mod tests {
         g.apply(Action::Clearing(1)).unwrap();
         g.apply(Action::Number(2)).unwrap();
         assert_eq!(g.board()[1].warriors[0], 2);
+    }
+
+    #[test]
+    fn royal_claim_scores_ruled_clearings_at_end_of_birdsong() {
+        let mut g = game(2);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        let claim = craft_for(&mut g, 0, ROYAL_CLAIM);
+        g.board[0].warriors[0] = 1;
+        g.board[1].warriors[0] = 1;
+        g.start(Step::Birdsong);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Buttons(vec![Button::EndBirdsong, Button::RoyalClaim])
+            }
+        );
+        g.apply(Action::Button(1)).unwrap();
+        assert_eq!(g.vp(0), 2);
+        assert!(g.discard().contains(&claim));
+        // scartata: il menu non c'è più, si va al Giorno
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn stand_and_deliver_takes_a_random_card_once_per_birdsong() {
+        let mut g = game(2);
+        craft_for(&mut g, 0, STAND_AND_DELIVER);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        give(&mut g, 1, "fox_anvil");
+        let sword = give(&mut g, 1, "mouse_sword");
+        g.start(Step::Birdsong);
+        g.apply(Action::Button(1)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Chance(Chance::RandomCard { cards: 2 })
+        );
+        g.resolve_chance(ChanceOutcome::Index(1)).unwrap();
+        assert_eq!(g.hand(0), &[sword]);
+        assert_eq!(g.vp(1), 1);
+        // una volta per Alba: niente più menu, si va al Giorno
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Buttons(vec![Button::EndDaylight])
+            }
+        );
     }
 
     #[test]
