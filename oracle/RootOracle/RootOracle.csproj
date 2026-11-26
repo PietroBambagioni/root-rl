@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Plugin BepInEx 6 (IL2CPP) per il gioco ufficiale: registra le partite per l'oracolo.
+       Build: dotnet build oracle/RootOracle -c Release  (copia la DLL nella bottle root-oracle). -->
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>RootOracle</AssemblyName>
+    <BottleGameDir>$(HOME)/Library/Application Support/CrossOver/Bottles/root-oracle/drive_c/Root</BottleGameDir>
+    <BepInExDir>$(BottleGameDir)/BepInEx</BepInExDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="$(BepInExDir)/core/BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/core/BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/core/Il2CppInterop.Runtime.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="CopyToPlugins" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(BepInExDir)/plugins/RootOracle" />
+  </Target>
+</Project>
