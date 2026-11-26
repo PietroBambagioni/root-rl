@@ -233,8 +233,15 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
         d += multiset_distance(&x.tokens, &y.tokens);
         d += u32::from(x.ruin != y.ruin);
     }
-    d += a.deck.len().abs_diff(b.deck.len()) as u32 + u32::from(a.deck != b.deck);
-    d += multiset_distance(&a.discard, &b.discard);
+    if b.deck.is_empty() && !a.deck.is_empty() {
+        // Law 2.1: il motore rimescola appena il mazzo è vuoto, il gioco solo alla pesca
+        // successiva; finché non si pesca contano le stesse carte
+        let pooled = sorted(a.deck.iter().chain(&a.discard).cloned().collect());
+        d += multiset_distance(&pooled, &b.discard);
+    } else {
+        d += a.deck.len().abs_diff(b.deck.len()) as u32 + u32::from(a.deck != b.deck);
+        d += multiset_distance(&a.discard, &b.discard);
+    }
     d += multiset_distance(&a.items, &b.items);
     d += lists(&a.player_items, &b.player_items);
     d += lists(&a.persistent, &b.persistent);
@@ -328,11 +335,14 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
                 Some(next)
             })
             .collect(),
-        Pending::Chance(Chance::Shuffle { .. }) => {
-            let Some(perm) = shuffles
-                .get(node.shuffle)
-                .and_then(|t| permutation_to(g, t))
-            else {
+        Pending::Chance(Chance::Shuffle { cards }) => {
+            // un rimescolamento che il gioco non ha ancora fatto (vedi `distance`): l'ordine non
+            // si conosce, se ne prende uno qualsiasi
+            let perm = match shuffles.get(node.shuffle) {
+                Some(t) => permutation_to(g, t),
+                None => Some((0..*cards).collect()),
+            };
+            let Some(perm) = perm else {
                 return Vec::new();
             };
             let mut next = node.clone();
@@ -566,6 +576,18 @@ mod tests {
         let err = replay(&r).unwrap_err();
         assert!(err.contains(&format!("punto di controllo {k}/")), "{err}");
         assert!(err.contains("vp:"), "{err}");
+    }
+
+    #[test]
+    fn an_emptied_deck_matches_the_engine_reshuffle() {
+        // il gioco lascia il mazzo vuoto fino alla prossima pesca, il motore rimescola subito
+        let engine = record_random_game(0).checkpoints.pop().unwrap().state;
+        let mut oracle = engine.clone();
+        oracle.discard.append(&mut oracle.deck);
+        oracle.discard.sort();
+        assert_eq!(distance(&engine, &oracle), 0);
+        oracle.discard.pop();
+        assert_ne!(distance(&engine, &oracle), 0);
     }
 
     #[test]
