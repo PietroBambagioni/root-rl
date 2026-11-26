@@ -146,11 +146,12 @@ tra gli eventi, quindi di quei tratti si vede solo il prima e il dopo; (2) senza
 gioco non salva, quindi in modalità autoplay serve B; (3) un salvataggio perso spezza la catena.
 
 ### M3 — Motore Rust (fazione per fazione)
-Struttura: `engine/` workspace Cargo con `root-engine` (regole) e `root-py` (binding PyO3 via maturin).
+Struttura: `engine/` workspace Cargo con `root-engine` (regole) e, da T3.5, `root-py` (binding PyO3 via maturin).
+Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quindi `Clone` costa poco e la velocità è massima. L'alternativa scartata era la riesecuzione del turno a ogni decisione, più leggibile ma 10–20 volte più lenta.
 
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| [ ] T3.1 | Scheletro: `GameState`, mappa da JSON, mazzo, RNG con seed, chance node, `legal_actions`, `apply`, `clone` | `cargo test` verde; partita vuota fino a fine turno | ⚠️ |
+| [x] T3.1 | Scheletro (`engine/root-engine`): `GameState` come **macchina a stati esplicita** (pila di passi, `Pending::Decision`/`Pending::Chance`), mappe e mazzo da JSON, RNG SplitMix64 nello stato, mescolata come nodo di caso (estratta o iniettata), `legal_actions`/`apply`/`resolve_chance`/`clone`, setup Law 5.1.3, turno Law 1.4.1 | `cargo test` verde; partita vuota fino a fine turno | ✅ |
 | [ ] T3.2 | Regole comuni: governo, movimento, battaglia (imboscate incluse), crafting, oggetti, dominio, limite di mano | ≥ 1 test per regola, ognuno con la sezione della Law in commento | ✅ |
 | [ ] T3.3 | Marchesa (Law 6) | Test delle regole verdi; **0 differenze** contro 100 log dell'oracolo | ⚠️ |
 | [ ] T3.4 | Aquile (Law 7) | come sopra | ⚠️ |

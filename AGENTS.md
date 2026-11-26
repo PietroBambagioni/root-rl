@@ -30,8 +30,8 @@ Il piano completo e lo stato dei task sono in `PLAN.md`.
 ```bash
 uv sync                 # installa l'ambiente Python
 uv run pytest -q        # test Python
-cargo test              # test Rust (quando esisterà engine/)
-cargo clippy -- -D warnings && cargo fmt --check
+cd engine && cargo test                                          # test Rust
+cd engine && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
 ⚠️ Prima di un commit lancia i test **senza pipe** (`uv run pytest -q`, non `uv run pytest -q | tail`):
 la pipe nasconde l'exit code e si rischia di committare con test rossi.
@@ -54,7 +54,7 @@ Esempio: `engine: implement Marquise overwork action [T2.4]`
 | Cartella | Contenuto | Nel repo? |
 |---|---|---|
 | `prototype/` | Primo motore Python (congelato, solo riferimento) | sì |
-| `engine/` | Motore Rust (da creare) | sì |
+| `engine/` | Motore Rust: `root-engine` (regole, macchina a stati) | sì |
 | `tests/` | Test Python | sì |
 | `data/` | Dati di gioco **fattuali** in JSON (grafo delle mappe, semi, slot, costi e VP delle carte) generati da `tools/save_reader.py`. Niente testi delle carte né immagini | sì |
 | `docs/` | PDF delle regole | **no** (solo locale) |
