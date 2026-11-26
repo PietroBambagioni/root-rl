@@ -45,6 +45,18 @@ def test_collected_chains_and_rewards_are_consistent():
     assert len(set(linked)) == len(linked) and (linked > np.flatnonzero(b["next"] >= 0)).all()
 
 
+def test_truncated_games_are_bootstrapped_not_ended():
+    # al tetto di decisioni non c'è fine partita: niente ±1/0 finale, si stima il valore
+    cfg = Config(envs=2, steps=100, max_decisions=30, shaping=0.5, hidden=16)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    assert play.finished and all(w is None for w, _ in play.finished)
+    assert not b["done"].any()
+    ends = np.flatnonzero(b["next"] < 0)
+    assert len(ends) == 2 * (len(play.finished) + cfg.envs)
+    assert (b["boot"][ends] != 0).all()
+
+
 def test_one_training_iteration_and_checkpoint(tmp_path):
     cfg = Config(envs=4, steps=32, iterations=1, minibatches=2, hidden=16, eval_games=2)
     model = train(cfg, tmp_path)

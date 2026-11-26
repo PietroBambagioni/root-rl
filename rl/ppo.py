@@ -49,7 +49,7 @@ class Config:
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     shaping: float = 0.5
-    max_decisions: int = 3_000  # oltre, la partita conta come pareggio
+    max_decisions: int = 3_000  # oltre, la partita si tronca (tempo scaduto, non un pareggio)
     hidden: int = 128
     eval_every: int = 10
     eval_games: int = 100
@@ -149,6 +149,8 @@ class SelfPlay:
         obs_all, mask_all = [], []
         players = games[0].num_players
         last = [[-1] * players for _ in games]
+        # catene da stimare col valore: (partita, giocatore, ultima decisione)
+        open_: list[tuple[root_rs.Game, int, int]] = []
         for t in range(cfg.steps):
             deciders = [g.decider for g in games]
             obs = [g.observe(d) for g, d in zip(games, deciders)]
@@ -171,24 +173,28 @@ class SelfPlay:
                 winner = g.winner
                 if winner is not None or self.lengths[i] >= cfg.max_decisions:
                     for p, k in enumerate(last[i]):
-                        if k >= 0:
-                            outcome = 0.0 if winner is None else (1.0 if p == winner else -1.0)
-                            b["reward"][k] += outcome - b["phi"][k]
+                        if k < 0:
+                            continue
+                        if winner is None:
+                            # troncata: come una catena aperta, non una fine partita
+                            open_.append((g, p, k))
+                        else:
+                            b["reward"][k] += (1.0 if p == winner else -1.0) - b["phi"][k]
                             b["done"][k] = True
                     last[i] = [-1] * players
                     self.finished.append((winner, self.lengths[i]))
                     games[i], self.lengths[i] = self._new(), 0
             obs_all += obs
             mask_all += masks
-        # catene ancora aperte: valore stimato dal punto di vista di quel giocatore
-        open_ = [(i, p, k) for i, row in enumerate(last) for p, k in enumerate(row) if k >= 0]
+        # catene aperte o troncate: valore stimato dal punto di vista di quel giocatore
+        open_ += [(games[i], p, k) for i, row in enumerate(last) for p, k in enumerate(row) if k >= 0]
         if open_:
-            obs = [games[i].observe(p) for i, p, _ in open_]
+            obs = [g.observe(p) for g, p, _ in open_]
             zero = np.zeros(games[0].action_space_size, np.uint8)
             _, value = model(*tensors(obs, [zero] * len(obs)))
-            for (i, p, k), v in zip(open_, value.numpy()):
+            for (g, p, k), v in zip(open_, value.numpy()):
                 b["boot"][k] = v
-                b["reward"][k] += cfg.gamma * potential(games[i], p, cfg.shaping) - b["phi"][k]
+                b["reward"][k] += cfg.gamma * potential(g, p, cfg.shaping) - b["phi"][k]
         b["adv"], b["ret"] = gae(b["reward"], b["value"], b["next"], b["done"], b["boot"], cfg.gamma, cfg.lam)
         b["clearings"], b["global"], b["mask"] = (t.numpy() for t in tensors(obs_all, mask_all))
         return b
