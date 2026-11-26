@@ -27,7 +27,9 @@ from typing import Any
 
 # Attributi che non sono stato di gioco: selezioni in attesa dell'interfaccia, log, puntatori
 # di undo. Vengono ignorati nel confronto.
-BOOKKEEPING = {100085, 100086, 600002, 600003, 500220}
+# 190088: registrazioni per l'"annulla" dentro l'entità nascosta UndoStack; nessun messaggio la
+# aggiorna e compare solo in alcune istantanee (T2.5b, es. a fine partita).
+BOOKKEEPING = {100085, 100086, 600002, 600003, 500220, 190088}
 
 
 @dataclass
