@@ -10,6 +10,8 @@ mod faction;
 mod map;
 mod marquise;
 mod movement;
+#[cfg(test)]
+mod replay;
 mod rng;
 mod state;
 #[cfg(test)]

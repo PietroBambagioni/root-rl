@@ -1,0 +1,540 @@
+//! Replay dei log dell'oracolo (T3.3, T3.4). `tools/oracle_to_replay.py` registra lo stato
+//! visibile del gioco (`Projection`) a ogni sua richiesta di decisione; qui il motore cerca le
+//! azioni che portano da un punto di controllo al successivo. Se nessuna sequenza ci arriva, il
+//! motore e il gioco hanno regole diverse in quel punto.
+//!
+//! Il caso viene dal log: ordine del mazzo all'inizio e dopo ogni rimescolamento. I dadi si
+//! provano tutti: sono pochi e la proiezione distingue quelli che contano.
+
+use std::sync::Arc;
+
+use serde::Deserialize;
+
+use crate::cards::{CardDb, CardId, Item};
+use crate::faction::Faction;
+use crate::map::Map;
+use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending};
+
+/// Indice = `Item as usize`.
+const ITEMS: [Item; Item::COUNT] = [
+    Item::Boot,
+    Item::Sack,
+    Item::Crossbow,
+    Item::Hammer,
+    Item::Sword,
+    Item::Teapot,
+    Item::Goldstack,
+];
+/// Stati esplorati al massimo tra due punti di controllo.
+const MAX_NODES: usize = 200_000;
+/// Azioni al massimo tra due punti di controllo.
+const MAX_DEPTH: usize = 12;
+/// Di quanto un ramo può allontanarsi dal bersaglio prima di essere scartato.
+const SLACK: u32 = 2;
+/// Stati candidati tenuti per ogni punto di controllo.
+const MAX_CANDIDATES: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct ClearingProjection {
+    warriors: Vec<u8>,
+    buildings: Vec<(String, usize)>,
+    tokens: Vec<(String, usize)>,
+    ruin: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct EyrieProjection {
+    leader: Option<String>,
+    available: Vec<String>,
+    decree: Vec<Vec<String>>,
+}
+
+/// Stato visibile, uguale campo per campo a `project` in `tools/oracle_to_replay.py`.
+/// Le liste senza ordine sono ordinate; il mazzo è nell'ordine di pesca.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Projection {
+    vp: Vec<u32>,
+    hands: Vec<Vec<String>>,
+    board: Vec<ClearingProjection>,
+    deck: Vec<String>,
+    discard: Vec<String>,
+    items: Vec<String>,
+    player_items: Vec<Vec<String>>,
+    persistent: Vec<Vec<String>>,
+    eyrie: Vec<Option<EyrieProjection>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Checkpoint {
+    seq: u64,
+    state: Projection,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Replay {
+    game: String,
+    map: String,
+    factions: Vec<String>,
+    deck: Vec<String>,
+    refills: Vec<Vec<String>>,
+    checkpoints: Vec<Checkpoint>,
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+fn item_name(item: Item) -> String {
+    format!("{item:?}").to_lowercase()
+}
+
+impl GameState {
+    fn kind(&self, id: CardId) -> String {
+        self.cards.cards[usize::from(id)].kind.clone()
+    }
+
+    fn kinds(&self, ids: &[CardId]) -> Vec<String> {
+        sorted(ids.iter().map(|&c| self.kind(c)).collect())
+    }
+
+    pub(crate) fn project(&self) -> Projection {
+        let n = self.players.len();
+        let board = self
+            .board
+            .iter()
+            .map(|c| ClearingProjection {
+                warriors: c.warriors[..n].to_vec(),
+                buildings: {
+                    let mut b: Vec<_> = c
+                        .buildings
+                        .iter()
+                        .map(|b| (format!("{:?}", b.kind), b.owner))
+                        .collect();
+                    b.sort();
+                    b
+                },
+                tokens: {
+                    let mut t: Vec<_> = c
+                        .tokens
+                        .iter()
+                        .map(|t| (format!("{:?}", t.kind), t.owner))
+                        .collect();
+                    t.sort();
+                    t
+                },
+                ruin: c.ruin,
+            })
+            .collect();
+        let items = ITEMS
+            .iter()
+            .flat_map(|&i| {
+                std::iter::repeat_n(item_name(i), usize::from(self.item_supply[i as usize]))
+            })
+            .collect();
+        Projection {
+            vp: self.players.iter().map(|p| p.vp).collect(),
+            hands: self.players.iter().map(|p| self.kinds(&p.hand)).collect(),
+            board,
+            deck: self.deck.iter().map(|&c| self.kind(c)).collect(),
+            discard: self.kinds(&self.discard),
+            items: sorted(items),
+            player_items: self
+                .players
+                .iter()
+                .map(|p| sorted(p.items.iter().map(|&i| item_name(i)).collect()))
+                .collect(),
+            persistent: self
+                .players
+                .iter()
+                .map(|p| self.kinds(&p.crafted))
+                .collect(),
+            eyrie: self
+                .players
+                .iter()
+                .map(|p| {
+                    p.eyrie.as_ref().map(|e| EyrieProjection {
+                        leader: e.leader.map(|l| format!("{l:?}")),
+                        available: sorted(e.available.iter().map(|l| format!("{l:?}")).collect()),
+                        decree: e
+                            .decree
+                            .iter()
+                            .map(|col| {
+                                sorted(
+                                    col.iter()
+                                        .map(|&c| match c {
+                                            crate::eyrie::DecreeCard::Vizier => "vizier".into(),
+                                            crate::eyrie::DecreeCard::Card(id) => self.kind(id),
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .collect(),
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Elementi di una lista ordinata non presenti nell'altra (in entrambe le direzioni).
+fn multiset_distance<T: Ord>(a: &[T], b: &[T]) -> u32 {
+    let (mut i, mut j, mut d) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => {
+                d += 1;
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                d += 1;
+                j += 1;
+            }
+        }
+    }
+    d + (a.len() - i + b.len() - j) as u32
+}
+
+/// Quanto dista una proiezione dall'altra: guida la ricerca (0 = uguali).
+fn distance(a: &Projection, b: &Projection) -> u32 {
+    let lists = |x: &[Vec<String>], y: &[Vec<String>]| -> u32 {
+        x.iter().zip(y).map(|(p, q)| multiset_distance(p, q)).sum()
+    };
+    let mut d =
+        a.vp.iter()
+            .zip(&b.vp)
+            .map(|(x, y)| x.abs_diff(*y))
+            .sum::<u32>();
+    d += lists(&a.hands, &b.hands);
+    for (x, y) in a.board.iter().zip(&b.board) {
+        d += x
+            .warriors
+            .iter()
+            .zip(&y.warriors)
+            .map(|(p, q)| u32::from(p.abs_diff(*q)))
+            .sum::<u32>();
+        d += multiset_distance(&x.buildings, &y.buildings);
+        d += multiset_distance(&x.tokens, &y.tokens);
+        d += u32::from(x.ruin != y.ruin);
+    }
+    d += a.deck.len().abs_diff(b.deck.len()) as u32 + u32::from(a.deck != b.deck);
+    d += multiset_distance(&a.discard, &b.discard);
+    d += multiset_distance(&a.items, &b.items);
+    d += lists(&a.player_items, &b.player_items);
+    d += lists(&a.persistent, &b.persistent);
+    for (x, y) in a.eyrie.iter().zip(&b.eyrie) {
+        if let (Some(x), Some(y)) = (x, y) {
+            d += u32::from(x.leader != y.leader);
+            d += multiset_distance(&x.available, &y.available);
+            d += lists(&x.decree, &y.decree);
+        }
+    }
+    d
+}
+
+/// I campi diversi, per il messaggio d'errore.
+fn describe(engine: &Projection, oracle: &Projection) -> String {
+    let mut out = Vec::new();
+    macro_rules! field {
+        ($f:ident) => {
+            if engine.$f != oracle.$f {
+                out.push(format!(
+                    "{}: motore {:?} / oracolo {:?}",
+                    stringify!($f),
+                    engine.$f,
+                    oracle.$f
+                ));
+            }
+        };
+    }
+    field!(vp);
+    field!(hands);
+    for (i, (x, y)) in engine.board.iter().zip(&oracle.board).enumerate() {
+        if x != y {
+            out.push(format!("radura {i}: motore {x:?} / oracolo {y:?}"));
+        }
+    }
+    field!(deck);
+    field!(discard);
+    field!(items);
+    field!(player_items);
+    field!(persistent);
+    field!(eyrie);
+    out.join("\n  ")
+}
+
+/// Permutazione che mette il mazzo del motore nell'ordine `target` (per tipo di carta).
+fn permutation_to(g: &GameState, target: &[String]) -> Option<Vec<usize>> {
+    let mut used = vec![false; g.deck.len()];
+    target
+        .iter()
+        .map(|kind| {
+            let i = (0..g.deck.len()).find(|&i| !used[i] && g.kind(g.deck[i]) == *kind)?;
+            used[i] = true;
+            Some(i)
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct Node {
+    game: GameState,
+    /// Prossimo ordine del mazzo da usare (0 = mescolamento iniziale, poi i Refill).
+    shuffle: usize,
+}
+
+/// Successori di un nodo: ogni azione legale, ogni tiro di dadi, il mescolamento del log.
+fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
+    let g = &node.game;
+    match g.pending() {
+        Pending::GameOver { .. } => Vec::new(),
+        Pending::Decision { .. } => g
+            .legal_actions()
+            .into_iter()
+            .filter_map(|a: Action| {
+                let mut next = node.clone();
+                next.game.apply(a).ok()?;
+                Some(next)
+            })
+            .collect(),
+        Pending::Chance(Chance::BattleDice) => (0..=3u8)
+            .flat_map(|hi| (0..=hi).map(move |lo| [hi, lo]))
+            .filter_map(|dice| {
+                let mut next = node.clone();
+                next.game.resolve_chance(ChanceOutcome::Dice(dice)).ok()?;
+                Some(next)
+            })
+            .collect(),
+        Pending::Chance(Chance::Shuffle { .. }) => {
+            let Some(perm) = shuffles
+                .get(node.shuffle)
+                .and_then(|t| permutation_to(g, t))
+            else {
+                return Vec::new();
+            };
+            let mut next = node.clone();
+            if next
+                .game
+                .resolve_chance(ChanceOutcome::Permutation(perm))
+                .is_err()
+            {
+                return Vec::new();
+            }
+            next.shuffle += 1;
+            vec![next]
+        }
+    }
+}
+
+/// Ricerca in ampiezza, da tutti i candidati, degli stati in attesa di una decisione (o finiti)
+/// con la proiezione dell'oracolo: le sequenze di azioni più corte. Si tengono tutti gli stati
+/// trovati a quella profondità, senza doppioni, perché percorsi con la stessa proiezione possono
+/// lasciare stati nascosti diversi (es. quale carta del Decreto è già risolta). I rami che si
+/// allontanano dal bersaglio più di `SLACK` si scartano. Err: la proiezione più vicina.
+fn search(
+    starts: Vec<Node>,
+    target: &Projection,
+    shuffles: &[Vec<String>],
+) -> Result<Vec<Node>, Box<Projection>> {
+    let at_rest = |n: &Node| !matches!(n.game.pending(), Pending::Chance(_));
+    let mut level: Vec<(u32, Node)> = starts
+        .into_iter()
+        .map(|n| (distance(&n.game.project(), target), n))
+        .collect();
+    let limit = level.iter().map(|(d, _)| *d).min().unwrap_or(0) + SLACK;
+    let mut best = level[0].clone();
+    let mut explored = 0;
+    for _ in 0..=MAX_DEPTH {
+        let mut found: Vec<Node> = Vec::new();
+        for (d, n) in &level {
+            if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
+                found.push(n.clone());
+            }
+        }
+        if !found.is_empty() {
+            found.truncate(MAX_CANDIDATES);
+            return Ok(found);
+        }
+        let mut next_level = Vec::new();
+        for (_, n) in &level {
+            for next in successors(n, shuffles) {
+                let d = distance(&next.game.project(), target);
+                if d < best.0 {
+                    best = (d, next.clone());
+                }
+                if d <= limit {
+                    next_level.push((d, next));
+                }
+            }
+        }
+        explored += next_level.len();
+        if next_level.is_empty() || explored > MAX_NODES {
+            break;
+        }
+        level = next_level;
+    }
+    Err(Box::new(best.1.game.project()))
+}
+
+fn data(path: &str) -> String {
+    let full = format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"))
+}
+
+fn faction(name: &str) -> Faction {
+    match name {
+        "Marquise" => Faction::Marquise,
+        "Eyrie" => Faction::Eyrie,
+        other => panic!("fazione {other} non ancora nel motore"),
+    }
+}
+
+/// Rigioca una partita; Err con il primo punto di controllo che il motore non raggiunge.
+pub(crate) fn replay(r: &Replay) -> Result<(), String> {
+    let map = Map::from_json(&data(&format!("maps/{}.json", r.map))).map_err(|e| e.to_string())?;
+    let cards = CardDb::from_json(&data("cards/base.json")).map_err(|e| e.to_string())?;
+    let config = Config {
+        factions: r.factions.iter().map(|f| faction(f)).collect(),
+        seed: 0,
+    };
+    let game =
+        GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
+    let shuffles: Vec<Vec<String>> = std::iter::once(r.deck.clone())
+        .chain(r.refills.iter().cloned())
+        .collect();
+    let mut nodes = vec![Node { game, shuffle: 0 }];
+    for (k, cp) in r.checkpoints.iter().enumerate() {
+        nodes = search(nodes, &cp.state, &shuffles).map_err(|closest| {
+            format!(
+                "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
+                r.game,
+                r.checkpoints.len(),
+                cp.seq,
+                describe(&closest, &cp.state)
+            )
+        })?;
+    }
+    if !nodes
+        .iter()
+        .any(|n| matches!(n.game.pending(), Pending::GameOver { .. }))
+    {
+        return Err(format!(
+            "{}: l'oracolo ha finito la partita, il motore no",
+            r.game
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::Rng;
+
+    /// Partita del motore registrata come farebbe il convertitore: proiezione a ogni decisione,
+    /// ordine del mazzo dopo ogni mescolamento.
+    fn record_random_game(seed: u64) -> Replay {
+        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+        let config = Config {
+            factions: vec![Faction::Eyrie, Faction::Marquise],
+            seed,
+        };
+        let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
+        let mut pick = Rng::new(seed);
+        let mut shuffles = Vec::new();
+        let mut checkpoints: Vec<Checkpoint> = Vec::new();
+        for seq in 0.. {
+            match g.pending().clone() {
+                Pending::Chance(c) => {
+                    let outcome = g.sample_chance().unwrap();
+                    // dopo il mescolamento il motore pesca subito: l'ordine si ricava dalla
+                    // permutazione, come il convertitore lo legge alla fine del Refill
+                    if let (Chance::Shuffle { .. }, ChanceOutcome::Permutation(p)) = (&c, &outcome)
+                    {
+                        shuffles.push(p.iter().map(|&i| g.kind(g.deck[i])).collect());
+                    }
+                    g.resolve_chance(outcome).unwrap();
+                    continue;
+                }
+                _ => {
+                    let state = g.project();
+                    if checkpoints.last().is_none_or(|c| c.state != state) {
+                        checkpoints.push(Checkpoint { seq, state });
+                    }
+                }
+            }
+            if matches!(g.pending(), Pending::GameOver { .. }) {
+                break;
+            }
+            let actions = g.legal_actions();
+            let a = actions[pick.below(actions.len() as u64) as usize];
+            g.apply(a).unwrap();
+        }
+        let mut shuffles = shuffles.into_iter();
+        Replay {
+            game: format!("casuale {seed}"),
+            map: "fall".into(),
+            factions: vec!["Eyrie".into(), "Marquise".into()],
+            deck: shuffles.next().unwrap(),
+            refills: shuffles.collect(),
+            checkpoints,
+        }
+    }
+
+    #[test]
+    fn engine_games_replay_through_their_own_projections() {
+        // il replayer ritrova le azioni di partite del motore stesso
+        for seed in 0..5 {
+            let r = record_random_game(seed);
+            replay(&r).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_changed_checkpoint_is_reported() {
+        let mut r = record_random_game(0);
+        let k = r.checkpoints.len() / 2;
+        r.checkpoints[k].state.vp[0] += 7;
+        let err = replay(&r).unwrap_err();
+        assert!(err.contains(&format!("punto di controllo {k}/")), "{err}");
+        assert!(err.contains("vp:"), "{err}");
+    }
+
+    /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:
+    /// `uv run python tools/oracle_to_replay.py <log>... --out extracted/oracle_replays`,
+    /// poi `cargo test --release -- --ignored oracle`.
+    #[test]
+    #[ignore = "richiede extracted/oracle_replays (solo in locale)"]
+    fn oracle_replays_have_no_differences() {
+        let dir = format!(
+            "{}/../../extracted/oracle_replays",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{dir}: {e}"))
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
+        let mut failures = Vec::new();
+        for path in &paths {
+            let r: Replay = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            if let Err(e) = replay(&r) {
+                failures.push(e);
+            }
+        }
+        for f in &failures {
+            eprintln!("{f}\n");
+        }
+        assert!(
+            failures.is_empty(),
+            "{} partite su {} con differenze",
+            failures.len(),
+            paths.len()
+        );
+    }
+}

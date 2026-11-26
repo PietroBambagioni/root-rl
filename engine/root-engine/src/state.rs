@@ -340,7 +340,7 @@ pub(crate) struct Player {
     pub(crate) eyrie: Option<EyrieState>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameState {
     pub(crate) map: Arc<Map>,
     pub(crate) cards: Arc<CardDb>,

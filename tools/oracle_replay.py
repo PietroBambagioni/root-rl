@@ -84,6 +84,12 @@ def apply_events(state: State, events: list[dict[str, Any]]) -> State:
     """Applica gli eventi a una copia dello stato. Solleva KeyError se un evento cita
     un'entità sconosciuta (= manca un salvataggio nella catena)."""
     s = copy.deepcopy(state)
+    apply_in_place(s, events)
+    return s
+
+
+def apply_in_place(s: State, events: list[dict[str, Any]]) -> None:
+    """Come `apply_events`, ma modifica lo stato dato (per scorrere un log lungo)."""
     for msg in events:
         kind, v = msg["name"], msg["value"]
         if kind == "AttributeModified":
@@ -106,7 +112,6 @@ def apply_events(state: State, events: list[dict[str, Any]]) -> State:
             e.name = v["entityName"]
             e.attrs.update({a["name"]: a["value"] for a in v.get("attributeMap", [])})
         # StartSequence/StopSequence/EffectPlayed/Selection*/TutorialEvent: non cambiano lo stato
-    return s
 
 
 def _norm(value: Any) -> Any:
