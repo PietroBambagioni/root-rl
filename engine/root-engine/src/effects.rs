@@ -256,12 +256,13 @@ impl GameState {
             && !self.own_warrior_clearings(player).is_empty()
     }
 
-    /// Toglie il guerriero (con le reazioni, es. Ospedali da campo) e poi pesca una carta.
+    /// Toglie il guerriero e pesca una carta; come nel gioco le reazioni alla rimozione (es.
+    /// Ospedali da campo) vengono dopo, quindi si può spendere la carta appena pescata.
     pub(crate) fn tax_collector(&mut self, player: usize, clearing: usize) {
         self.turn_state.tax_collected = true;
         self.board[clearing].warriors[player] -= 1;
-        self.stack.push(Step::Draw { player, n: 1 });
         self.warriors_removed(player, clearing, 1);
+        self.stack.push(Step::Draw { player, n: 1 });
     }
 
     /// Menu dell'Eyrie durante il Decreto: prossima carta (o fine del Giorno) e abilità.

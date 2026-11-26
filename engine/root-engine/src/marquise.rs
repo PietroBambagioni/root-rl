@@ -693,6 +693,26 @@ mod tests {
     }
 
     #[test]
+    fn tax_collector_draws_before_field_hospitals() {
+        // come nel gioco: la carta pescata con l'Esattore serve già per gli Ospedali da campo
+        let mut g = set_up();
+        crate::effects::tests::craft_for(&mut g, 0, crate::effects::TAX_COLLECTOR);
+        let i = g
+            .deck
+            .iter()
+            .position(|&c| g.cards.cards[usize::from(c)].suit == crate::map::Suit::Bird)
+            .unwrap();
+        g.deck.swap(0, i);
+        let bird = g.deck[0];
+        g.refresh();
+        press(&mut g, Button::TaxCollector);
+        g.apply(Action::Clearing(11)).unwrap();
+        assert_eq!(g.legal_actions(), vec![Action::Card(bird), Action::Pass]);
+        g.apply(Action::Card(bird)).unwrap();
+        assert_eq!(g.board()[11].warriors[0], 1);
+    }
+
+    #[test]
     fn field_hospitals_come_after_the_battle_and_need_the_keep() {
         // Law 6.2.3 e 4.3.6: le reazioni alla rimozione si risolvono a battaglia finita; se il
         // Mastio cade nella stessa battaglia non c'è più dove tornare
