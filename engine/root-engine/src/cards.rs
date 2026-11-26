@@ -16,7 +16,49 @@ pub struct Card {
     pub dominance: bool,
     /// Law 2.1.2: carta imboscata.
     pub ambush: bool,
+    /// Law 4.1: None se la carta non si può fabbricare (imboscate, Dominio).
+    pub craft: Option<Craft>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Craft {
+    /// Law 4.1.1: un pezzo di crafting per voce. `Bird` = qualsiasi seme (il "?" sulla carta;
+    /// nei dati del gioco è scritto come bird).
+    pub cost: Vec<Suit>,
+    pub effect: CraftEffect,
+    /// Law 3.2.2: punti per un oggetto fabbricato.
+    pub vp: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CraftEffect {
+    /// Law 4.1.2: effetto immediato che dà un oggetto.
+    Item(Item),
+    /// Law 4.1.2: altro effetto immediato (i Favori). Effetto non ancora implementato.
+    Immediate,
+    /// Law 4.1.3: effetto permanente, la carta resta nell'area di gioco.
+    Persistent,
+}
+
+/// Oggetti della riserva (Law 5.1.5). I nomi sono quelli dei dati del gioco.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Item {
+    Boot,
+    Sack,
+    Crossbow,
+    Hammer,
+    Sword,
+    Teapot,
+    Goldstack,
+}
+
+impl Item {
+    pub const COUNT: usize = 7;
+}
+
+/// Law 5.1.5: 2 stivali, 2 sacche, 1 balestra, 1 martello, 2 spade, 2 tè, 2 monete.
+pub const ITEM_SUPPLY: [u8; Item::COUNT] = [2, 2, 1, 1, 2, 2, 2];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardDb {
@@ -29,6 +71,10 @@ struct CardJson {
     suit: Suit,
     traits: Vec<String>,
     count: usize,
+    craft_cost: Vec<Suit>,
+    crafting_type: Option<String>,
+    items: Vec<Item>,
+    vp: u32,
 }
 
 impl CardDb {
@@ -37,7 +83,19 @@ impl CardDb {
         let cards = raw
             .into_iter()
             .flat_map(|c| {
+                let effect = match (c.crafting_type.as_deref(), c.items.first()) {
+                    (Some("OneTime"), Some(&item)) => Some(CraftEffect::Item(item)),
+                    (Some("Persistent"), _) => Some(CraftEffect::Persistent),
+                    (Some(_), _) => Some(CraftEffect::Immediate),
+                    (None, _) => None,
+                };
+                let craft = effect.map(|effect| Craft {
+                    cost: c.craft_cost,
+                    effect,
+                    vp: c.vp,
+                });
                 let card = Card {
+                    craft,
                     dominance: c.traits.iter().any(|t| t == "DominanceCard"),
                     ambush: c.traits.iter().any(|t| t == "AmbushCard"),
                     kind: c.id,

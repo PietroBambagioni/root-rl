@@ -9,6 +9,11 @@ pub struct ClearingState {
     pub warriors: [u8; MAX_PLAYERS],
     /// Edifici per giocatore. I tipi di edificio arrivano con le fazioni (T3.3+).
     pub buildings: [u8; MAX_PLAYERS],
+    /// Pezzi di crafting per giocatore (Law 4.1.1: officine, posatoi, simpatia...). Li
+    /// collegheranno ai pezzi veri le fazioni (T3.3+); fino ad allora si piazzano nei test.
+    pub crafters: [u8; MAX_PLAYERS],
+    /// Pezzi di crafting già attivati in questo turno (Law 4.1.1: una volta per turno).
+    pub crafters_used: [u8; MAX_PLAYERS],
 }
 
 impl ClearingState {
@@ -31,6 +36,7 @@ mod tests {
         ClearingState {
             warriors,
             buildings,
+            ..Default::default()
         }
     }
 

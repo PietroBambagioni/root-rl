@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use crate::board::ClearingState;
-use crate::cards::{CardDb, CardId};
+use crate::board::{ClearingState, MAX_PLAYERS};
+use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::map::Map;
 use crate::rng::Rng;
 
@@ -133,6 +133,17 @@ pub(crate) enum Step {
         defender: usize,
         clearing: usize,
     },
+    // Law 4.1: fabbrica carte finché il giocatore non passa. Lo avviano le fazioni (T3.3+).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Craft {
+        player: usize,
+    },
+    /// Law 4.1.1: paga `left` pezzi di seme qualsiasi per `card`, uno per domanda.
+    CraftPayAny {
+        player: usize,
+        card: CardId,
+        left: u8,
+    },
     ShuffleDeck,
     DealStartingHands,
     Turn,
@@ -146,6 +157,10 @@ pub(crate) enum Step {
 pub(crate) struct Player {
     pub(crate) hand: Vec<CardId>,
     pub(crate) vp: u32,
+    /// Law 4.1.3: carte con effetto permanente fabbricate (area di gioco).
+    pub(crate) crafted: Vec<CardId>,
+    /// Law 4.1.2: oggetti fabbricati.
+    pub(crate) items: Vec<Item>,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +174,8 @@ pub struct GameState {
     /// La cima del mazzo è l'indice 0.
     pub(crate) deck: Vec<CardId>,
     pub(crate) discard: Vec<CardId>,
+    /// Oggetti ancora nella riserva, indicizzati da `Item as usize`.
+    pub(crate) item_supply: [u8; Item::COUNT],
     current: usize,
     turn: u32,
     pub(crate) stack: Vec<Step>,
@@ -188,6 +205,7 @@ impl GameState {
             board,
             deck,
             discard: Vec::new(),
+            item_supply: ITEM_SUPPLY,
             current: 0,
             turn: 1,
             // in ordine inverso: la cima della pila è l'ultimo elemento
@@ -229,6 +247,18 @@ impl GameState {
 
     pub fn vp(&self, player: usize) -> u32 {
         self.players[player].vp
+    }
+
+    pub fn crafted(&self, player: usize) -> &[CardId] {
+        &self.players[player].crafted
+    }
+
+    pub fn items(&self, player: usize) -> &[Item] {
+        &self.players[player].items
+    }
+
+    pub fn item_supply(&self) -> &[u8; Item::COUNT] {
+        &self.item_supply
     }
 
     pub fn current_player(&self) -> usize {
@@ -363,6 +393,24 @@ impl GameState {
                         defender,
                         clearing,
                     });
+                }
+            }
+            (Some(Step::Craft { player }), Action::Card(card)) => {
+                // dopo questa carta se ne può fabbricare un'altra
+                self.stack.push(Step::Craft { player });
+                self.start_craft(player, card);
+            }
+            (Some(Step::Craft { .. }), Action::Pass) => {}
+            (Some(Step::CraftPayAny { player, card, left }), Action::Clearing(c)) => {
+                self.board[c].crafters_used[player] += 1;
+                if left > 1 {
+                    self.stack.push(Step::CraftPayAny {
+                        player,
+                        card,
+                        left: left - 1,
+                    });
+                } else {
+                    self.finish_craft(player, card);
                 }
             }
             _ => unreachable!("decisione in attesa senza il passo che l'ha chiesta"),
@@ -506,6 +554,26 @@ impl GameState {
                     }
                 }
                 Step::BattleRoll { .. } => return Pending::Chance(Chance::BattleDice),
+                Step::Craft { player } => {
+                    let cards = self.craftable(player);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: true,
+                            },
+                        };
+                    }
+                }
+                Step::CraftPayAny { player, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.spare_crafter_clearings(player)),
+                    };
+                }
                 Step::ShuffleDeck => {
                     return Pending::Chance(Chance::Shuffle {
                         cards: self.deck.len(),
@@ -520,6 +588,10 @@ impl GameState {
                 }
                 Step::Turn => {
                     self.stack.pop();
+                    // Law 4.1.1: i pezzi di crafting si riattivano a ogni turno
+                    for c in &mut self.board {
+                        c.crafters_used = [0; MAX_PLAYERS];
+                    }
                     // Law 1.4.1: Alba, Giorno, Sera (in pila in ordine inverso)
                     self.stack.extend([
                         Step::EndTurn,
@@ -551,7 +623,7 @@ impl GameState {
     }
 
     /// Una carta giocata va dalla mano agli scarti.
-    fn play_card(&mut self, player: usize, card: CardId) {
+    pub(crate) fn play_card(&mut self, player: usize, card: CardId) {
         self.players[player].hand.retain(|&c| c != card);
         self.discard.push(card);
     }
