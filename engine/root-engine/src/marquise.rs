@@ -631,10 +631,11 @@ mod tests {
         press(&mut g, Button::Overwork);
         assert_eq!(g.legal_actions(), vec![Action::Card(rabbit)]);
         g.apply(Action::Card(rabbit)).unwrap();
+        // come nel gioco: scartata prima della radura
+        assert!(g.discard().contains(&rabbit));
         assert!(asks(&g, &[11]));
         g.apply(Action::Clearing(11)).unwrap();
         assert_eq!(wood(&g, 11), 2);
-        assert!(g.discard().contains(&rabbit));
         assert_eq!(g.turn_state.actions, 2);
     }
 

@@ -765,10 +765,11 @@ impl GameState {
                 }
             }
             (Some(Step::OverworkCard { player }), Action::Card(card)) => {
+                // come nel gioco: la carta si scarta prima di scegliere la radura
+                self.play_card(player, card);
                 self.stack.push(Step::OverworkClearing { player, card });
             }
-            (Some(Step::OverworkClearing { player, card }), Action::Clearing(c)) => {
-                self.play_card(player, card);
+            (Some(Step::OverworkClearing { player, .. }), Action::Clearing(c)) => {
                 self.place_one(player, marquise::Placement::Wood, c);
             }
             (Some(Step::SpendBird { player }), Action::Card(card)) => {
