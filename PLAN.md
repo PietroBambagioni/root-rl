@@ -85,6 +85,14 @@ l'overfitting su una configurazione. Conseguenza: l'osservazione dev'essere
 **indipendente dalla mappa**. Si usa una rete a grafo (GNN) sulle radure al posto del vettore
 flat del prototipo.
 
+- **Semi casuali come nodo di caso (`Chance::SetupSuits`)**: su Inverno (`suit: null` nel JSON) e in
+  training con `random_suits`, l'assegnazione iniziale dei 12 segnalini seme (4 Volpe, 4 Coniglio,
+  4 Topo; Law 5.1.2 / Appendice M) dev'essere un evento casuale esplicito nello stato del motore.
+- **Adiacenza dinamica e multi-canale per la GNN**: la matrice di adiacenza non va fissata come
+  buffer statico della rete (`Policy`), ma passata nell'osservazione a ogni passo con più canali
+  d'arco (`sentiero aperto`, `sentiero chiuso` su Montagna che si apre in partita, `fiume/lago`,
+  `adiacenza via foresta`), perché il grafo cambia tra le 4 mappe e durante la partita (Law M.4.2).
+
 **Torre (Montagna) e Traghetto (Lago)**: per regola sono **sempre** presenti, nella posizione
 indicata dai JSON (Law M.3.1, M.4.1). **Solo se si giocano i Landmarks** il gruppo può
 ignorarli o spostarli (Law A.5). Nel motore: `map_pieces: default | none | custom`, dove
@@ -106,12 +114,18 @@ Una mossa completa si costruisce con **più decisioni piccole**, come fa il gioc
 "quale azione?" → "da quale radura?" → "verso quale radura?" → "quanti guerrieri?".
 - A ogni passo il motore espone le **opzioni legali** di quella domanda, e l'agente ne sceglie una.
 - Perché: le teste della rete restano piccole, le scelte di radura sono un punteggio per nodo del
-  grafo (stessa rete su tutte le mappe e con semi casuali), e il confronto con l'oracolo si fa
-  passo per passo sulle opzioni legali (T2.5c). Alternativa scartata: un'uscita per ogni mossa
-  completa, con decine di migliaia di uscite legate a una mappa.
-- La scomposizione la scriviamo noi dalla Law, ma ricalca le domande del gioco
-  (`SelectionWithTargetsRequired`, `IntChoiceRequired`…), così le richieste registrate dall'oracolo
-  si confrontano 1:1.
+  grafo (stessa rete su tutte le mappe e con semi casuali). Alternativa scartata: un'uscita per ogni
+  mossa completa, con decine di migliaia di uscite legate a una mappa.
+- **Confronto con l'oracolo per proiezione dello stato visibile (non 1:1 sulle domande)**: i
+  protocolli delle micro-decisioni del gioco digitale e del nostro motore non sono identici (es.
+  selezione parziale nel menu della Marchesa, riordino nel Decreto). Il replay (`tools/oracle_to_replay.py`
+  e `engine/root-engine/src/replay.rs`) registra una **proiezione dello stato visibile** a ogni
+  decisione dell'oracolo e verifica che nel motore esista una sequenza di micro-decisioni legali che
+  porta da una proiezione alla successiva.
+- **Prevalenza della Law sull'oracolo**: dove il gioco digitale devia dalla Law (es. fine partita a
+  30 VP non immediata contro Law 3.1, rimescolamento pigro degli scarti contro Law 2.1, `Cancel`
+  sulle carte Muovi del Decreto contro Law 7.5.2), il motore segue **sempre la Law** e il validatore
+  di replay gestisce esplicitamente queste eccezioni note.
 
 ---
 
@@ -124,7 +138,7 @@ Una mossa completa si costruisce con **più decisioni piccole**, come fa il gioc
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
 | [x] T1.1 | Dump della struttura con Cpp2IL (`tools/dump_game.sh`) | `extracted/cpp2il-cs/DiffableCs/tuber-canis` esiste | — |
-| [ ] T1.2 | Indice delle regole: mappa fazione/regola → classi in `tuber-canis` (`docs/code_index.md`) | Ogni capitolo della Law, dal 4 al 15, ha le sue classi elencate | ✅ |
+| [x] T1.2 | Indice delle regole: mappa fazione/regola → classi in `tuber-canis` (`docs/code_index.md`, capitoli 1–3, 4–15 e appendici A, H, L, M, V verificati contro il dump Cpp2IL) | Ogni capitolo della Law, dal 4 al 15, ha le sue classi elencate | ✅ |
 | [x] T1.3 | `tools/save_reader.py`: dai salvataggi a inizio partita (vedi §2.2) → `data/maps/*.json` (radure, semi, slot, sentieri, fiumi, foreste, rovine) e `data/cards/*.json` (seme, costo, oggetto, VP, tipo) | JSON delle 4 mappe e del mazzo base caricati da un test Python | ⚠️ |
 | [x] T1.4 | Verifica dei dati contro la Law (Appendice M) | Test: 12 radure, 4 per seme, slot e sentieri come da salvataggio | ✅ |
 | [x] T1.5 | Formato dei salvataggi: **analizzato** (vedi §2.2). Tabella completa ID attributo → nome in `docs/save_format.md` (130 ID osservati nei salvataggi/log + catalogo completo dei 355 attributi di `GameAssembly.dll`) | Tabella in `docs/save_format.md` che copre tutti gli ID presenti nei salvataggi | ⚠️ |
@@ -156,32 +170,32 @@ Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quin
 | [x] T3.3 | Marchesa (Law 6). Base: ✅ pezzi tipizzati (liste proprietario/tipo, come le entità del gioco), fazioni in `Config` (`Generic` solo per i test), scelta dei pezzi da togliere in battaglia (4.3.6); ✅ setup (6.3: Mastio, guarnigione, edifici iniziali; ordine delle domande come nell'oracolo, rovine occupano uno spazio); ✅ Alba (legno), Giorno a menu unico come nel gioco (crafting prima delle azioni, Battaglia, Marcia, Reclutamento, uccello per azione extra), Sera (pesca + bonus dei reclutatori, scarto a 5); riserve limitate con scelta del giocatore; ✅ Costruzione (tracciati dai dati del gioco, legno dalle radure collegate governate, scelta del legno solo quando conta) e Straordinari; ✅ Ospedali da campo (6.2.3, anche dopo un'imboscata, prima del tiro); ✅ divieto di piazzare nella radura del Mastio (6.2.2); ✅ Straordinari: carta scartata prima della radura, Ospedali da campo a battaglia finita (come nel gioco); ✅ 0 differenze contro l'oracolo (vedi T3.4) | Test delle regole verdi; **0 differenze** contro 100 log dell'oracolo | ⚠️ |
 | [x] T3.4 | Aquile (Law 7). ✅ setup (angolo opposto, posatoio + 6, leader e Visir), Signori della Foresta, Disprezzo del commercio, divieto nel Mastio, Alba (Emergenza, Decreto, nuovo posatoio), Giorno (crafting, Decreto per seme, Carismatico, Comandante, Despota una volta per battaglia), Tumulto (punti minimo 0, Nuova covata), Sera; 200 partite casuali Marquise–Eyrie senza errori; ✅ replay dei log nel motore: `tools/oracle_to_replay.py` registra lo stato visibile a ogni decisione dell'oracolo, `replay.rs` cerca le azioni tra un punto e il successivo (test `--ignored oracle`); ✅ effetti del mazzo base (Armerie, Genieri, Tattiche brutali, Pattuglia, Esattore, Banca della tana, Covo di comando, Calzolaio, Pretesa reale, Imboscata ai viandanti; menu delle abilità fra le carte del Decreto come nel gioco); ✅ **0 differenze su 105 partite Marquise–Eyrie** (26 nov 2026). Dove il gioco si allontana dalla Law il motore segue la Law (decisione dell'utente): fine a 30 punti immediata (3.1, il replay accetta lo stesso vincitore), rimescolamento appena il mazzo è vuoto (2.1) e niente Cancel dell'Eyrie sulle carte Muovi (7.5.2); per questi due il replay si tronca (9 partite su 105) | come sopra | ⚠️ |
 | [x] T3.5 | Binding Python + env PettingZoo; il prototipo viene sostituito. ✅ codifica in `root-engine/src/encoding.rs` (spazio piatto di 119 azioni con maschera: bottoni per tipo, copie di una carta con lo stesso indice, giocatori relativi; osservazione 12 radure × 49 più 565 globali dal seggio di chi osserva, senza mani altrui né ordine del mazzo); ✅ binding `engine/root-py` (PyO3 + maturin, modulo `root_rs`, compilato da `uv sync`); ✅ env AEC `rl/env.py` (passa `api_test` di PettingZoo; +1/−1 a fine partita); ✅ 231k passi/s sul binding, 165k con le osservazioni (`tools/bench_env.py`). Il prototipo resta in `prototype/` solo come riferimento | Smoke test equivalente a `tests/test_prototype_smoke.py` sul motore Rust; ≥ 30k step/s/core | ⚠️ |
-| [ ] T3.6+ | Alleanza → Vagabondo → Lucertole e Fiume → Ducato e Corvi → Centurie e Custodi → Hirelings, Landmarks e mappe | Per ogni fazione: test della Law più 0 differenze contro l'oracolo | ⚠️ |
+| [ ] T3.6+ | Alleanza → Vagabondo → Lucertole e Fiume → Ducato e Corvi → Centurie e Custodi → Hirelings, Landmarks e mappe (inclusi fiumi, foreste, sentieri chiusi e semi casuali in `Map`) | Per ogni fazione: test della Law più 0 differenze non spiegate contro l'oracolo | ⚠️ |
 
 ### M4 — Reinforcement learning
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| [ ] T4.1 | Baseline: Random, Greedy e, via oracolo, IA ufficiali/Rootbot; arena con win-rate per seggio e Elo | Greedy batte Random > 90% su entrambi i seggi | ✅ |
-| [ ] T4.2 | PPO MVP Marchesa vs Aquile (GNN sulle radure, embedding di fazione, maschera, shaping potential-based); Autunno, poi semi casuali | Batte Greedy > 60% su entrambi i seggi, su 3 seed, **anche con semi casuali** | ⚠️ |
-| [ ] T4.3 | League (snapshot passati + bot fissi), logging TensorBoard | Elo monotono su 3 seed | ⚠️ |
+| [ ] T4.1 | Baseline: Random, Greedy e, via ponte socket nella mod `oracle/RootOracle` (hook su `GetPreAIDecisionAction`) o regole Clockwork, IA ufficiali/Rootbot; arena con win-rate per seggio e Elo | Greedy batte Random > 90% su entrambi i seggi | ✅ |
+| [ ] T4.2 | PPO MVP Marchesa vs Aquile (GNN sulle radure con matrice d'adiacenza per osservazione, embedding di fazione, maschera, shaping potential-based con bootstrap anche su troncamento `max_decisions`); Autunno, poi semi casuali e 4 mappe | Batte Greedy > 60% su entrambi i seggi, su 3 seed, **anche con semi casuali** | ⚠️ |
+| [ ] T4.3 | League (snapshot passati + bot fissi + warm-start opzionale con Behavioral Cloning dai log dell'oracolo), logging TensorBoard | Elo monotono su 3 seed | ⚠️ |
 | [ ] T4.4 | Estensione a più fazioni e 3–5 giocatori (reward basato sul piazzamento) | Batte i Rootbot "Normal" in partite a 4 | ⚠️ |
 | [ ] T4.5 | Livelli: base, esperto, ecc. (checkpoint a Elo diversi e temperatura) | Elo dei livelli separati di almeno 200 punti | ✅ |
 
 ### M5 — Visione
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| [~] T5.1 | Registrazione della mappa: omografia della plancia (keypoint o marker) da video tenuto in mano (`vision/board.py`, DLT + RANSAC + LM + raffinamento NCC sub-pixel, coordinate radure per le 4 mappe). ✅ errore < 0,1% su plance **sintetiche** (`tests/test_vision_registration.py`); ⏳ da verificare su video reali, e coordinate delle radure da misurare sulle plance vere (ora approssimate) | Ogni radura localizzata con errore < 2% della larghezza della plancia | ⚠️ |
-| [ ] T5.2 | Dataset: immagini sintetiche dai modelli 3D del gioco più foto reali annotate | Dataset ≥ 2k immagini reali + sintetiche | ✅ |
+| [~] T5.1 | Registrazione della mappa: omografia della plancia (keypoint o marker) da video tenuto in mano (`vision/board.py`, DLT + RANSAC + LM + raffinamento NCC sub-pixel, coordinate radure calibrate sulle immagini delle 4 plance). ✅ errore < 0,06% sulle immagini delle plance (render del PDF print-and-play) e < 0,4% su video sintetici con occlusioni; ⏳ da validare su riprese reali da iPhone | Ogni radura localizzata con errore < 2% della larghezza della plancia | ⚠️ |
+| [~] T5.2 | Dataset: immagini sintetiche dai modelli 3D del gioco più foto reali annotate. ✅ parte sintetica (`vision/dataset.py`, `tools/build_vision_dataset.py`: 27/27 mesh 3D dai bundle Unity + pezzi da tavolo, 2.200 immagini in `extracted/vision_dataset/` con label YOLO e conteggi per radura); ⏳ foto reali annotate da iPhone (le immagini "reali" di ora sono render del PDF print-and-play) | Dataset ≥ 2k immagini reali + sintetiche | ✅ |
 | [ ] T5.3 | Rilevamento dei pezzi (YOLO): guerrieri, edifici e segnalini per fazione, con conteggio per radura | mAP@0.5 > 0.9 su un test set reale | ⚠️ |
-| [ ] T5.4 | Riconoscimento delle carte (mano e carte giocate) | Accuratezza > 98% | ⚠️ |
-| [ ] T5.5 | Aggregazione su più frame e stato finale validato dal motore (stato illegale → chiede conferma) | 20 posizioni reali ricostruite senza errori dopo conferma | ⚠️ |
+| [ ] T5.4 | Riconoscimento delle carte (mano del giocatore assistito, scarti pubblici e carte persistenti/Decreto) | Accuratezza > 98% | ⚠️ |
+| [ ] T5.5 | Calibrazione setup (lettura dei 12 segnalini seme a inizio partita prima che i pezzi li coprano), aggregazione su più frame e stato finale validato dal motore (stato illegale o transizione incoerente col turno precedente → chiede conferma) | 20 posizioni reali ricostruite senza errori dopo conferma | ⚠️ |
 | [ ] T5.6 | Estensione ai pezzi stampati in 3D (ulteriore dataset e fine-tuning) | come T5.3, con i pezzi stampati | ✅ |
 
 ### M6 — Applicazione
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
 | [ ] T6.1 | App desktop (Mac): iPhone come webcam via **Continuity Camera**, quindi senza scrivere un'app iOS nella prima versione | Mostra la mossa consigliata su una partita reale | ⚠️ |
-| [ ] T6.2 | Dialogo per le informazioni nascoste: carte in mano agli avversari (chieste all'utente), dadi, conferme | Partita completa giocata con l'assistente | ⚠️ |
+| [ ] T6.2 | Dialogo per eventi e informazioni non visibili dalla plancia: propria mano (se non inquadrata), conteggio carte avversarie ed eventuali carte viste (es. Oltraggio/Stand and Deliver — le mani altrui restano ignote anche all'utente, Law 1.2.1), dadi, conferme | Partita completa giocata con l'assistente | ⚠️ |
 | [ ] T6.3 | (Opzionale) App iOS nativa collegata al Mac | — | ⚠️ |
 
 **Ordine di lavoro:** M1 → M2 → M3 (Marchesa e Aquile) → M4 MVP. Poi M3 (altre fazioni) e
