@@ -9,11 +9,13 @@ using UnityEngine;
 namespace RootOracle;
 
 // Plugin dell'oracolo. Config: BepInEx/config/rootagent.oracle.cfg (creato al primo avvio).
-[BepInPlugin("rootagent.oracle", "RootOracle", "0.3.0")]
+[BepInPlugin("rootagent.oracle", "RootOracle", "0.4.0")]
 public class Plugin : BasePlugin
 {
     internal static ConfigEntry<float> TimeScale = null!;
     internal static ConfigEntry<bool> LogMessages = null!;
+    internal static ConfigEntry<bool> Autoplay = null!;
+    internal static ConfigEntry<int> AutoplayAiLevel = null!;
     internal static ManualLogSource Logger = null!;
 
     public override void Load()
@@ -24,13 +26,19 @@ public class Plugin : BasePlugin
         // T2.5: registra tutti i messaggi del motore in BepInEx/oracle_logs/*.jsonl
         LogMessages = Config.Bind("Oracle", "LogMessages", true, "Registra tutti i messaggi del motore delle regole");
 
+        // T2.4b: tutti i seggi giocati dall'IA (default off: la bottle resta giocabile a mano)
+        Autoplay = Config.Bind("Autoplay", "Enabled", false, "Tutti i seggi umani giocati dall'IA del gioco");
+        AutoplayAiLevel = Config.Bind("Autoplay", "AiLevel", 1, "Livello IA per i seggi umani convertiti");
+
         AddComponent<SpeedController>();
+        var harmony = new Harmony("rootagent.oracle");
         if (LogMessages.Value)
         {
             MessageLogger.Open(Paths.BepInExRootPath);
-            new Harmony("rootagent.oracle").PatchAll(typeof(MessageLogger));
+            harmony.PatchAll(typeof(MessageLogger));
         }
-        Log.LogInfo($"RootOracle caricato: TimeScale={TimeScale.Value}, LogMessages={LogMessages.Value}");
+        if (Autoplay.Value) harmony.PatchAll(typeof(AutoplayPatch));
+        Log.LogInfo($"RootOracle caricato: TimeScale={TimeScale.Value}, LogMessages={LogMessages.Value}, Autoplay={Autoplay.Value}");
     }
 }
 
