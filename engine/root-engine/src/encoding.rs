@@ -1,0 +1,380 @@
+//! Codifica per il RL (T3.5): le azioni in uno spazio piatto di dimensione fissa con maschera, le
+//! osservazioni dal punto di vista di un giocatore (PLAN.md §3.1).
+//!
+//! I giocatori sono sempre **relativi** a chi osserva (0 = sé stesso, 1 = il successivo in senso
+//! orario, ...), così la stessa rete gioca da ogni seggio. Le informazioni nascoste (le mani degli
+//! altri, l'ordine del mazzo) non entrano nell'osservazione.
+
+use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
+use crate::cards::Item;
+use crate::map::Suit;
+use crate::state::{Action, Button, GameState, Pending, Question, Step};
+
+/// Numeri che si possono chiedere: da 0 a 25 (i guerrieri della Marquise).
+pub const MAX_NUMBER: u32 = 25;
+
+const PIECES: [Piece; 6] = [
+    Piece::Building(BuildingKind::Sawmill),
+    Piece::Building(BuildingKind::Workshop),
+    Piece::Building(BuildingKind::Recruiter),
+    Piece::Building(BuildingKind::Roost),
+    Piece::Token(TokenKind::Keep),
+    Piece::Token(TokenKind::Wood),
+];
+const BUILDINGS: usize = 4;
+const TOKENS: usize = 2;
+const SUITS: usize = 4;
+const LEADERS: usize = 4;
+const COLUMNS: usize = 4;
+const FACTIONS: usize = 3;
+const QUESTIONS: usize = 10;
+
+// Spazio delle azioni: segmenti uno dopo l'altro; le carte per ultime (dipendono dal mazzo).
+const PASS: usize = 0;
+const BUTTON: usize = PASS + 1;
+const CLEARING: usize = BUTTON + Button::COUNT;
+const NUMBER: usize = CLEARING + MAX_CLEARINGS;
+const PLAYER: usize = NUMBER + MAX_NUMBER as usize + 1;
+const LEADER: usize = PLAYER + MAX_PLAYERS;
+const COLUMN: usize = LEADER + LEADERS;
+const SUIT: usize = COLUMN + COLUMNS;
+const PIECE: usize = SUIT + SUITS;
+const CARD: usize = PIECE + PIECES.len();
+
+/// Caratteristiche di ogni radura (righe di `Observation::clearings`).
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS);
+
+/// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
+/// vettore globale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Observation {
+    /// `MAX_CLEARINGS × CLEARING_FEATURES`, per righe; le radure che la mappa non ha restano a 0.
+    pub clearings: Vec<f32>,
+    pub global: Vec<f32>,
+}
+
+impl GameState {
+    pub fn action_space_size(&self) -> usize {
+        CARD + self.cards.kinds
+    }
+
+    /// Indice dell'azione nello spazio piatto. Le copie della stessa carta hanno lo stesso indice
+    /// (sono equivalenti); i bottoni si codificano per tipo, non per posizione nel menu.
+    pub fn encode_action(&self, action: Action) -> Option<usize> {
+        let Pending::Decision { player, question } = self.pending() else {
+            return None;
+        };
+        Some(match action {
+            Action::Pass => PASS,
+            Action::Button(i) => match question {
+                Question::Buttons(b) => BUTTON + *b.get(i)? as usize,
+                _ => return None,
+            },
+            Action::Clearing(c) => CLEARING + c,
+            Action::Number(n) if n <= MAX_NUMBER => NUMBER + n as usize,
+            Action::Number(_) => return None,
+            Action::Player(p) => PLAYER + self.relative(*player, p),
+            Action::Leader(l) => LEADER + l as usize,
+            Action::Column(c) => COLUMN + c as usize,
+            Action::Suit(s) => SUIT + s as usize,
+            Action::Piece(p) => PIECE + PIECES.iter().position(|&q| q == p)?,
+            Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
+        })
+    }
+
+    /// Un'azione legale con questo indice, se c'è.
+    pub fn decode_action(&self, index: usize) -> Option<Action> {
+        self.legal_actions()
+            .into_iter()
+            .find(|&a| self.encode_action(a) == Some(index))
+    }
+
+    /// 1 per gli indici delle azioni legali (tutto 0 se non si aspetta una decisione).
+    pub fn action_mask(&self) -> Vec<u8> {
+        let mut mask = vec![0; self.action_space_size()];
+        for a in self.legal_actions() {
+            if let Some(i) = self.encode_action(a) {
+                mask[i] = 1;
+            }
+        }
+        mask
+    }
+
+    pub fn global_features(&self) -> usize {
+        let k = self.cards.kinds;
+        let per_player = 1 + FACTIONS + 2 + Item::COUNT + 1 + k + LEADERS * 2 + COLUMNS * SUITS;
+        MAX_PLAYERS * per_player
+            + 2 * k
+            + 1
+            + Item::COUNT
+            + SUITS
+            + MAX_PLAYERS
+            + 3
+            + QUESTIONS
+            + Step::KINDS
+    }
+
+    pub fn observe(&self, viewer: usize) -> Observation {
+        let n = self.players.len();
+        let seat = |rel: usize| (viewer + rel) % n;
+        let top = self.stack.last().map(Step::kind);
+
+        let mut clearings = vec![0.0; MAX_CLEARINGS * CLEARING_FEATURES];
+        for (c, (info, state)) in self.map.clearings.iter().zip(&self.board).enumerate() {
+            let row = &mut clearings[c * CLEARING_FEATURES..(c + 1) * CLEARING_FEATURES];
+            let mut f = Features(row, 0);
+            f.one_hot(
+                3,
+                info.suit.filter(|&s| s != Suit::Bird).map(|s| s as usize),
+            );
+            f.push(f32::from(info.slots) / 3.0);
+            f.push(self.free_slots(c) as f32 / 3.0);
+            f.push(f32::from(u8::from(state.ruin)));
+            f.push(f32::from(u8::from(info.corner)));
+            // radure a cui si riferisce la domanda (es. la partenza di un movimento)
+            for r in top.map_or([None, None], |(_, r)| r) {
+                f.push(f32::from(u8::from(r == Some(c))));
+            }
+            let ruler = self.ruler(c);
+            for rel in 0..MAX_PLAYERS {
+                if rel >= n {
+                    f.skip(2 + BUILDINGS + TOKENS);
+                    continue;
+                }
+                let p = seat(rel);
+                f.push(f32::from(state.warriors[p]) / 10.0);
+                f.push(f32::from(u8::from(ruler == Some(p))));
+                for kind in [
+                    BuildingKind::Sawmill,
+                    BuildingKind::Workshop,
+                    BuildingKind::Recruiter,
+                    BuildingKind::Roost,
+                ] {
+                    let count = state
+                        .buildings
+                        .iter()
+                        .filter(|b| b.owner == p && b.kind == kind);
+                    f.push(count.count() as f32);
+                }
+                for kind in [TokenKind::Keep, TokenKind::Wood] {
+                    let count = state
+                        .tokens
+                        .iter()
+                        .filter(|t| t.owner == p && t.kind == kind);
+                    f.push(count.count() as f32);
+                }
+            }
+        }
+
+        let k = self.cards.kinds;
+        let mut global = vec![0.0; self.global_features()];
+        let mut f = Features(&mut global, 0);
+        for rel in 0..MAX_PLAYERS {
+            if rel >= n {
+                f.skip(1 + FACTIONS + 2 + Item::COUNT + 1 + k + LEADERS * 2 + COLUMNS * SUITS);
+                continue;
+            }
+            let p = &self.players[seat(rel)];
+            f.push(1.0);
+            f.one_hot(FACTIONS, Some(p.faction as usize));
+            f.push(p.vp as f32 / 30.0);
+            f.push(p.hand.len() as f32 / 10.0);
+            for item in 0..Item::COUNT {
+                f.push(p.items.iter().filter(|&&i| i as usize == item).count() as f32);
+            }
+            f.push(f32::from(u8::from(p.dominance.is_some())));
+            f.counts(k, p.crafted.iter().map(|&c| self.kind_of(c)));
+            match &p.eyrie {
+                Some(e) => {
+                    f.one_hot(LEADERS, e.leader.map(|l| l as usize));
+                    let available = e.available.iter().map(|&l| l as usize);
+                    f.counts(LEADERS, available);
+                    for column in &e.decree {
+                        let suits = column.iter().map(|&c| self.decree_card_suit(c) as usize);
+                        f.counts(SUITS, suits);
+                    }
+                }
+                None => f.skip(LEADERS * 2 + COLUMNS * SUITS),
+            }
+        }
+        // la propria mano; gli scarti sono pubblici
+        f.counts(
+            k,
+            self.players[viewer].hand.iter().map(|&c| self.kind_of(c)),
+        );
+        f.counts(k, self.discard.iter().map(|&c| self.kind_of(c)));
+        f.push(self.deck.len() as f32 / 54.0);
+        for &left in &self.item_supply {
+            f.push(f32::from(left));
+        }
+        let dominance = self.available_dominance.iter();
+        f.counts(
+            SUITS,
+            dominance.map(|&c| self.cards.cards[usize::from(c)].suit as usize),
+        );
+        f.one_hot(MAX_PLAYERS, Some(self.relative(viewer, self.current)));
+        f.push(f32::from(self.turn_state.actions) / 3.0);
+        f.push(self.turn() as f32 / 100.0);
+        f.push(f32::from(u8::from(self.turn_state.crafted)));
+        let question = match self.pending() {
+            Pending::Decision { question, .. } => Some(match question {
+                Question::Buttons(_) => 0,
+                Question::Clearing(_) => 1,
+                Question::OptionalClearing(_) => 2,
+                Question::Number { .. } => 3,
+                Question::Player(_) => 4,
+                Question::Leader(_) => 5,
+                Question::Column(_) => 6,
+                Question::Suit(_) => 7,
+                Question::Piece(_) => 8,
+                Question::Card { .. } => 9,
+            }),
+            _ => None,
+        };
+        f.one_hot(QUESTIONS, question);
+        f.one_hot(Step::KINDS, top.map(|(kind, _)| kind));
+        debug_assert_eq!(f.1, global.len());
+        Observation { clearings, global }
+    }
+
+    /// Seggio `p` visto da `viewer` (0 = sé stesso).
+    fn relative(&self, viewer: usize, p: usize) -> usize {
+        let n = self.players.len();
+        (p + n - viewer) % n
+    }
+
+    fn kind_of(&self, card: crate::cards::CardId) -> usize {
+        self.cards.cards[usize::from(card)].kind_index
+    }
+}
+
+/// Scrive le caratteristiche in ordine.
+struct Features<'a>(&'a mut [f32], usize);
+
+impl Features<'_> {
+    fn push(&mut self, v: f32) {
+        self.0[self.1] = v;
+        self.1 += 1;
+    }
+
+    fn skip(&mut self, n: usize) {
+        self.1 += n;
+    }
+
+    fn one_hot(&mut self, n: usize, i: Option<usize>) {
+        if let Some(i) = i {
+            self.0[self.1 + i] = 1.0;
+        }
+        self.1 += n;
+    }
+
+    fn counts(&mut self, n: usize, values: impl Iterator<Item = usize>) {
+        for v in values {
+            self.0[self.1 + v] += 1.0;
+        }
+        self.1 += n;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use super::CLEARING_FEATURES;
+    use crate::board::MAX_CLEARINGS;
+    use crate::cards::CardDb;
+    use crate::faction::Faction;
+    use crate::map::Map;
+    use crate::rng::Rng;
+    use crate::state::{Config, GameState, Pending};
+
+    fn data(path: &str) -> String {
+        let full = format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"))
+    }
+
+    fn new_game(seed: u64) -> GameState {
+        let map = Arc::new(Map::from_json(&data("maps/fall.json")).unwrap());
+        let cards = Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap());
+        let config = Config {
+            factions: vec![Faction::Marquise, Faction::Eyrie],
+            seed,
+        };
+        GameState::new(map, cards, config).unwrap()
+    }
+
+    /// Gioca a caso scegliendo dalla maschera; `check` vede ogni stato con una decisione.
+    fn play(seed: u64, mut check: impl FnMut(&GameState)) {
+        let mut g = new_game(seed);
+        let mut pick = Rng::new(seed);
+        for _ in 0..3_000 {
+            match g.pending() {
+                Pending::GameOver { .. } => return,
+                Pending::Chance(_) => {
+                    let outcome = g.sample_chance().unwrap();
+                    g.resolve_chance(outcome).unwrap();
+                }
+                Pending::Decision { .. } => {
+                    check(&g);
+                    let mask = g.action_mask();
+                    let legal: Vec<usize> = (0..mask.len()).filter(|&i| mask[i] == 1).collect();
+                    let i = legal[pick.below(legal.len() as u64) as usize];
+                    g.apply(g.decode_action(i).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_legal_action_has_an_index_and_back() {
+        for seed in 0..20 {
+            play(seed, |g| {
+                let legal = g.legal_actions();
+                let indices: HashSet<usize> =
+                    legal.iter().map(|&a| g.encode_action(a).unwrap()).collect();
+                let mask = g.action_mask();
+                assert_eq!(mask.len(), g.action_space_size());
+                assert_eq!(mask.iter().filter(|&&m| m == 1).count(), indices.len());
+                for i in indices {
+                    let a = g.decode_action(i).unwrap();
+                    assert_eq!(g.encode_action(a), Some(i));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn observations_have_a_fixed_shape() {
+        play(0, |g| {
+            for viewer in 0..2 {
+                let o = g.observe(viewer);
+                assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
+                assert_eq!(o.global.len(), g.global_features());
+                assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
+            }
+        });
+    }
+
+    #[test]
+    fn hidden_information_is_not_observed() {
+        // mani degli altri e ordine del mazzo: stessa osservazione
+        let mut found = None;
+        play(3, |g| {
+            if found.is_none() && !g.players[1].hand.is_empty() {
+                found = Some(g.clone());
+            }
+        });
+        let g = found.unwrap();
+        let mut h = g.clone();
+        // una carta di un altro tipo dal mazzo nella mano del giocatore 1
+        let kind = |c: crate::cards::CardId| g.cards.cards[usize::from(c)].kind_index;
+        let d = (0..h.deck.len())
+            .find(|&d| kind(h.deck[d]) != kind(h.players[1].hand[0]))
+            .unwrap();
+        std::mem::swap(&mut h.players[1].hand[0], &mut h.deck[d]);
+        h.deck.reverse();
+        assert_eq!(g.observe(0), h.observe(0));
+        assert_ne!(g.observe(1), h.observe(1));
+    }
+}

@@ -110,6 +110,11 @@ pub enum Button {
     SpendBird,
 }
 
+impl Button {
+    /// Tipi di bottone (l'ultima variante è `SpendBird`).
+    pub const COUNT: usize = Button::SpendBird as usize + 1;
+}
+
 /// Risposta alla domanda in attesa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -365,6 +370,69 @@ pub(crate) enum Step {
     Daylight,
     Evening,
     EndTurn,
+}
+
+impl Step {
+    /// Tipi di passo (per le osservazioni, `encoding.rs`).
+    pub(crate) const KINDS: usize = 51;
+
+    /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
+    /// dicono all'agente che cosa sta scegliendo.
+    pub(crate) fn kind(&self) -> (usize, [Option<usize>; 2]) {
+        match self {
+            Step::MoveOrigin { .. } => (0, [None, None]),
+            Step::MoveDestination { from, .. } => (1, [Some(*from), None]),
+            Step::MoveCount { from, to, .. } => (2, [Some(*from), Some(*to)]),
+            Step::BattleClearing { .. } => (3, [None, None]),
+            Step::BattleDefender { clearing, .. } => (4, [Some(*clearing), None]),
+            Step::BattleAmbush { clearing, .. } => (5, [Some(*clearing), None]),
+            Step::BattleFoil { clearing, .. } => (6, [Some(*clearing), None]),
+            Step::BattleRoll { clearing, .. } => (7, [Some(*clearing), None]),
+            Step::BattleEffects { clearing, .. } => (8, [Some(*clearing), None]),
+            Step::RemovePieces { clearing, .. } => (9, [Some(*clearing), None]),
+            Step::Craft { .. } => (10, [None, None]),
+            Step::CraftPayAny { .. } => (11, [None, None]),
+            Step::Draw { .. } => (12, [None, None]),
+            Step::DiscardDown { .. } => (13, [None, None]),
+            Step::ActivateDominance { .. } => (14, [None, None]),
+            Step::TakeDominance { .. } => (15, [None, None]),
+            Step::SpendForDominance { .. } => (16, [None, None]),
+            Step::MarquiseKeep { .. } => (17, [None, None]),
+            Step::MarquiseStartingBuilding { keep, .. } => (18, [Some(*keep), None]),
+            Step::MarquisePlace { .. } => (19, [None, None]),
+            Step::SpendBird { .. } => (20, [None, None]),
+            Step::FieldHospital { clearing, .. } => (21, [Some(*clearing), None]),
+            Step::MarquiseBuildClearing { .. } => (22, [None, None]),
+            Step::MarquiseBuildKind { clearing, .. } => (23, [Some(*clearing), None]),
+            Step::MarquisePayWood { clearing, .. } => (24, [Some(*clearing), None]),
+            Step::OverworkCard { .. } => (25, [None, None]),
+            Step::OverworkClearing { .. } => (26, [None, None]),
+            Step::ShuffleDeck => (27, [None, None]),
+            Step::DealStartingHands => (28, [None, None]),
+            Step::EyrieCorner { .. } => (29, [None, None]),
+            Step::EyrieLeader { .. } => (30, [None, None]),
+            Step::DecreeAdd { .. } => (31, [None, None]),
+            Step::DecreeAddColumn { .. } => (32, [None, None]),
+            Step::DecreeResolve { .. } => (33, [None, None]),
+            Step::TaxCollector { .. } => (34, [None, None]),
+            Step::DecreeTarget { .. } => (35, [None, None]),
+            Step::BirdsongStart => (36, [None, None]),
+            Step::DaylightStart => (37, [None, None]),
+            Step::EveningStart => (38, [None, None]),
+            Step::BirdsongCards { .. } => (39, [None, None]),
+            Step::StandAndDeliver { .. } => (40, [None, None]),
+            Step::StealCard { from, .. } => (41, [Some(*from), None]),
+            Step::CommandWarren { .. } => (42, [None, None]),
+            Step::BetterBurrowBank { .. } => (43, [None, None]),
+            Step::EyrieNewRoost { .. } => (44, [None, None]),
+            Step::SetupFactions => (45, [None, None]),
+            Step::Turn => (46, [None, None]),
+            Step::Birdsong => (47, [None, None]),
+            Step::Daylight => (48, [None, None]),
+            Step::Evening => (49, [None, None]),
+            Step::EndTurn => (50, [None, None]),
+        }
+    }
 }
 
 /// Contatori del turno in corso, azzerati all'inizio di ogni turno.

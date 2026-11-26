@@ -6,6 +6,7 @@ mod board;
 mod cards;
 mod craft;
 mod effects;
+mod encoding;
 mod eyrie;
 mod faction;
 mod map;
@@ -21,6 +22,7 @@ mod victory;
 
 pub use board::{Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_PLAYERS};
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
+pub use encoding::{Observation, CLEARING_FEATURES, MAX_NUMBER};
 pub use eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};
 pub use faction::Faction;
 pub use map::{Clearing, Map, Suit};

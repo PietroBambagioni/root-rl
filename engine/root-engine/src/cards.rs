@@ -11,6 +11,8 @@ pub type CardId = u16;
 pub struct Card {
     /// Tipo di carta, es. "fox_ambush" (più copie fisiche hanno lo stesso tipo).
     pub kind: String,
+    /// Indice del tipo (0..`CardDb::kinds`), uguale per le copie.
+    pub kind_index: usize,
     pub suit: Suit,
     /// Law 2.1.3: carta Dominio.
     pub dominance: bool,
@@ -63,6 +65,8 @@ pub const ITEM_SUPPLY: [u8; Item::COUNT] = [2, 2, 1, 1, 2, 2, 2];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardDb {
     pub cards: Vec<Card>,
+    /// Tipi di carta distinti (le copie di una carta hanno lo stesso `Card::kind_index`).
+    pub kinds: usize,
 }
 
 #[derive(Deserialize)]
@@ -80,9 +84,11 @@ struct CardJson {
 impl CardDb {
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let raw: Vec<CardJson> = serde_json::from_str(text)?;
+        let kinds = raw.len();
         let cards = raw
             .into_iter()
-            .flat_map(|c| {
+            .enumerate()
+            .flat_map(|(kind_index, c)| {
                 let effect = match (c.crafting_type.as_deref(), c.items.first()) {
                     (Some("OneTime"), Some(&item)) => Some(CraftEffect::Item(item)),
                     (Some("Persistent"), _) => Some(CraftEffect::Persistent),
@@ -99,11 +105,12 @@ impl CardDb {
                     dominance: c.traits.iter().any(|t| t == "DominanceCard"),
                     ambush: c.traits.iter().any(|t| t == "AmbushCard"),
                     kind: c.id,
+                    kind_index,
                     suit: c.suit,
                 };
                 std::iter::repeat_n(card, c.count)
             })
             .collect();
-        Ok(Self { cards })
+        Ok(Self { cards, kinds })
     }
 }
