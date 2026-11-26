@@ -105,7 +105,7 @@ partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 |---|---|---|---|
 | [x] T1.1 | Dump della struttura con Cpp2IL (`tools/dump_game.sh`) | `extracted/cpp2il-cs/DiffableCs/tuber-canis` esiste | — |
 | [ ] T1.2 | Indice delle regole: mappa fazione/regola → classi in `tuber-canis` (`docs/code_index.md`) | Ogni capitolo della Law, dal 4 al 15, ha le sue classi elencate | ✅ |
-| [ ] T1.3 | `tools/save_reader.py`: dai salvataggi a inizio partita (vedi §2.2) → `data/maps/*.json` (radure, semi, slot, sentieri, fiumi, foreste, rovine) e `data/cards/*.json` (seme, costo, oggetto, VP, tipo) | JSON delle 4 mappe e del mazzo base caricati da un test Python | ⚠️ |
+| [~] T1.3 | `tools/save_reader.py`: dai salvataggi a inizio partita (vedi §2.2) → `data/maps/*.json` (radure, semi, slot, sentieri, fiumi, foreste, rovine) e `data/cards/*.json` (seme, costo, oggetto, VP, tipo) | JSON delle 4 mappe e del mazzo base caricati da un test Python | ⚠️ |
 | [ ] T1.4 | Verifica dei dati contro la Law (Appendice M) | Test: 12 radure, 4 per seme, slot e sentieri come da salvataggio | ✅ |
 | [~] T1.5 | Formato dei salvataggi: **analizzato** (vedi §2.2). Manca la tabella completa ID attributo → nome | Tabella in `docs/save_format.md` che copre tutti gli ID presenti nei salvataggi | ⚠️ |
 

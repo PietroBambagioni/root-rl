@@ -54,6 +54,7 @@ Esempio: `engine: implement Marquise overwork action [T2.4]`
 | `prototype/` | Primo motore Python (congelato, solo riferimento) | sì |
 | `engine/` | Motore Rust (da creare) | sì |
 | `tests/` | Test Python | sì |
+| `data/` | Dati di gioco **fattuali** in JSON (grafo delle mappe, semi, slot, costi e VP delle carte) generati da `tools/save_reader.py`. Niente testi delle carte né immagini | sì |
 | `docs/` | PDF delle regole | **no** (solo locale) |
 | `game/` | Copia del gioco digitale | **no** |
 | `extracted/` | Dump del codice e degli asset del gioco | **no** |

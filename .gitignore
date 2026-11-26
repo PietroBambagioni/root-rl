@@ -4,7 +4,8 @@ extracted/
 tools/bin/
 
 # Documenti con copyright (restano solo in locale)
-docs/*.pdf
+docs/*
+!docs/*.md
 
 # Python
 .venv/

@@ -1,0 +1,289 @@
+{
+ "name": "fall",
+ "clearings": [
+  {
+   "id": 0,
+   "suit": "fox",
+   "slots": 1,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 1,
+   "suit": "rabbit",
+   "slots": 2,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 2,
+   "suit": "mouse",
+   "slots": 2,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 3,
+   "suit": "rabbit",
+   "slots": 2,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 4,
+   "suit": "mouse",
+   "slots": 2,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 5,
+   "suit": "fox",
+   "slots": 2,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 6,
+   "suit": "mouse",
+   "slots": 3,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 7,
+   "suit": "fox",
+   "slots": 2,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 8,
+   "suit": "rabbit",
+   "slots": 1,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 9,
+   "suit": "mouse",
+   "slots": 2,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 10,
+   "suit": "fox",
+   "slots": 2,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 11,
+   "suit": "rabbit",
+   "slots": 1,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  }
+ ],
+ "paths": [
+  [
+   0,
+   1
+  ],
+  [
+   0,
+   3
+  ],
+  [
+   0,
+   4
+  ],
+  [
+   1,
+   2
+  ],
+  [
+   2,
+   3
+  ],
+  [
+   2,
+   7
+  ],
+  [
+   3,
+   5
+  ],
+  [
+   4,
+   5
+  ],
+  [
+   4,
+   11
+  ],
+  [
+   5,
+   6
+  ],
+  [
+   5,
+   9
+  ],
+  [
+   5,
+   11
+  ],
+  [
+   6,
+   7
+  ],
+  [
+   6,
+   8
+  ],
+  [
+   7,
+   8
+  ],
+  [
+   8,
+   9
+  ],
+  [
+   9,
+   10
+  ],
+  [
+   10,
+   11
+  ]
+ ],
+ "rivers": [
+  [
+   1,
+   3
+  ],
+  [
+   3,
+   6
+  ],
+  [
+   6,
+   9
+  ],
+  [
+   9,
+   11
+  ]
+ ],
+ "forests": [
+  {
+   "id": 12,
+   "clearings": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "forests": [
+    13,
+    14
+   ]
+  },
+  {
+   "id": 13,
+   "clearings": [
+    0,
+    3,
+    4,
+    5
+   ],
+   "forests": [
+    12,
+    14,
+    15
+   ]
+  },
+  {
+   "id": 14,
+   "clearings": [
+    2,
+    3,
+    5,
+    6,
+    7
+   ],
+   "forests": [
+    12,
+    13,
+    17,
+    18
+   ]
+  },
+  {
+   "id": 15,
+   "clearings": [
+    4,
+    5,
+    11
+   ],
+   "forests": [
+    13,
+    16
+   ]
+  },
+  {
+   "id": 16,
+   "clearings": [
+    5,
+    9,
+    10,
+    11
+   ],
+   "forests": [
+    15,
+    17
+   ]
+  },
+  {
+   "id": 17,
+   "clearings": [
+    5,
+    6,
+    8,
+    9
+   ],
+   "forests": [
+    14,
+    16,
+    18
+   ]
+  },
+  {
+   "id": 18,
+   "clearings": [
+    6,
+    7,
+    8
+   ],
+   "forests": [
+    14,
+    17
+   ]
+  }
+ ]
+}

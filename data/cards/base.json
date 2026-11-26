@@ -1,0 +1,658 @@
+[
+ {
+  "craft_cost": [
+   "bird",
+   "bird",
+   "bird",
+   "bird"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bird_royalclaim",
+  "items": [],
+  "name_key": "root.cardname.royalclaim",
+  "suit": "bird",
+  "traits": [],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox",
+   "fox",
+   "fox"
+  ],
+  "crafting_type": "Favor",
+  "id": "fox_favorofthefoxes",
+  "items": [],
+  "name_key": "root.cardname.favorofthefoxes",
+  "suit": "fox",
+  "traits": [],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox",
+   "fox"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bird_armstrader",
+  "items": [
+   "sword"
+  ],
+  "name_key": "root.cardname.armstrader",
+  "suit": "bird",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox",
+   "fox"
+  ],
+  "crafting_type": "OneTime",
+  "id": "fox_foxfolksteel",
+  "items": [
+   "sword"
+  ],
+  "name_key": "root.cardname.foxfolksteel",
+  "suit": "fox",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox",
+   "fox"
+  ],
+  "crafting_type": "OneTime",
+  "id": "mouse_sword",
+  "items": [
+   "sword"
+  ],
+  "name_key": "root.cardname.sword",
+  "suit": "mouse",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox",
+   "fox"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bird_brutaltactics",
+  "items": [],
+  "name_key": "root.cardname.brutaltactics",
+  "suit": "bird",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "fox"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bird_crossbow",
+  "items": [
+   "crossbow"
+  ],
+  "name_key": "root.cardname.crossbow",
+  "suit": "bird",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox"
+  ],
+  "crafting_type": "OneTime",
+  "id": "fox_anvil",
+  "items": [
+   "hammer"
+  ],
+  "name_key": "root.cardname.anvil",
+  "suit": "fox",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox"
+  ],
+  "crafting_type": "OneTime",
+  "id": "mouse_crossbow",
+  "items": [
+   "crossbow"
+  ],
+  "name_key": "root.cardname.crossbow",
+  "suit": "mouse",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "fox"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bird_armorers",
+  "items": [],
+  "name_key": "root.cardname.armorers",
+  "suit": "bird",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "mouse",
+   "mouse",
+   "mouse"
+  ],
+  "crafting_type": "Favor",
+  "id": "mouse_favorofthemice",
+  "items": [],
+  "name_key": "root.cardname.favorofthemice",
+  "suit": "mouse",
+  "traits": [],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse",
+   "mouse",
+   "mouse"
+  ],
+  "crafting_type": "Persistent",
+  "id": "fox_standanddeliver",
+  "items": [],
+  "name_key": "root.cardname.standanddeliver",
+  "suit": "fox",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "mouse",
+   "mouse"
+  ],
+  "crafting_type": "Persistent",
+  "id": "mouse_scoutingparty",
+  "items": [],
+  "name_key": "root.cardname.scoutingparty",
+  "suit": "mouse",
+  "traits": [
+   "CannotBeAmbushed"
+  ],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bird_birdybindle",
+  "items": [
+   "sack"
+  ],
+  "name_key": "root.cardname.birdybindle",
+  "suit": "bird",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bunny_roottea",
+  "items": [
+   "teapot"
+  ],
+  "name_key": "root.cardname.roottea",
+  "suit": "rabbit",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bunny_smugglerstrail",
+  "items": [
+   "sack"
+  ],
+  "name_key": "root.cardname.smugglerstrail",
+  "suit": "rabbit",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "fox_gentlyusedknapsack",
+  "items": [
+   "sack"
+  ],
+  "name_key": "root.cardname.gentlyusedknapsack",
+  "suit": "fox",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "fox_roottea",
+  "items": [
+   "teapot"
+  ],
+  "name_key": "root.cardname.roottea",
+  "suit": "fox",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "mouse_mouseinasack",
+  "items": [
+   "sack"
+  ],
+  "name_key": "root.cardname.mouseinasack",
+  "suit": "mouse",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "OneTime",
+  "id": "mouse_roottea",
+  "items": [
+   "teapot"
+  ],
+  "name_key": "root.cardname.roottea",
+  "suit": "mouse",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 2,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bird_sappers",
+  "items": [],
+  "name_key": "root.cardname.sappers",
+  "suit": "bird",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "mouse"
+  ],
+  "crafting_type": "Persistent",
+  "id": "mouse_codebreakers",
+  "items": [],
+  "name_key": "root.cardname.codebreakers",
+  "suit": "mouse",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "fox",
+   "mouse"
+  ],
+  "crafting_type": "Persistent",
+  "id": "fox_taxcollector",
+  "items": [],
+  "name_key": "root.cardname.taxcollector",
+  "suit": "fox",
+  "traits": [],
+  "vp": 0,
+  "count": 3
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "Favor",
+  "id": "bunny_favoroftherabbits",
+  "items": [],
+  "name_key": "root.cardname.favoroftherabbits",
+  "suit": "rabbit",
+  "traits": [],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bunny_bakesale",
+  "items": [
+   "goldstack"
+  ],
+  "name_key": "root.cardname.bakesale",
+  "suit": "rabbit",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 3,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "fox_protectionracket",
+  "items": [
+   "goldstack"
+  ],
+  "name_key": "root.cardname.protectionracket",
+  "suit": "fox",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 3,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "mouse_investments",
+  "items": [
+   "goldstack"
+  ],
+  "name_key": "root.cardname.investments",
+  "suit": "mouse",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 3,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bunny_betterburrowbank",
+  "items": [],
+  "name_key": "root.cardname.betterburrowbank",
+  "suit": "rabbit",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bunny_cobbler",
+  "items": [],
+  "name_key": "root.cardname.cobbler",
+  "suit": "rabbit",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "rabbit",
+   "rabbit"
+  ],
+  "crafting_type": "Persistent",
+  "id": "bunny_commandwarren",
+  "items": [],
+  "name_key": "root.cardname.commandwarren",
+  "suit": "rabbit",
+  "traits": [],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bird_woodlandrunners",
+  "items": [
+   "boot"
+  ],
+  "name_key": "root.cardname.woodlandrunners",
+  "suit": "bird",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "bunny_avisittofriends",
+  "items": [
+   "boot"
+  ],
+  "name_key": "root.cardname.avisittofriends",
+  "suit": "rabbit",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "fox_travelgear",
+  "items": [
+   "boot"
+  ],
+  "name_key": "root.cardname.travelgear",
+  "suit": "fox",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [
+   "rabbit"
+  ],
+  "crafting_type": "OneTime",
+  "id": "mouse_travelgear",
+  "items": [
+   "boot"
+  ],
+  "name_key": "root.cardname.travelgear",
+  "suit": "mouse",
+  "traits": [
+   "GrantVP"
+  ],
+  "vp": 1,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "bird_ambush",
+  "items": [],
+  "name_key": "root.cardname.ambush",
+  "suit": "bird",
+  "traits": [
+   "AmbushCard"
+  ],
+  "vp": 0,
+  "count": 2
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "bird_dominance",
+  "items": [],
+  "name_key": "root.cardname.dominance",
+  "suit": "bird",
+  "traits": [
+   "DominanceCard",
+   "CornerDominance"
+  ],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "bunny_ambush",
+  "items": [],
+  "name_key": "root.cardname.ambush",
+  "suit": "rabbit",
+  "traits": [
+   "AmbushCard"
+  ],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "bunny_dominance",
+  "items": [],
+  "name_key": "root.cardname.dominance",
+  "suit": "rabbit",
+  "traits": [
+   "DominanceCard",
+   "SuitDominance"
+  ],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "fox_ambush",
+  "items": [],
+  "name_key": "root.cardname.ambush",
+  "suit": "fox",
+  "traits": [
+   "AmbushCard"
+  ],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "fox_dominance",
+  "items": [],
+  "name_key": "root.cardname.dominance",
+  "suit": "fox",
+  "traits": [
+   "DominanceCard",
+   "SuitDominance"
+  ],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "mouse_ambush",
+  "items": [],
+  "name_key": "root.cardname.ambush",
+  "suit": "mouse",
+  "traits": [
+   "AmbushCard"
+  ],
+  "vp": 0,
+  "count": 1
+ },
+ {
+  "craft_cost": [],
+  "crafting_type": null,
+  "id": "mouse_dominance",
+  "items": [],
+  "name_key": "root.cardname.dominance",
+  "suit": "mouse",
+  "traits": [
+   "DominanceCard",
+   "SuitDominance"
+  ],
+  "vp": 0,
+  "count": 1
+ }
+]

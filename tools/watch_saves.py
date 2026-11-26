@@ -3,6 +3,7 @@
 Il gioco tiene un solo salvataggio offline: creando una nuova partita il vecchio sparisce.
 Questo script controlla la cartella savedgames ogni secondo e, a ogni file nuovo o modificato,
 ne salva una copia chiamata <mappa>_suits-<random|fixed>_turn<N>_<orario>.json.
+Il gioco salva dopo ogni azione: si ottiene uno snapshot dello stato per ogni passo.
 
 Uso: uv run python tools/watch_saves.py [--bottle games]   (Ctrl+C per fermare)
 """
@@ -41,6 +42,7 @@ def main() -> None:
     src = BOTTLES / args.bottle / SAVES_SUBDIR
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     seen: dict[str, str] = {}
+    last_prefix = ""  # il gioco salva dopo ogni azione: stampa solo se cambia mappa/semi/turno
     print(f"in ascolto su {src}", flush=True)
     while True:
         for save in src.glob("*.json"):
@@ -53,7 +55,10 @@ def main() -> None:
             seen[save.name] = digest
             name = describe(save, src / "_GameMetaData")
             shutil.copy2(save, OUT_DIR / name)
-            print(f"copiato {name}", flush=True)
+            prefix = name.rsplit("_", 1)[0]
+            if prefix != last_prefix:
+                print(f"copiato {name}", flush=True)
+                last_prefix = prefix
         time.sleep(1)
 
 
