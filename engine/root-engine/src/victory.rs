@@ -112,6 +112,9 @@ impl GameState {
         if p.faction == Faction::Marquise {
             buttons.extend(self.marquise_daylight_buttons(player));
         }
+        if self.tax_collector_usable(player) {
+            buttons.push(Button::TaxCollector);
+        }
         // Law 7.5.1: l'Eyrie fabbrica prima di risolvere il Decreto
         if p.faction == Faction::Eyrie
             && !self.turn_state.crafted

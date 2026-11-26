@@ -3,13 +3,18 @@
 //! battaglia, inizio fase, attivabili nell'Alba o nel Giorno.
 
 use crate::cards::CardId;
+use crate::eyrie::DecreeAction;
 use crate::map::Suit;
-use crate::state::{GameState, Step};
+use crate::state::{Button, GameState, Step};
 
 pub(crate) const ARMORERS: &str = "bird_armorers";
 pub(crate) const SAPPERS: &str = "bird_sappers";
 pub(crate) const BRUTAL_TACTICS: &str = "bird_brutaltactics";
 pub(crate) const SCOUTING_PARTY: &str = "mouse_scoutingparty";
+pub(crate) const TAX_COLLECTOR: &str = "fox_taxcollector";
+pub(crate) const BETTER_BURROW_BANK: &str = "bunny_betterburrowbank";
+pub(crate) const COMMAND_WARREN: &str = "bunny_commandwarren";
+pub(crate) const COBBLER: &str = "bunny_cobbler";
 const FAVORS: [&str; 3] = [
     "fox_favorofthefoxes",
     "bunny_favoroftherabbits",
@@ -136,6 +141,94 @@ impl GameState {
         true
     }
 
+    pub(crate) fn others(&self, player: usize) -> Vec<usize> {
+        (0..self.players.len()).filter(|&p| p != player).collect()
+    }
+
+    /// Banca della tana: a inizio Alba tu e un altro giocatore pescate una carta.
+    pub(crate) fn birdsong_start(&mut self, player: usize) {
+        if self.crafted_card(player, BETTER_BURROW_BANK).is_none() {
+            return;
+        }
+        match self.others(player).as_slice() {
+            [other] => self.burrow_bank_draw(player, *other),
+            _ => self.stack.push(Step::BetterBurrowBank { player }),
+        }
+    }
+
+    /// Prima chi ha la carta, poi l'altro (in pila in ordine inverso).
+    pub(crate) fn burrow_bank_draw(&mut self, player: usize, other: usize) {
+        self.stack.extend([
+            Step::Draw {
+                player: other,
+                n: 1,
+            },
+            Step::Draw { player, n: 1 },
+        ]);
+    }
+
+    /// Covo di comando: a inizio Giorno puoi iniziare una battaglia.
+    pub(crate) fn daylight_start(&mut self, player: usize) {
+        if self.crafted_card(player, COMMAND_WARREN).is_some() {
+            self.stack.push(Step::CommandWarren { player });
+        }
+    }
+
+    /// Calzolaio: a inizio Sera puoi fare un movimento.
+    pub(crate) fn evening_start(&mut self, player: usize) {
+        if self.crafted_card(player, COBBLER).is_some() {
+            self.stack.push(Step::MoveOrigin {
+                player,
+                optional: true,
+            });
+        }
+    }
+
+    pub(crate) fn own_warrior_clearings(&self, player: usize) -> Vec<usize> {
+        (0..self.board.len())
+            .filter(|&c| self.board[c].warriors[player] > 0)
+            .collect()
+    }
+
+    /// Esattore: una volta nel Giorno, con almeno un guerriero sulla mappa.
+    pub(crate) fn tax_collector_usable(&self, player: usize) -> bool {
+        !self.turn_state.tax_collected
+            && self.current == player
+            && self.crafted_card(player, TAX_COLLECTOR).is_some()
+            && !self.own_warrior_clearings(player).is_empty()
+    }
+
+    /// Toglie il guerriero (con le reazioni, es. Ospedali da campo) e poi pesca una carta.
+    pub(crate) fn tax_collector(&mut self, player: usize, clearing: usize) {
+        self.turn_state.tax_collected = true;
+        self.board[clearing].warriors[player] -= 1;
+        self.stack.push(Step::Draw { player, n: 1 });
+        self.warriors_removed(player, clearing, 1);
+    }
+
+    /// Menu dell'Eyrie durante il Decreto: prossima carta (o fine del Giorno) e abilità.
+    pub(crate) fn decree_menu(
+        &self,
+        player: usize,
+        column: DecreeAction,
+        used: [u8; 4],
+    ) -> Vec<Button> {
+        let finished = column.next().is_none()
+            && self
+                .decree_remaining(player, column, used)
+                .iter()
+                .all(|&n| n == 0);
+        let mut menu = vec![if finished {
+            Button::EndDaylight
+        } else {
+            Button::ResolveDecree
+        }];
+        if self.tax_collector_usable(player) {
+            menu.push(Button::TaxCollector);
+        }
+        menu
+    }
+
     /// Esploratori: come attaccante non si subiscono imboscate.
     pub(crate) fn ignores_ambushes(&self, attacker: usize) -> bool {
         self.crafted_card(attacker, SCOUTING_PARTY).is_some()
@@ -159,14 +252,17 @@ impl GameState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{ARMORERS, BRUTAL_TACTICS, SAPPERS, SCOUTING_PARTY};
+pub(crate) mod tests {
+    use super::{
+        ARMORERS, BETTER_BURROW_BANK, BRUTAL_TACTICS, COBBLER, COMMAND_WARREN, SAPPERS,
+        SCOUTING_PARTY, TAX_COLLECTOR,
+    };
     use crate::board::BuildingKind;
     use crate::cards::CardId;
-    use crate::state::{Action, Chance, ChanceOutcome, GameState, Pending, Question, Step};
+    use crate::state::{Action, Button, Chance, ChanceOutcome, GameState, Pending, Question, Step};
     use crate::testutil::{clear_hand, game, give, place_buildings};
 
-    fn craft_for(g: &mut GameState, player: usize, kind: &str) -> CardId {
+    pub(crate) fn craft_for(g: &mut GameState, player: usize, kind: &str) -> CardId {
         let c = give(g, player, kind);
         g.players[player].hand.retain(|&x| x != c);
         g.players[player].crafted.push(c);
@@ -244,6 +340,64 @@ mod tests {
         clear_hand(&mut g, 1);
         give(&mut g, 1, "bird_ambush");
         battle_to_dice(&mut g);
+    }
+
+    #[test]
+    fn tax_collector_removes_a_warrior_to_draw_once_per_daylight() {
+        let mut g = game(2);
+        craft_for(&mut g, 0, TAX_COLLECTOR);
+        clear_hand(&mut g, 0);
+        g.board[0].warriors[0] = 2;
+        g.start(Step::Daylight);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Buttons(vec![Button::EndDaylight, Button::TaxCollector])
+            }
+        );
+        g.apply(Action::Button(1)).unwrap();
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(0)]);
+        g.apply(Action::Clearing(0)).unwrap();
+        assert_eq!(g.board()[0].warriors[0], 1);
+        assert_eq!(g.hand(0).len(), 1);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn better_burrow_bank_draws_for_both_at_start_of_birdsong() {
+        let mut g = game(2);
+        craft_for(&mut g, 0, BETTER_BURROW_BANK);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        let top = g.deck()[..2].to_vec();
+        g.start(Step::BirdsongStart);
+        assert_eq!(g.hand(0), &top[..1]);
+        assert_eq!(g.hand(1), &top[1..]);
+    }
+
+    #[test]
+    fn command_warren_offers_a_battle_at_start_of_daylight() {
+        let mut g = game(2);
+        craft_for(&mut g, 0, COMMAND_WARREN);
+        g.board[0].warriors = [2, 1, 0, 0, 0];
+        g.start(Step::DaylightStart);
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(0), Action::Pass]);
+        g.apply(Action::Clearing(0)).unwrap();
+        assert_eq!(g.legal_actions(), vec![Action::Player(1)]);
+    }
+
+    #[test]
+    fn cobbler_offers_a_move_at_start_of_evening() {
+        let mut g = game(2);
+        craft_for(&mut g, 0, COBBLER);
+        g.board[0].warriors = [2, 0, 0, 0, 0];
+        g.start(Step::EveningStart);
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(0), Action::Pass]);
+        g.apply(Action::Clearing(0)).unwrap();
+        g.apply(Action::Clearing(1)).unwrap();
+        g.apply(Action::Number(2)).unwrap();
+        assert_eq!(g.board()[1].warriors[0], 2);
     }
 
     #[test]

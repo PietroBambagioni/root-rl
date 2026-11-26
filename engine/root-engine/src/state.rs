@@ -82,6 +82,8 @@ pub enum Button {
     EndDaylight,
     /// Law 7.5.2: l'Eyrie chiude il crafting e risolve il Decreto (poi il Giorno finisce).
     ResolveDecree,
+    /// Esattore: una volta nel Giorno, togli un tuo guerriero per pescare una carta.
+    TaxCollector,
     /// Law 3.3.1: attiva una carta Dominio dalla mano.
     ActivateDominance,
     /// Law 3.3.4: prendi una carta Dominio disponibile spendendo una carta del suo seme.
@@ -302,12 +304,30 @@ pub(crate) enum Step {
         player: usize,
         column: DecreeAction,
         used: [u8; 4],
+        /// Già offerte le abilità del Giorno prima della prossima carta (come nel gioco).
+        offered: bool,
+    },
+    /// Esattore: radura da cui togliere il proprio guerriero.
+    TaxCollector {
+        player: usize,
     },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
         player: usize,
         action: DecreeAction,
         suit: Suit,
+    },
+    /// Law 1.4.2: effetti a inizio fase (carte permanenti).
+    BirdsongStart,
+    DaylightStart,
+    EveningStart,
+    /// Covo di comando: a inizio Giorno, battaglia facoltativa.
+    CommandWarren {
+        player: usize,
+    },
+    /// Banca della tana: chi pesca con te (con più di un avversario).
+    BetterBurrowBank {
+        player: usize,
     },
     /// Law 7.4.3: nuovo posatoio se non ce n'è nessuno sulla mappa.
     EyrieNewRoost {
@@ -334,6 +354,8 @@ pub(crate) struct TurnState {
     pub(crate) recruited: bool,
     /// Law 7.8.4: il punto del Despota vale una volta per battaglia (azzerato a ogni battaglia).
     pub(crate) despot_scored: bool,
+    /// Esattore già usato in questo Giorno.
+    pub(crate) tax_collected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -598,7 +620,9 @@ impl GameState {
                         player,
                         column: DecreeAction::Recruit,
                         used: [0; 4],
+                        offered: true,
                     }),
+                    Button::TaxCollector => self.stack.push(Step::TaxCollector { player }),
                     Button::ActivateDominance => {
                         self.stack.push(Step::ActivateDominance { player });
                     }
@@ -858,7 +882,48 @@ impl GameState {
                 Some(Step::DecreeResolve {
                     player,
                     column,
+                    used,
+                    ..
+                }),
+                Action::Button(i),
+            ) => match self.decree_menu(player, column, used)[i] {
+                Button::ResolveDecree => self.stack.push(Step::DecreeResolve {
+                    player,
+                    column,
+                    used,
+                    offered: true,
+                }),
+                Button::TaxCollector => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::TaxCollector { player },
+                ]),
+                // fine del Giorno
+                _ => {}
+            },
+            (Some(Step::CommandWarren { player }), Action::Clearing(clearing)) => {
+                self.stack.push(Step::BattleDefender {
+                    attacker: player,
+                    clearing,
+                });
+            }
+            (Some(Step::CommandWarren { .. }), Action::Pass) => {}
+            (Some(Step::BetterBurrowBank { player }), Action::Player(other)) => {
+                self.burrow_bank_draw(player, other);
+            }
+            (Some(Step::TaxCollector { player }), Action::Clearing(c)) => {
+                self.tax_collector(player, c);
+            }
+            (
+                Some(Step::DecreeResolve {
+                    player,
+                    column,
                     mut used,
+                    ..
                 }),
                 Action::Suit(suit),
             ) => {
@@ -868,6 +933,7 @@ impl GameState {
                         player,
                         column,
                         used,
+                        offered: false,
                     },
                     Step::DecreeTarget {
                         player,
@@ -1319,18 +1385,28 @@ impl GameState {
                     player,
                     column,
                     used,
+                    offered,
                 } => {
                     let remaining = self.decree_remaining(player, column, used);
-                    if remaining.iter().all(|&n| n == 0) {
-                        // colonna finita: si passa alla successiva, o il Giorno finisce
+                    let finished = remaining.iter().all(|&n| n == 0);
+                    if finished && column.next().is_some() {
+                        // colonna finita: si passa alla successiva
                         self.stack.pop();
-                        if let Some(next) = column.next() {
-                            self.stack.push(Step::DecreeResolve {
-                                player,
-                                column: next,
-                                used: [0; 4],
-                            });
-                        }
+                        self.stack.push(Step::DecreeResolve {
+                            player,
+                            column: column.next().unwrap_or(column),
+                            used: [0; 4],
+                            offered,
+                        });
+                    } else if !offered && self.tax_collector_usable(player) {
+                        // il gioco offre le abilità del Giorno prima di ogni carta, prima del
+                        // Tumulto e a Decreto finito
+                        return Pending::Decision {
+                            player,
+                            question: Question::Buttons(self.decree_menu(player, column, used)),
+                        };
+                    } else if finished {
+                        self.stack.pop();
                     } else {
                         let suits = self.decree_suits(player, column, remaining);
                         if suits.is_empty() {
@@ -1344,6 +1420,12 @@ impl GameState {
                             };
                         }
                     }
+                }
+                Step::TaxCollector { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.own_warrior_clearings(player)),
+                    };
                 }
                 Step::DecreeTarget {
                     player,
@@ -1423,13 +1505,46 @@ impl GameState {
                         actions: self.players[self.current].faction.daylight_actions(),
                         ..TurnState::default()
                     };
-                    // Law 1.4.1: Alba, Giorno, Sera (in pila in ordine inverso)
+                    // Law 1.4.1: Alba, Giorno, Sera (in pila in ordine inverso); Law 1.4.2: gli
+                    // effetti "a inizio" di una fase vengono prima di tutto il resto
                     self.stack.extend([
                         Step::EndTurn,
                         Step::Evening,
+                        Step::EveningStart,
                         Step::Daylight,
+                        Step::DaylightStart,
                         Step::Birdsong,
+                        Step::BirdsongStart,
                     ]);
+                }
+                Step::BirdsongStart => {
+                    self.stack.pop();
+                    self.birdsong_start(self.current);
+                }
+                Step::DaylightStart => {
+                    self.stack.pop();
+                    self.daylight_start(self.current);
+                }
+                Step::EveningStart => {
+                    self.stack.pop();
+                    self.evening_start(self.current);
+                }
+                Step::CommandWarren { player } => {
+                    let options = self.battle_clearings(player);
+                    if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalClearing(options),
+                        };
+                    }
+                }
+                Step::BetterBurrowBank { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.others(player)),
+                    };
                 }
                 Step::Birdsong => {
                     self.stack.pop();

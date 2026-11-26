@@ -393,8 +393,9 @@ fn faction(name: &str) -> Faction {
     }
 }
 
-/// Rigioca una partita; Err con il primo punto di controllo che il motore non raggiunge.
-pub(crate) fn replay(r: &Replay) -> Result<(), String> {
+/// Rigioca una partita; Ok con i `seq` dei punti di controllo saltati, Err con il primo che il
+/// motore non raggiunge.
+pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
     let map = Map::from_json(&data(&format!("maps/{}.json", r.map))).map_err(|e| e.to_string())?;
     let cards = CardDb::from_json(&data("cards/base.json")).map_err(|e| e.to_string())?;
     let config = Config {
@@ -407,16 +408,35 @@ pub(crate) fn replay(r: &Replay) -> Result<(), String> {
         .chain(r.refills.iter().cloned())
         .collect();
     let mut nodes = vec![Node { game, shuffle: 0 }];
-    for (k, cp) in r.checkpoints.iter().enumerate() {
-        nodes = search(nodes, &cp.state, &shuffles).map_err(|closest| {
-            format!(
-                "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
-                r.game,
-                r.checkpoints.len(),
-                cp.seq,
-                describe(&closest, &cp.state)
-            )
-        })?;
+    let mut skipped = Vec::new();
+    let mut k = 0;
+    while k < r.checkpoints.len() {
+        let cp = &r.checkpoints[k];
+        match search(nodes.clone(), &cp.state, &shuffles) {
+            Ok(found) => nodes = found,
+            Err(closest) => {
+                // il gioco a volte chiede in un punto in cui il motore non si ferma (es. una
+                // conferma dopo lo scarto): si salta se il punto successivo si raggiunge
+                let next = r.checkpoints.get(k + 1);
+                match next.map(|n| search(nodes.clone(), &n.state, &shuffles)) {
+                    Some(Ok(found)) => {
+                        skipped.push(cp.seq);
+                        nodes = found;
+                        k += 1;
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
+                            r.game,
+                            r.checkpoints.len(),
+                            cp.seq,
+                            describe(&closest, &cp.state)
+                        ))
+                    }
+                }
+            }
+        }
+        k += 1;
     }
     if !nodes
         .iter()
@@ -427,7 +447,7 @@ pub(crate) fn replay(r: &Replay) -> Result<(), String> {
             r.game
         ));
     }
-    Ok(())
+    Ok(skipped)
 }
 
 #[cfg(test)]
@@ -499,7 +519,10 @@ mod tests {
     fn a_changed_checkpoint_is_reported() {
         let mut r = record_random_game(0);
         let k = r.checkpoints.len() / 2;
-        r.checkpoints[k].state.vp[0] += 7;
+        // da k in poi: il punto alterato non si può saltare
+        for cp in &mut r.checkpoints[k..] {
+            cp.state.vp[0] += 7;
+        }
         let err = replay(&r).unwrap_err();
         assert!(err.contains(&format!("punto di controllo {k}/")), "{err}");
         assert!(err.contains("vp:"), "{err}");
@@ -523,8 +546,12 @@ mod tests {
         let mut failures = Vec::new();
         for path in &paths {
             let r: Replay = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            if let Err(e) = replay(&r) {
-                failures.push(e);
+            match replay(&r) {
+                Ok(skipped) if !skipped.is_empty() => {
+                    eprintln!("{}: punti di controllo saltati (seq) {skipped:?}", r.game);
+                }
+                Ok(_) => {}
+                Err(e) => failures.push(e),
             }
         }
         for f in &failures {

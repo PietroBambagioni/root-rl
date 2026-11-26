@@ -593,6 +593,36 @@ mod tests {
     }
 
     #[test]
+    fn tax_collector_is_offered_between_decree_cards() {
+        // come nel gioco: le abilità del Giorno prima di ogni carta del Decreto
+        let mut g = eyrie_daylight(
+            Leader::Charismatic,
+            "mouse_favorofthemice",
+            DecreeAction::Move,
+        );
+        crate::effects::tests::craft_for(&mut g, 1, crate::effects::TAX_COLLECTOR);
+        g.refresh();
+        // dal menu del crafting si passa al Decreto senza richiedere le abilità
+        g.apply(Action::Button(0)).unwrap();
+        g.apply(Action::Suit(Suit::Bird)).unwrap();
+        g.apply(Action::Clearing(2)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Buttons(vec![Button::ResolveDecree, Button::TaxCollector])
+            }
+        );
+        let hand = g.hand(1).len();
+        g.apply(Action::Button(1)).unwrap();
+        g.apply(Action::Clearing(2)).unwrap();
+        assert_eq!(g.board()[2].warriors[1], 7);
+        assert_eq!(g.hand(1).len(), hand + 1);
+        // usato una volta: si torna al seme della prossima carta
+        assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Mouse)]);
+    }
+
+    #[test]
     fn unresolvable_card_causes_turmoil() {
         // Law 7.7: senza posatoi non si recluta
         let mut g = eyrie_daylight(Leader::Builder, "fox_anvil", DecreeAction::Build);
