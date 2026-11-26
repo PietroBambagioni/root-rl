@@ -52,6 +52,15 @@ def test_fall_map_matches_game():
     assert len(m["forests"]) == 7
 
 
+def test_mountain_closed_paths():
+    """Law M.4.1: 6 sentieri chiusi al setup, la Torre nella radura centrale."""
+    m = load(DATA / "maps/mountain.json")
+    assert len(m["closed_paths"]) == 6
+    assert not set(map(tuple, m["closed_paths"])) & set(map(tuple, m["paths"]))
+    assert is_connected(12, m["paths"] + m["closed_paths"])
+    assert sum("tower" in c["features"] for c in m["clearings"]) == 1
+
+
 def test_base_deck():
     deck = load(DATA / "cards/base.json")
     assert sum(c["count"] for c in deck) == 54

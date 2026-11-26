@@ -36,6 +36,7 @@ ATTR = {
     "crafting_type": 500018,
     "traits": 500024,
     "map_name": 500189,
+    "closed_path": 500181,  # ID delle 2 radure di un sentiero chiuso (Montagna, Law M.4.2)
     "card_image": 10020,   # chiave univoca della carta, es. "bunny_bakesale"
     "card_name": 10140,    # chiave di localizzazione, es. {"id": "root.cardname.bakesale"}
 }
@@ -91,10 +92,15 @@ def extract_map(root: Entity, random_suits: bool = False) -> dict[str, Any]:
                 "forests": sorted(index_of[x] for x in near if x not in clearing_ids),
             })
 
+    # Sentieri chiusi: non sono tra i vicini finché non vengono riaperti (Law M.4.2)
+    closed = sorted(sorted(index_of[x] for x in attrs(c)[ATTR["closed_path"]])
+                    for c in board["children"] if c["entityName"] == "ClosedPath")
+
     return {
         "name": attrs(board)[ATTR["map_name"]].lower(),
         "clearings": clearings,
         "paths": sorted(list(p) for p in paths),
+        "closed_paths": closed,
         "rivers": sorted(list(r) for r in rivers),
         "forests": forests,
     }

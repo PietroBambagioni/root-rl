@@ -22,15 +22,18 @@ OUT_DIR = Path(__file__).resolve().parent.parent / "extracted/saves"
 
 def describe(save: Path, meta_file: Path) -> str:
     """Nome descrittivo dai metadati: mappa, semi casuali, turno."""
+    # I metadati possono essere aggiornati dopo il salvataggio: la mappa si legge dal salvataggio
     try:
-        meta = json.loads(meta_file.read_text())["gamesMeta"][save.stem]["options"]
-        game_map, random_suits = meta.get("ChosenMap", "unknown"), meta.get("RandomSuits", "?")
+        random_suits = json.loads(meta_file.read_text())["gamesMeta"][save.stem]["options"].get("RandomSuits", "?")
     except (KeyError, json.JSONDecodeError, OSError):
-        game_map, random_suits = "unknown", "?"
+        random_suits = "?"
     try:
-        turn = json.loads(save.read_text()).get("turnNumber", "x")
-    except (json.JSONDecodeError, OSError):
-        turn = "x"
+        data = json.loads(save.read_text())
+        turn = data.get("turnNumber", "x")
+        board = next(c for c in data["currentState"]["value"]["entities"]["children"] if c["entityName"] == "Board")
+        game_map = next(a["value"] for a in board["attributes"] if a["name"] == 500189)  # nome della mappa
+    except (json.JSONDecodeError, OSError, KeyError, StopIteration):
+        game_map, turn = "unknown", "x"
     suits = "random" if str(random_suits).lower() == "true" else "fixed"
     return f"{game_map}_suits-{suits}_turn{turn}_{datetime.now():%H%M%S}.json"
 

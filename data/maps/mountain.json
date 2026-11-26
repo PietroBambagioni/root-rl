@@ -1,0 +1,327 @@
+{
+ "name": "mountain",
+ "clearings": [
+  {
+   "id": 0,
+   "suit": "fox",
+   "slots": 2,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 1,
+   "suit": "mouse",
+   "slots": 1,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 2,
+   "suit": "rabbit",
+   "slots": 2,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 3,
+   "suit": "fox",
+   "slots": 2,
+   "corner": false,
+   "ruin": true,
+   "features": [
+    "tower"
+   ]
+  },
+  {
+   "id": 4,
+   "suit": "rabbit",
+   "slots": 3,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 5,
+   "suit": "rabbit",
+   "slots": 1,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 6,
+   "suit": "fox",
+   "slots": 3,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 7,
+   "suit": "mouse",
+   "slots": 3,
+   "corner": false,
+   "ruin": true,
+   "features": []
+  },
+  {
+   "id": 8,
+   "suit": "mouse",
+   "slots": 1,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 9,
+   "suit": "fox",
+   "slots": 2,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 10,
+   "suit": "rabbit",
+   "slots": 1,
+   "corner": false,
+   "ruin": false,
+   "features": []
+  },
+  {
+   "id": 11,
+   "suit": "mouse",
+   "slots": 2,
+   "corner": true,
+   "ruin": false,
+   "features": []
+  }
+ ],
+ "paths": [
+  [
+   0,
+   4
+  ],
+  [
+   0,
+   5
+  ],
+  [
+   1,
+   3
+  ],
+  [
+   1,
+   7
+  ],
+  [
+   2,
+   7
+  ],
+  [
+   2,
+   8
+  ],
+  [
+   3,
+   4
+  ],
+  [
+   3,
+   6
+  ],
+  [
+   3,
+   7
+  ],
+  [
+   4,
+   6
+  ],
+  [
+   5,
+   11
+  ],
+  [
+   6,
+   10
+  ],
+  [
+   6,
+   11
+  ],
+  [
+   7,
+   9
+  ],
+  [
+   8,
+   9
+  ]
+ ],
+ "closed_paths": [
+  [
+   1,
+   2
+  ],
+  [
+   1,
+   4
+  ],
+  [
+   4,
+   5
+  ],
+  [
+   6,
+   7
+  ],
+  [
+   7,
+   8
+  ],
+  [
+   9,
+   10
+  ]
+ ],
+ "rivers": [
+  [
+   2,
+   3
+  ],
+  [
+   3,
+   11
+  ]
+ ],
+ "forests": [
+  {
+   "id": 12,
+   "clearings": [
+    0,
+    4,
+    5
+   ],
+   "forests": [
+    17
+   ]
+  },
+  {
+   "id": 13,
+   "clearings": [
+    1,
+    3,
+    4
+   ],
+   "forests": [
+    14,
+    18
+   ]
+  },
+  {
+   "id": 14,
+   "clearings": [
+    1,
+    3,
+    7
+   ],
+   "forests": [
+    13,
+    15,
+    19
+   ]
+  },
+  {
+   "id": 15,
+   "clearings": [
+    1,
+    2,
+    7
+   ],
+   "forests": [
+    14,
+    16
+   ]
+  },
+  {
+   "id": 16,
+   "clearings": [
+    2,
+    7,
+    8
+   ],
+   "forests": [
+    15,
+    21
+   ]
+  },
+  {
+   "id": 17,
+   "clearings": [
+    4,
+    5,
+    6,
+    11
+   ],
+   "forests": [
+    12,
+    18
+   ]
+  },
+  {
+   "id": 18,
+   "clearings": [
+    3,
+    4,
+    6
+   ],
+   "forests": [
+    13,
+    17,
+    19
+   ]
+  },
+  {
+   "id": 19,
+   "clearings": [
+    3,
+    6,
+    7
+   ],
+   "forests": [
+    14,
+    18,
+    20
+   ]
+  },
+  {
+   "id": 20,
+   "clearings": [
+    6,
+    7,
+    9,
+    10
+   ],
+   "forests": [
+    19,
+    21
+   ]
+  },
+  {
+   "id": 21,
+   "clearings": [
+    7,
+    8,
+    9
+   ],
+   "forests": [
+    16,
+    20
+   ]
+  }
+ ]
+}
