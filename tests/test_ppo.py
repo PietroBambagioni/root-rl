@@ -1,0 +1,64 @@
+"""PPO (T4.2): GAE lungo le catene dei giocatori, maschera, un'iterazione completa."""
+import numpy as np
+import torch
+
+from rl.ppo import Config, SelfPlay, evaluate, gae, load, make_policy, train, update
+
+
+def test_gae_follows_each_player_chain():
+    # decisioni alternate: 0 e 2 del giocatore A, 1 e 3 del giocatore B; A vince alla 2, B perde alla 3
+    reward = np.array([0.0, 0.0, 1.0, -1.0], np.float32)
+    value = np.array([0.5, -0.5, 0.8, -0.8], np.float32)
+    next_ = np.array([2, 3, -1, -1])
+    done = np.array([False, False, True, True])
+    adv, ret = gae(reward, value, next_, done, np.zeros(4, np.float32), gamma=1.0, lam=1.0)
+    assert np.allclose(ret, [1.0, -1.0, 1.0, -1.0])
+    # catena aperta: si usa il valore di bootstrap
+    adv, _ = gae(np.zeros(1, np.float32), np.zeros(1, np.float32), np.array([-1]), np.array([False]),
+                 np.array([0.25], np.float32), gamma=1.0, lam=1.0)
+    assert np.allclose(adv, [0.25])
+
+
+def test_policy_never_samples_a_masked_action():
+    play = SelfPlay(Config(envs=1, steps=1))
+    g = play.games[0]
+    model = make_policy(g, hidden=16)
+    clearings, global_ = g.observe(g.decider)
+    mask = g.action_mask()
+    logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(global_)[None],
+                      torch.as_tensor(mask)[None].bool())
+    samples = torch.distributions.Categorical(logits=logits).sample((1000,)).flatten().numpy()
+    assert mask[samples].all()
+
+
+def test_collected_chains_and_rewards_are_consistent():
+    cfg = Config(envs=4, steps=1500, shaping=0.0, hidden=16)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    assert play.finished, "una partita casuale dura circa 600 decisioni"
+    # senza shaping la ricompensa c'è solo a fine partita, ±1 (o 0 se troncata)
+    assert set(np.unique(b["reward"][~b["done"]])) <= {0.0}
+    assert set(np.unique(b["reward"][b["done"]])) <= {-1.0, 0.0, 1.0}
+    # una decisione finale per giocatore in ogni partita finita
+    assert b["done"].sum() == 2 * len(play.finished)
+    linked = b["next"][b["next"] >= 0]
+    assert len(set(linked)) == len(linked) and (linked > np.flatnonzero(b["next"] >= 0)).all()
+
+
+def test_one_training_iteration_and_checkpoint(tmp_path):
+    cfg = Config(envs=4, steps=32, iterations=1, minibatches=2, hidden=16, eval_games=2)
+    model = train(cfg, tmp_path)
+    loaded, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg == cfg
+    for a, b in zip(model.state_dict().values(), loaded.state_dict().values()):
+        assert torch.equal(a, b)
+    rates = evaluate(loaded, cfg, games=2)
+    assert len(rates) == 2 and all(0.0 <= r <= 1.0 for r in rates)
+
+
+def test_update_returns_finite_losses():
+    cfg = Config(envs=4, steps=32, minibatches=2, epochs=1, hidden=16)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    stats = update(model, torch.optim.Adam(model.parameters()), play.collect(model), cfg)
+    assert all(np.isfinite(v) for v in stats.values())

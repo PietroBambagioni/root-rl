@@ -41,6 +41,9 @@ const SUIT: usize = COLUMN + COLUMNS;
 const PIECE: usize = SUIT + SUITS;
 const CARD: usize = PIECE + PIECES.len();
 
+/// Primo indice delle azioni "radura" (una per radura, in ordine), per i logit per nodo.
+pub const CLEARING_ACTIONS: usize = CLEARING;
+
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
 pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS);
 

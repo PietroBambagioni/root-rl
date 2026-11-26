@@ -7,7 +7,8 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_engine::{
-    CardDb, Config, Faction, GameState, Map, Pending, CLEARING_FEATURES, MAX_CLEARINGS,
+    CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS, CLEARING_FEATURES,
+    MAX_CLEARINGS,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -47,6 +48,8 @@ impl Game {
     const CLEARING_FEATURES: usize = CLEARING_FEATURES;
     #[classattr]
     const MAX_CLEARINGS: usize = MAX_CLEARINGS;
+    #[classattr]
+    const CLEARING_ACTIONS: usize = CLEARING_ACTIONS;
 
     #[getter]
     fn num_players(&self) -> usize {

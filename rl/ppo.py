@@ -1,0 +1,304 @@
+"""PPO in self-play sul motore Rust (T4.2), in un solo file.
+
+Una sola rete gioca tutte le fazioni (la fazione è nell'osservazione). Ogni decisione è una
+transizione del giocatore che la prende; la transizione "successiva" è la sua prossima decisione,
+non quella dell'avversario, quindi GAE si calcola lungo la catena di ogni giocatore.
+
+Ricompensa: +1/-1 a fine partita, più lo shaping potential-based (Ng et al. 1999) con
+Φ = coef · (punti propri - punti del miglior avversario) / 30, e Φ = 0 a fine partita: la policy
+ottima non cambia, ma il segnale arriva prima.
+
+Rete: una GNN sulle radure (messaggi lungo i sentieri) più un MLP sul vettore globale; le azioni
+"radura" prendono il logit dal nodo della radura, le altre dal tronco.
+
+Uso: uv run python -m rl.ppo --iterations 500 --seed 0
+"""
+from __future__ import annotations
+
+import argparse
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import root_rs
+import torch
+import torch.nn as nn
+from torch.distributions import Categorical
+
+from rl.env import DATA
+
+FACTIONS = ("marquise", "eyrie")
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass
+class Config:
+    map_name: str = "fall"
+    envs: int = 64
+    steps: int = 128  # decisioni per partita parallela in ogni raccolta
+    iterations: int = 500
+    lr: float = 2.5e-4
+    gamma: float = 0.999
+    lam: float = 0.95
+    clip: float = 0.2
+    epochs: int = 4
+    minibatches: int = 8
+    ent_coef: float = 0.01
+    vf_coef: float = 0.5
+    max_grad_norm: float = 0.5
+    shaping: float = 0.5
+    max_decisions: int = 3_000  # oltre, la partita conta come pareggio
+    hidden: int = 128
+    eval_every: int = 10
+    eval_games: int = 100
+    seed: int = 0
+
+
+def new_game(map_json: str, cards_json: str, seed: int) -> root_rs.Game:
+    game = root_rs.Game(map_json, cards_json, list(FACTIONS), seed)
+    game.resolve_chances()
+    return game
+
+
+class Policy(nn.Module):
+    def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int, rounds: int = 2):
+        super().__init__()
+        adj = torch.as_tensor(adjacency, dtype=torch.float32)
+        self.register_buffer("adj", adj / adj.sum(1, keepdim=True).clamp(min=1))  # media dei vicini
+        self.embed = nn.Linear(root_rs.Game.CLEARING_FEATURES, hidden)
+        self.own = nn.ModuleList(nn.Linear(hidden, hidden) for _ in range(rounds))
+        self.near = nn.ModuleList(nn.Linear(hidden, hidden, bias=False) for _ in range(rounds))
+        self.glob = nn.Sequential(nn.Linear(global_features, 2 * hidden), nn.ReLU())
+        self.trunk = nn.Sequential(
+            nn.Linear(4 * hidden, 2 * hidden), nn.ReLU(), nn.Linear(2 * hidden, 2 * hidden), nn.ReLU()
+        )
+        self.logits = nn.Linear(2 * hidden, n_actions)
+        self.clearing_logit = nn.Linear(3 * hidden, 1)
+        self.value = nn.Linear(2 * hidden, 1)
+
+    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
+        h = torch.relu(self.embed(clearings))
+        for own, near in zip(self.own, self.near):
+            h = torch.relu(own(h) + near(self.adj @ h))
+        z = self.trunk(torch.cat([h.mean(1), h.amax(1), self.glob(global_)], -1))
+        per_clearing = self.clearing_logit(torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1))
+        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_CLEARINGS
+        logits = self.logits(z)
+        logits = torch.cat([logits[:, :c], per_clearing.squeeze(-1), logits[:, c + n:]], -1)
+        return logits.masked_fill(~mask, -1e9), self.value(z).squeeze(-1)
+
+
+def make_policy(game: root_rs.Game, hidden: int) -> Policy:
+    return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden)
+
+
+def potential(game: root_rs.Game, player: int, coef: float) -> float:
+    others = max(game.vp(p) for p in range(game.num_players) if p != player)
+    return coef * (game.vp(player) - others) / 30.0
+
+
+def gae(reward, value, next_, done, boot, gamma: float, lam: float):
+    """Vantaggi lungo le catene: `next_[k]` è la prossima decisione dello stesso giocatore (o -1),
+    `boot[k]` il valore stimato dove la raccolta si è fermata."""
+    adv = np.zeros_like(value)
+    for k in reversed(range(len(value))):
+        n = next_[k]
+        if done[k]:
+            next_value, next_adv = 0.0, 0.0
+        elif n >= 0:
+            next_value, next_adv = value[n], adv[n]
+        else:
+            next_value, next_adv = boot[k], 0.0
+        adv[k] = reward[k] + gamma * next_value - value[k] + gamma * lam * next_adv
+    return adv, adv + value
+
+
+def tensors(obs: list, masks: list):
+    clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
+    global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
+    return clearings, global_, torch.as_tensor(np.stack(masks)).bool()
+
+
+class SelfPlay:
+    """Partite parallele in self-play; raccoglie `steps` decisioni per partita."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
+        self.cards_json = (DATA / "cards" / "base.json").read_text()
+        self.rng = np.random.default_rng(cfg.seed)
+        self.games = [self._new() for _ in range(cfg.envs)]
+        self.lengths = [0] * cfg.envs
+        self.finished: list[tuple[int | None, int]] = []  # (vincitore, decisioni)
+
+    def _new(self) -> root_rs.Game:
+        return new_game(self.map_json, self.cards_json, int(self.rng.integers(2**63)))
+
+    @torch.no_grad()
+    def collect(self, model: Policy) -> dict[str, np.ndarray]:
+        cfg, games = self.cfg, self.games
+        size = cfg.steps * len(games)
+        b = {
+            "action": np.zeros(size, np.int64), "logp": np.zeros(size, np.float32),
+            "value": np.zeros(size, np.float32), "reward": np.zeros(size, np.float32),
+            "done": np.zeros(size, bool), "next": np.full(size, -1), "boot": np.zeros(size, np.float32),
+            "phi": np.zeros(size, np.float32),
+        }
+        obs_all, mask_all = [], []
+        players = games[0].num_players
+        last = [[-1] * players for _ in games]
+        for t in range(cfg.steps):
+            deciders = [g.decider for g in games]
+            obs = [g.observe(d) for g, d in zip(games, deciders)]
+            masks = [g.action_mask() for g in games]
+            logits, value = model(*tensors(obs, masks))
+            dist = Categorical(logits=logits)
+            action = dist.sample()
+            logp = dist.log_prob(action)
+            for i, (g, d) in enumerate(zip(games, deciders)):
+                j = t * len(games) + i
+                b["action"][j], b["logp"][j], b["value"][j] = action[i], logp[i], value[i]
+                b["phi"][j] = potential(g, d, cfg.shaping)
+                if (k := last[i][d]) >= 0:
+                    b["next"][k] = j
+                    b["reward"][k] += cfg.gamma * b["phi"][j] - b["phi"][k]
+                last[i][d] = j
+                g.step(int(action[i]))
+                g.resolve_chances()
+                self.lengths[i] += 1
+                winner = g.winner
+                if winner is not None or self.lengths[i] >= cfg.max_decisions:
+                    for p, k in enumerate(last[i]):
+                        if k >= 0:
+                            outcome = 0.0 if winner is None else (1.0 if p == winner else -1.0)
+                            b["reward"][k] += outcome - b["phi"][k]
+                            b["done"][k] = True
+                    last[i] = [-1] * players
+                    self.finished.append((winner, self.lengths[i]))
+                    games[i], self.lengths[i] = self._new(), 0
+            obs_all += obs
+            mask_all += masks
+        # catene ancora aperte: valore stimato dal punto di vista di quel giocatore
+        open_ = [(i, p, k) for i, row in enumerate(last) for p, k in enumerate(row) if k >= 0]
+        if open_:
+            obs = [games[i].observe(p) for i, p, _ in open_]
+            zero = np.zeros(games[0].action_space_size, np.uint8)
+            _, value = model(*tensors(obs, [zero] * len(obs)))
+            for (i, p, k), v in zip(open_, value.numpy()):
+                b["boot"][k] = v
+                b["reward"][k] += cfg.gamma * potential(games[i], p, cfg.shaping) - b["phi"][k]
+        b["adv"], b["ret"] = gae(b["reward"], b["value"], b["next"], b["done"], b["boot"], cfg.gamma, cfg.lam)
+        b["clearings"], b["global"], b["mask"] = (t.numpy() for t in tensors(obs_all, mask_all))
+        return b
+
+
+def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config) -> dict[str, float]:
+    t = {k: torch.as_tensor(v) for k, v in b.items() if k in ("clearings", "global", "mask", "action", "logp", "adv", "ret")}
+    size = len(b["action"])
+    mb = size // cfg.minibatches
+    stats: dict[str, list[float]] = {"pg": [], "vf": [], "entropy": [], "kl": [], "clipfrac": []}
+    for _ in range(cfg.epochs):
+        perm = torch.randperm(size)
+        for start in range(0, size - mb + 1, mb):
+            idx = perm[start:start + mb]
+            logits, value = model(t["clearings"][idx], t["global"][idx], t["mask"][idx])
+            dist = Categorical(logits=logits)
+            log_ratio = dist.log_prob(t["action"][idx]) - t["logp"][idx]
+            ratio = log_ratio.exp()
+            adv = t["adv"][idx]
+            adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+            pg = torch.max(-adv * ratio, -adv * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)).mean()
+            vf = 0.5 * ((value - t["ret"][idx]) ** 2).mean()
+            entropy = dist.entropy().mean()
+            loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            opt.step()
+            with torch.no_grad():
+                stats["pg"].append(pg.item())
+                stats["vf"].append(vf.item())
+                stats["entropy"].append(entropy.item())
+                stats["kl"].append(((ratio - 1) - log_ratio).mean().item())
+                stats["clipfrac"].append(((ratio - 1).abs() > cfg.clip).float().mean().item())
+    return {k: float(np.mean(v)) for k, v in stats.items()}
+
+
+Opponent = Callable[[root_rs.Game, np.random.Generator], int]
+
+
+def random_opponent(game: root_rs.Game, rng: np.random.Generator) -> int:
+    return int(rng.choice(np.flatnonzero(game.action_mask())))
+
+
+@torch.no_grad()
+def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, games: int | None = None,
+             seed: int = 10**9) -> list[float]:
+    """Win-rate della policy (azione più probabile) per seggio contro `opponent`; pareggi = 0,5."""
+    map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    games = games or cfg.eval_games
+    rates = []
+    for seat in range(len(FACTIONS)):
+        rng, score = np.random.default_rng(seed + seat), 0.0
+        for n in range(games):
+            g = new_game(map_json, cards_json, seed + n)
+            for _ in range(cfg.max_decisions):
+                if g.winner is not None:
+                    break
+                if g.decider == seat:
+                    logits, _ = model(*tensors([g.observe(seat)], [g.action_mask()]))
+                    g.step(int(logits.argmax()))
+                else:
+                    g.step(opponent(g, rng))
+                g.resolve_chances()
+            score += 0.5 if g.winner is None else float(g.winner == seat)
+        rates.append(score / games)
+    return rates
+
+
+def train(cfg: Config, out: Path) -> Policy:
+    torch.manual_seed(cfg.seed)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
+    out.mkdir(parents=True, exist_ok=True)
+    for it in range(1, cfg.iterations + 1):
+        start = time.perf_counter()
+        for group in opt.param_groups:  # learning rate che scende linearmente a 0
+            group["lr"] = cfg.lr * (1 - (it - 1) / cfg.iterations)
+        b = play.collect(model)
+        collected = time.perf_counter()
+        stats = update(model, opt, b, cfg)
+        done = play.finished[-200:]
+        line = (f"it {it:4d} | {len(b['action']) / (collected - start):6.0f} dec/s raccolta, "
+                f"{time.perf_counter() - start:5.1f}s | partite {len(play.finished):6d}, "
+                f"lunghezza {np.mean([n for _, n in done]) if done else 0:5.0f}, "
+                f"vince la Marquise {np.mean([w == 0 for w, _ in done]) if done else 0:.2f} | "
+                + " ".join(f"{k} {v:.3f}" for k, v in stats.items()))
+        if it % cfg.eval_every == 0 or it == cfg.iterations:
+            rates = evaluate(model, cfg)
+            line += f" | vs random: Marquise {rates[0]:.2f}, Eyrie {rates[1]:.2f}"
+            torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / "latest.pt")
+        print(line, flush=True)
+    return model
+
+
+def load(path: Path) -> tuple[Policy, Config]:
+    ckpt = torch.load(path, weights_only=True)
+    cfg = Config(**ckpt["config"])
+    model = make_policy(SelfPlay(Config(**{**ckpt["config"], "envs": 1})).games[0], cfg.hidden)
+    model.load_state_dict(ckpt["model"])
+    return model, cfg
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    for name, field in Config.__dataclass_fields__.items():
+        parser.add_argument(f"--{name.replace('_', '-')}", type=type(field.default), default=field.default)
+    parser.add_argument("--out", type=Path, default=None)
+    args = vars(parser.parse_args())
+    out = args.pop("out") or ROOT / "checkpoints" / f"ppo_seed{args['seed']}"
+    train(Config(**args), out)
