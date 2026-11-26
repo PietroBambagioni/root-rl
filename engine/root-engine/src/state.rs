@@ -224,6 +224,12 @@ pub(crate) enum Step {
     SpendBird {
         player: usize,
     },
+    /// Law 6.2.3: Ospedali da campo, facoltativi, per `warriors` guerrieri tolti da `clearing`.
+    FieldHospital {
+        player: usize,
+        clearing: usize,
+        warriors: u8,
+    },
     /// Law 6.5.4: radura, poi tipo di edificio, poi (se conta) da dove togliere il legno.
     MarquiseBuildClearing {
         player: usize,
@@ -551,6 +557,15 @@ impl GameState {
                 self.players[player].hand.push(target);
             }
             (Some(Step::MoveOrigin { .. }), Action::Pass) => {}
+            (
+                Some(Step::FieldHospital {
+                    player, warriors, ..
+                }),
+                Action::Card(card),
+            ) => {
+                self.field_hospital(player, card, warriors);
+            }
+            (Some(Step::FieldHospital { .. }), Action::Pass) => {}
             (Some(Step::MarquiseBuildClearing { player }), Action::Clearing(clearing)) => {
                 self.stack
                     .push(Step::MarquiseBuildKind { player, clearing });
@@ -680,13 +695,7 @@ impl GameState {
                 }),
                 Action::Pass,
             ) => {
-                if self.resolve_ambush(attacker, defender, clearing) {
-                    self.stack.push(Step::BattleRoll {
-                        attacker,
-                        defender,
-                        clearing,
-                    });
-                }
+                self.resolve_ambush(attacker, defender, clearing);
             }
             (Some(Step::Craft { player }), Action::Card(card)) => {
                 // dopo questa carta se ne può fabbricare un'altra
@@ -889,6 +898,22 @@ impl GameState {
                         question: Question::Clearing(self.overwork_clearings(player, card)),
                     };
                 }
+                Step::FieldHospital {
+                    player, clearing, ..
+                } => {
+                    let cards = self.matching_cards(player, clearing);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: true,
+                            },
+                        };
+                    }
+                }
                 Step::SpendBird { player } => {
                     return Pending::Decision {
                         player,
@@ -956,13 +981,7 @@ impl GameState {
                     let cards = self.matching_ambushes(attacker, clearing);
                     if cards.is_empty() {
                         self.stack.pop();
-                        if self.resolve_ambush(attacker, defender, clearing) {
-                            self.stack.push(Step::BattleRoll {
-                                attacker,
-                                defender,
-                                clearing,
-                            });
-                        }
+                        self.resolve_ambush(attacker, defender, clearing);
                     } else {
                         // Law 4.3.1.I: l'attaccante può sventare con un'altra imboscata
                         return Pending::Decision {

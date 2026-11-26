@@ -2,6 +2,7 @@
 
 use crate::board::{Building, BuildingKind, Token, TokenKind, MAX_CLEARINGS};
 use crate::cards::CardId;
+use crate::faction::Faction;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
@@ -353,6 +354,51 @@ impl GameState {
             .collect()
     }
 
+    pub(crate) fn keep_clearing(&self, player: usize) -> Option<usize> {
+        (0..self.board.len()).find(|&c| {
+            self.board[c]
+                .tokens
+                .iter()
+                .any(|t| t.owner == player && t.kind == TokenKind::Keep)
+        })
+    }
+
+    /// Reazioni alla rimozione di guerrieri. Law 6.2.3: Ospedali da campo della Marquise,
+    /// se il Mastio è sulla mappa.
+    pub(crate) fn warriors_removed(&mut self, player: usize, clearing: usize, n: u8) {
+        if self.players[player].faction == Faction::Marquise && self.keep_clearing(player).is_some()
+        {
+            self.stack.push(Step::FieldHospital {
+                player,
+                clearing,
+                warriors: n,
+            });
+        }
+    }
+
+    /// Carte che corrispondono alla radura (uccelli jolly, Law 2.1.1).
+    pub(crate) fn matching_cards(&self, player: usize, clearing: usize) -> Vec<CardId> {
+        let suit = self.map.clearings[clearing].suit;
+        self.players[player]
+            .hand
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let s = self.cards.cards[usize::from(id)].suit;
+                s == Suit::Bird || Some(s) == suit
+            })
+            .collect()
+    }
+
+    /// Law 6.2.3: i guerrieri tolti tornano nella radura del Mastio invece che nella riserva.
+    pub(crate) fn field_hospital(&mut self, player: usize, card: CardId, warriors: u8) {
+        let Some(keep) = self.keep_clearing(player) else {
+            unreachable!("Ospedali da campo offerti senza Mastio");
+        };
+        self.play_card(player, card);
+        self.board[keep].warriors[player] += warriors;
+    }
+
     /// Law 6.6: una carta più i bonus scoperti sul tracciato dei reclutatori.
     pub(crate) fn marquise_evening_draw(&self) -> u8 {
         let recruiters = self.buildings_on_map(self.current, BuildingKind::Recruiter);
@@ -377,7 +423,9 @@ mod tests {
     use crate::cards::CardDb;
     use crate::faction::Faction;
     use crate::map::Map;
-    use crate::state::{Action, Button, Config, GameState, Pending, Question, Step};
+    use crate::state::{
+        Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
+    };
     use crate::testutil::{clear_hand, give, place_buildings};
 
     fn marquise_vs_generic() -> GameState {
@@ -587,6 +635,80 @@ mod tests {
         assert_eq!(wood(&g, 11), 2);
         assert!(g.discard().contains(&rabbit));
         assert_eq!(g.turn_state.actions, 2);
+    }
+
+    /// Il giocatore 1 attacca la Marquise in 0 (volpe) con due guerrieri; tira 2 e 0.
+    fn lose_one_warrior_in_0(g: &mut GameState) {
+        g.board[0].warriors[1] = 2;
+        g.start(Step::BattleClearing { attacker: 1 });
+        g.apply(Action::Clearing(0)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 0])).unwrap();
+    }
+
+    #[test]
+    fn field_hospitals_return_removed_warriors_to_the_keep() {
+        // Law 6.2.3: Mastio in 11; carta del seme della radura (volpe) o uccello
+        let mut g = set_up();
+        let fox = give(&mut g, 0, "fox_anvil");
+        give(&mut g, 0, "mouse_crossbow");
+        lose_one_warrior_in_0(&mut g);
+        assert_eq!(g.board()[0].warriors[0], 0);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Card {
+                    cards: vec![fox],
+                    optional: true
+                }
+            }
+        );
+        g.apply(Action::Card(fox)).unwrap();
+        assert_eq!(g.board()[11].warriors[0], 2);
+        assert!(g.discard().contains(&fox));
+    }
+
+    #[test]
+    fn field_hospitals_are_optional_and_need_the_keep() {
+        let mut g = set_up();
+        give(&mut g, 0, "fox_anvil");
+        lose_one_warrior_in_0(&mut g);
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.board()[11].warriors[0], 1);
+        // senza Mastio non si chiede nulla
+        let mut g = set_up();
+        give(&mut g, 0, "fox_anvil");
+        g.board[11].tokens.retain(|t| t.kind != TokenKind::Keep);
+        lose_one_warrior_in_0(&mut g);
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision {
+                question: Question::Buttons(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn field_hospitals_after_an_ambush_come_before_the_roll() {
+        // Law 6.2.3 e 4.3.1.II: la Marquise attacca in 1 (coniglio) con 3 guerrieri
+        let mut g = set_up();
+        g.board[1].warriors = [3, 1, 0, 0, 0];
+        let rabbit = give(&mut g, 0, "bunny_roottea");
+        give(&mut g, 1, "bunny_ambush");
+        g.refresh();
+        press(&mut g, Button::Battle);
+        g.apply(Action::Clearing(1)).unwrap();
+        g.apply(Action::Player(1)).unwrap();
+        let ambush = g.hand(1)[g.hand(1).len() - 1];
+        g.apply(Action::Card(ambush)).unwrap();
+        // niente da sventare: due guerrieri tolti, Ospedali da campo prima dei dadi
+        assert_eq!(g.board()[1].warriors[0], 1);
+        assert_eq!(g.legal_actions(), vec![Action::Card(rabbit), Action::Pass]);
+        g.apply(Action::Card(rabbit)).unwrap();
+        assert_eq!(g.board()[11].warriors[0], 3);
+        assert_eq!(g.pending(), &Pending::Chance(Chance::BattleDice));
     }
 
     #[test]

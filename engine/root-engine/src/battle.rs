@@ -48,16 +48,18 @@ impl GameState {
             .collect()
     }
 
-    /// Law 4.3.1.II: il difensore infligge due colpi subito. Restituisce true se all'attaccante
-    /// restano guerrieri, cioè se la battaglia continua.
-    pub(crate) fn resolve_ambush(
-        &mut self,
-        attacker: usize,
-        defender: usize,
-        clearing: usize,
-    ) -> bool {
+    /// Law 4.3.1.II: il difensore infligge due colpi subito; se all'attaccante restano
+    /// guerrieri la battaglia continua con il tiro. Il tiro va in pila prima dei colpi, così le
+    /// reazioni alla rimozione (es. Ospedali da campo) si risolvono subito.
+    pub(crate) fn resolve_ambush(&mut self, attacker: usize, defender: usize, clearing: usize) {
+        if u32::from(self.board[clearing].warriors[attacker]) > AMBUSH_HITS {
+            self.stack.push(Step::BattleRoll {
+                attacker,
+                defender,
+                clearing,
+            });
+        }
         self.deal_hits(defender, attacker, clearing, AMBUSH_HITS);
-        self.board[clearing].warriors[attacker] > 0
     }
 
     /// Law 4.3.3–4.3.6: tiro, conteggio e assegnazione dei colpi.
@@ -96,6 +98,9 @@ impl GameState {
                 clearing,
                 left: left as u8,
             });
+        }
+        if warriors > 0 {
+            self.warriors_removed(taker, clearing, warriors);
         }
     }
 
