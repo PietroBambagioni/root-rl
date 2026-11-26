@@ -118,7 +118,7 @@ partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
 | [x] T2.1 | Bottle CrossOver dedicata `root-oracle` con il gioco e **BepInEx 6 (IL2CPP)** | Il gioco si avvia e il log di BepInEx mostra il plugin "hello" caricato | ❌ |
-| [ ] T2.2 | Accelerazione: `Time.timeScale` alto e animazioni saltate | Una partita IA-vs-IA a 2 giocatori in meno di X minuti (da misurare) | ❌ |
+| [x] T2.2 | Accelerazione: `Time.timeScale` da config (`BepInEx/config/rootagent.oracle.cfg`) | ×10 verificato a occhio senza rotture; il gioco non reimposta la velocità. Durata di una partita: da misurare in T2.4 | ❌ |
 | [ ] T2.3 | Hook su `TuberMatch`: ogni azione, gli esiti casuali e uno snapshot dello stato in `oracle_logs/*.jsonl` | Log di 1 partita completa e rileggibile da Python | ❌ |
 | [ ] T2.4 | Autoplay: lancio da riga di comando di N partite IA-vs-IA con fazioni e seed configurabili | 100 partite Marchesa vs Aquile registrate senza intervento | ❌ |
 

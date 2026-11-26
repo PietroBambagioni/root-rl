@@ -14,6 +14,9 @@
     <Reference Include="$(BepInExDir)/core/BepInEx.Core.dll" Private="false" />
     <Reference Include="$(BepInExDir)/core/BepInEx.Unity.IL2CPP.dll" Private="false" />
     <Reference Include="$(BepInExDir)/core/Il2CppInterop.Runtime.dll" Private="false" />
+    <!-- Interop generato da BepInEx al primo avvio del gioco -->
+    <Reference Include="$(BepInExDir)/interop/Il2Cppmscorlib.dll" Private="false" />
+    <Reference Include="$(BepInExDir)/interop/UnityEngine.CoreModule.dll" Private="false" />
   </ItemGroup>
 
   <Target Name="CopyToPlugins" AfterTargets="Build">
