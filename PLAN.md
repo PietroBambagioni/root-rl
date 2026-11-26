@@ -1,150 +1,141 @@
-# Root RL Agent — Piano di implementazione
+# Root RL Agent — Piano di implementazione (v2, 2026-11-26)
 
-> Stato: bozza v1 (2026-11-26). Decisioni prese: **PPO self-play + action masking** (opzione A),
-> MVP **Marchesato vs Aquile, 2 giocatori, mappa Autunno**, motore headless in Python.
-
----
-
-## 0. Stato attuale (`engine.py`, 872 righe)
-
-**Cosa c'è:** ambiente PettingZoo AEC con mappa Autunno (12 radure, 20 archi), Marchesato (march,
-battle, build, recruit, overwork, tracciati edifici, legna connessa via BFS), Aquile (Decreto,
-4 leader, Turmoil, Nidi, Nuovo Nido), battaglia con dadi, mazzo ridotto ai soli semi,
-spazio azioni flat da 209 con action mask, osservazione flat da 229, reward shaping sui VP.
-
-**Smoke test** (500 partite random, seed 0..499, invarianti su pezzi/legna/slot/mani):
-
-| Metrica | Valore |
-|---|---|
-| Crash / maschere vuote / invarianti violati | **0** |
-| Esito | 472 terminate a 30 VP, 28 troncate (80 turni) |
-| Turni medi / VP medi Gatti–Aquile | 45.7 / 25.3 – 20.7 |
-| Throughput (1 core, `observe` incluso) | **~3.7k step/s, ~18 partite/s** |
-
-Base solida: struttura corretta, nessun crash. I problemi sono di **fedeltà alle regole** e
-di **decisioni hardcoded** che l'agente dovrebbe prendere.
-
-### Gap e bug trovati (in ordine di priorità)
-
-| # | Problema | Dove | Impatto |
-|---|---|---|---|
-| 1 | **Rovine assenti**: nel setup base occupano slot anche senza Vagabondo → slot sovrastimati | `AUTUMN_CLEARINGS`, `_empty_slots` | Alto (economia edifici/nidi) |
-| 2 | **Dati mappa da verificare** (slot, adiacenze, posizione rovine) contro la plancia ufficiale | `engine.py:49-77` | Alto (tutto dipende da qui) |
-| 3 | **Field Hospitals** (Gatti) mancanti | `_apply_hits` | Alto |
-| 4 | **Azione extra con carta Uccello** (Gatti) mancante | `_compute_action_mask`, `_step_cats` | Medio |
-| 5 | Decisioni prese dal motore invece che dall'agente: scelta leader Aquile (`:208`, `:438`), allocazione colpi su edifici/segnalini (`:326-343`), scarto a fine turno (`:240-246`), tie-break Nuovo Nido (`:406`) | vari | Medio-alto: l'agente non impara parti strategiche |
-| 6 | Reward shaping **non potential-based** e asimmetrico (+0.05 / −0.02) → può cambiare la policy ottima | `step`, `:642-649` | Medio |
-| 7 | Quantità di movimento discretizzata a {1, metà, tutti}: manca es. "tutti tranne 1" (mantenere il governo) | `_decode_move` | Medio |
-| 8 | Mazzo = solo semi → niente **crafting, oggetti, imboscate, dominio, carte persistenti**; Officine e leader Builder senza effetto | mazzo / mani | Alto, ma è Fase 4 |
-| 9 | Carisma con 1 solo guerriero in riserva: caso limite non gestito | `:761-762` | Basso |
-| 10 | Maschera calcolata 2–3 volte per step (`step`, `observe`, `_advance_eyrie_decree`) | `:455`, `:632`, `:855` | Perf |
-| 11 | Osservazione senza info pubbliche: pila degli scarti, leader disponibili | `observe` | Basso-medio |
-| 12 | Nessun `clone()` / stato separato dall'env → niente test puntuali, niente ricerca futura | architettura | Medio |
-| 13 | `render` stampa due volte | `:872-873` | Banale |
+> Chi esegue i task (umano, Claude, Gemini…) legge prima `AGENTS.md`.
+> Ogni task ha un ID, i file da toccare e un criterio **"fatto quando"** verificabile.
+> Colonna **Gemini**: ✅ = delegabile seguendo le istruzioni; ⚠️ = solo con revisione; ❌ = no.
 
 ---
 
-## 1. Architettura target (minima)
+## 1. Obiettivo
+
+Un agente RL che **gioca o consiglia** a Root, con pezzi fisici sul tavolo. La fotocamera
+(iPhone) inquadra la partita, il **computer** ricostruisce lo stato e suggerisce **una mossa
+alla volta**. Qualcuno muove i pezzi. Più livelli di forza (base, esperto…).
+
+**Ambito delle regole:** le 10 fazioni del gioco digitale (Marchesa, Aquile, Alleanza,
+Vagabondo, Lucertole, Compagnia del Fiume, Ducato, Corvi, Centurie, Custodi), più Hirelings
+e Landmarks, da 2 a 5 giocatori. **Esclusi** Lilypad Diaspora, Twilight Council e Knaves
+(sono nella Law di ottobre 2025 ma non nel gioco digitale).
+
+## 2. Architettura
 
 ```
-root-agent/
-  pyproject.toml          # deps: numpy, gymnasium, pettingzoo, torch, pytest
-  root/
-    engine.py             # stato + regole PURE (no gym): GameState, legal_mask(), apply(), clone()
-    env.py                # wrapper PettingZoo sottile: observe, reward, terminazione
-    bots.py               # RandomBot, GreedyBot, (poi) Clockwork
-    model.py              # rete policy/value con masking
-    ppo.py                # training self-play (stile CleanRL, file singolo)
-    league.py             # pool di snapshot avversari + selezione
-    evaluate.py           # arena: win-rate per seggio, Elo
-  tests/
-    test_rules_cats.py  test_rules_eyrie.py  test_battle.py  test_fuzz.py
+                ┌──────────────────────── TRAINING (Mac M4 Pro) ────────────────────────┐
+ Law of Root ─► │ engine/ (Rust)  ◄── confronto ──  oracle/ (mod nel gioco ufficiale)    │
+ (PDF)          │   GameState, legal_actions,        registra partite IA-vs-IA in JSONL   │
+                │   apply, clone, chance nodes                                             │
+                │      │ PyO3                                                              │
+                │      ▼                                                                   │
+                │ rl/ (Python, PyTorch): PPO self-play + league ─► checkpoint per livello  │
+                └──────────────────────────────────────────────────────────────────────────┘
+                ┌──────────────────────── AL TAVOLO ─────────────────────────────────────┐
+ iPhone video ─►│ vision/: mappa → pezzi per radura → carte ─► stato ─► conferma utente  │
+                │      ▼                                                                  │
+                │ engine (validazione) + policy ─► "muovi 3 gatti da Volpe-5 a Topo-2"    │
+                └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Separare **motore** e **env** serve a tre cose concrete: test delle regole su stati costruiti a
-mano, bot a regole fisse che non passano dal wrapper RL, e un `clone()` per una futura ricerca
-(MCTS). Spezzo `engine.py` per fazione solo se supera ~1500 righe.
+**Decisioni prese**
+- Motore in **Rust**, scritto da noi a partire dalla Law. Il gioco ufficiale serve **come
+  oracolo** e come riferimento per le regole ambigue. Non traduciamo il codice decompilato.
+- Training **solo sul motore Rust**. Il gioco ufficiale è lento e serve solo a validare.
+- RL: **PPO in self-play con action masking e una league** di avversari (opzione A).
+- Il calcolo gira sul **computer**. Il telefono fa solo da telecamera.
+
+### 2.1 Cosa sappiamo del gioco digitale (ricognizione T1.1)
+
+| Fatto | Fonte | Conseguenza |
+|---|---|---|
+| Unity 2022.3.62f2, build **IL2CPP**, metadati **non cifrati** (v31) | `GameAssembly.dll`, `global-metadata.dat` | Abbiamo nomi di classi, metodi e campi (116.720 metodi). I corpi sono codice macchina: per leggerli serve Ghidra |
+| **Regole separate dal client**: `tuber-canis` (regole Root) e `Canis` (framework) da una parte, `tuber-client` (grafica) dall'altra | struttura del dump | Possiamo agganciarci al livello delle regole e ignorare la grafica |
+| Le regole sono **macchine a stati di abilità** che producono `Action` (es. `MarchAbility`, `OverworkAbility`) | `tuber-canis/tuber/canis/abilities/` | Le azioni sono discrete e registrabili una per una |
+| `TuberMatch` ha undo, game log, uno stack di abilità e un thread dedicato (`matchThread`) | `TuberMatch.cs`, `Canis/canis/` | Lo stato della partita è un oggetto unico da esportare |
+| RNG proprio, `CanisRandom` | `Canis` | Probabilmente con seed. Ci permette di registrare i lanci di dado e le pescate |
+| Azioni serializzabili (`Serialized*Action`, `SerializeGameState`) | `tuber-canis/.../actions/` | Formato pronto per il log dell'oracolo |
+| **IA e Clockwork già implementati**: valutatori per fazione e Rootbot da Easy a Nightmare | `tuber-canis/tuber/canis/ai/`, `RootbotDifficultyArchetypes/` | Avversari di valutazione e dati per l'imitation learning, gratis |
+
+## 3. Principio chiave del motore: i *chance node*
+
+Il nostro RNG non riprodurrà mai quello del gioco. Per confrontare partita per partita, tutti
+gli eventi casuali (dadi, pescate, mescolate) sono **nodi espliciti** nel motore Rust: possono
+essere estratti dal RNG con seed oppure **iniettati** da un log. L'oracolo registra gli esiti,
+e il nostro motore li riceve in replay. Lo stesso meccanismo serve dopo per MCTS e per la
+partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 
 ---
 
-## 2. Fasi
+## 4. Milestone e task
 
-### Fase 0 — Setup (½ giornata)
-- `git init`, `pyproject.toml`, venv (`uv` o `venv`), `pytest`.
-  → verifica: `pytest` gira; lo smoke test sopra diventa `tests/test_fuzz.py`.
+### M0 — Setup ✅
+- [x] **T0** Repo, `.gitignore`, uv, prototipo Python congelato in `prototype/`, smoke test.
 
-### Fase 1 — Motore corretto, livello 1 (3–5 giorni)
-1. Estrarre `GameState` (dataclass con array numpy) + `clone()`; RNG nello stato.
-   → verifica: stesso seed ⇒ stessa partita bit-a-bit; `clone()` indipendente.
-2. Verificare i dati della mappa Autunno (slot, adiacenze, rovine) sulla plancia ufficiale.
-   → verifica: test che controlla 12 radure, 4 per seme, numero di slot e archi attesi.
-3. Correggere i gap #1, #3, #4, #9, #13.
-   → verifica: un test di regola per ciascuno, su uno stato costruito a mano.
-4. Trasformare le decisioni hardcoded (#5) in **micro-decisioni dell'agente** (nuove fasi:
-   `CHOOSE_LEADER`, `ALLOCATE_HITS`, `DISCARD`, `CHOOSE_ROOST_CLEARING`).
-   → verifica: in ogni fase la maschera è esattamente l'insieme delle scelte legali.
-5. Cache della maschera per versione di stato (#10).
-   → verifica: ≥ 3.5k step/s mantenuti nonostante le regole aggiunte.
-- **Done quando:** ~40 test di regole verdi, 100k partite random senza errori né invarianti violati.
-
-### Fase 2 — Baseline e arena (2–3 giorni)
-- `RandomBot`; `GreedyBot` (massimizza i VP immediati, tie-break casuale).
-- Bot **Clockwork** ufficiali (Gatti e Aquile automa): mi servono le regole Clockwork
-  (PDF/testo) da te. **Non le ricostruisco a memoria.**
-- `evaluate.py`: N partite per ogni accoppiamento, **entrambi i seggi** separati (il gioco è
-  asimmetrico), intervallo di confidenza al 95% sul win-rate.
-  → verifica: Greedy batte Random > 90% delle volte su entrambi i seggi.
-
-### Fase 3 — PPO MVP (1–2 settimane)
-1. **Env**: osservazione invariata più le info pubbliche (#11). Reward = ±1 terminale più
-   shaping potential-based `F = γΦ(s') − Φ(s)`, con `Φ = (VP_me − VP_opp)/30` (#6),
-   attenuato fino a 0 durante il training.
-2. **Modello**: MLP (2×256 o 3×256) con trunk condiviso, embedding della fazione e due teste
-   (policy con logit mascherati a −∞, value). Una sola rete per entrambe le fazioni, perché
-   scala meglio quando arrivano altre fazioni.
-3. **PPO**: GAE, clip 0.2, entropia annealed, ~12 worker env in multiprocessing (M4 Pro,
-   14 core), inferenza su CPU (per un MLP piccolo l'MPS di solito non conviene: va misurato).
-4. **Self-play con league**: 70% avversario = policy corrente, 20% snapshot passati
-   (uno ogni K update), 10% Greedy/Clockwork. Così si evita il collasso e l'oblio.
-5. **Logging**: TensorBoard o W&B con win-rate per seggio contro i bot fissi, Elo tra
-   snapshot, lunghezza delle partite e distribuzione delle azioni per fazione.
-- **Done quando:** l'agente batte Greedy (e Clockwork, se disponibile) > 60% su **entrambi**
-  i seggi, con trend monotono su ≥ 3 seed.
-- Stima: 3.7k step/s × 12 core ≈ 40k step/s lordi, quindi 50M step in poche ore inclusa
-  l'inferenza. Il collo di bottiglia iniziale è la correttezza, non il calcolo.
-
-### Fase 4 — Carte reali, livello 2 (1–2 settimane)
-- Mazzo base da 54 carte **identificate** (non solo semi): crafting (Officine, Nidi),
-  oggetti e VP, imboscate in battaglia, carte persistenti principali, dominio.
-- Ambito delle carte persistenti da decidere (sono molte): si parte dalle più frequenti.
-  → verifica: test per ogni carta implementata; si riaddestra e si confronta contro lo
-  snapshot di Fase 3.
-
-### Fase 5 — Scala (dopo)
-- Alleanza dei Boschi, Vagabondo, partite a 3–4 giocatori, reward basato sul piazzamento.
-- Osservazione a **grafo (GNN)** se si introducono altre mappe (Inverno, Lago, Montagna).
-- Opzionale: IS-MCTS a inferenza sopra la rete (opzione B, ora possibile grazie a `clone()`).
-- Opzionale: interfaccia per giocare contro l'agente (CLI o web).
-
----
-
-## 3. Decisioni aperte (2 opzioni ciascuna)
-
-| Decisione | Opzione 1 | Opzione 2 | Raccomandazione |
+### M1 — Ricognizione ed estrazione dati
+| ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| **Linguaggio motore** | Python + profiling mirato (eventualmente Numba sugli hot path) | Core in Rust + PyO3 | **1**: 3.7k step/s bastano per l'MVP. Rivalutare se in Fase 4 si scende sotto ~1k step/s/core |
-| **Framework RL** | PPO custom stile CleanRL (~400 righe) | RLlib / TorchRL / Tianshou | **1**: controllo totale su masking e league, debug semplice; con RLlib il multi-agent asimmetrico è macchinoso |
-| **Azioni di movimento** | Tenere il flat 209 aggiungendo la modalità "tutti tranne 1" | Micro-decisione in 2 step: arco → quantità esatta (1..N) | **2**: esatta e scalabile; costa più step per partita, ma la maschera resta piccola |
-| **Rete per fazione** | Una rete condivisa + embedding della fazione | Una rete separata per fazione | **1** per scalabilità; la 2 solo se la condivisa mostra interferenza |
+| [x] T1.1 | Dump della struttura con Cpp2IL (`tools/dump_game.sh`) | `extracted/cpp2il-cs/DiffableCs/tuber-canis` esiste | — |
+| [ ] T1.2 | Indice delle regole: mappa fazione/regola → classi in `tuber-canis` (`docs/code_index.md`) | Ogni capitolo della Law, dal 4 al 15, ha le sue classi elencate | ✅ |
+| [ ] T1.3 | Estrazione degli asset con UnityPy: mappe (radure, semi, slot, sentieri, fiumi, foreste, rovine) e carte (seme, costo di crafting, effetto) → `extracted/data/*.json` | JSON delle 4 mappe e del mazzo base caricati da un test Python | ⚠️ |
+| [ ] T1.4 | Verifica dei dati: la mappa Autunno estratta confrontata con la Law (Appendice M) e con il prototipo | Test che confronta 12 radure, semi, slot e archi | ✅ |
+| [ ] T1.5 | Formato dei salvataggi: analizzare una partita salvata a metà (la fornisce l'utente) | Documento: il salvataggio contiene lo stato o i comandi? | ❌ |
+
+### M2 — Oracolo (mod nel gioco ufficiale)
+| ID | Task | Fatto quando | Gemini |
+|---|---|---|---|
+| [ ] T2.1 | Bottle CrossOver dedicata `root-oracle` con il gioco e **BepInEx 6 (IL2CPP)** | Il gioco si avvia e il log di BepInEx mostra il plugin "hello" caricato | ❌ |
+| [ ] T2.2 | Accelerazione: `Time.timeScale` alto e animazioni saltate | Una partita IA-vs-IA a 2 giocatori in meno di X minuti (da misurare) | ❌ |
+| [ ] T2.3 | Hook su `TuberMatch`: ogni azione, gli esiti casuali e uno snapshot dello stato in `oracle_logs/*.jsonl` | Log di 1 partita completa e rileggibile da Python | ❌ |
+| [ ] T2.4 | Autoplay: lancio da riga di comando di N partite IA-vs-IA con fazioni e seed configurabili | 100 partite Marchesa vs Aquile registrate senza intervento | ❌ |
+
+### M3 — Motore Rust (fazione per fazione)
+Struttura: `engine/` workspace Cargo con `root-engine` (regole) e `root-py` (binding PyO3 via maturin).
+
+| ID | Task | Fatto quando | Gemini |
+|---|---|---|---|
+| [ ] T3.1 | Scheletro: `GameState`, mappa da JSON, mazzo, RNG con seed, chance node, `legal_actions`, `apply`, `clone` | `cargo test` verde; partita vuota fino a fine turno | ⚠️ |
+| [ ] T3.2 | Regole comuni: governo, movimento, battaglia (imboscate incluse), crafting, oggetti, dominio, limite di mano | ≥ 1 test per regola, ognuno con la sezione della Law in commento | ✅ |
+| [ ] T3.3 | Marchesa (Law 6) | Test delle regole verdi; **0 differenze** contro 100 log dell'oracolo | ⚠️ |
+| [ ] T3.4 | Aquile (Law 7) | come sopra | ⚠️ |
+| [ ] T3.5 | Binding Python + env PettingZoo; il prototipo viene sostituito | Smoke test equivalente a `tests/test_prototype_smoke.py` sul motore Rust; ≥ 30k step/s/core | ⚠️ |
+| [ ] T3.6+ | Alleanza → Vagabondo → Lucertole e Fiume → Ducato e Corvi → Centurie e Custodi → Hirelings, Landmarks e mappe | Per ogni fazione: test della Law più 0 differenze contro l'oracolo | ⚠️ |
+
+### M4 — Reinforcement learning
+| ID | Task | Fatto quando | Gemini |
+|---|---|---|---|
+| [ ] T4.1 | Baseline: Random, Greedy e, via oracolo, IA ufficiali/Rootbot; arena con win-rate per seggio e Elo | Greedy batte Random > 90% su entrambi i seggi | ✅ |
+| [ ] T4.2 | PPO MVP Marchesa vs Aquile (rete condivisa con embedding di fazione, maschera, shaping potential-based) | Batte Greedy > 60% su entrambi i seggi, su 3 seed | ⚠️ |
+| [ ] T4.3 | League (snapshot passati + bot fissi), logging TensorBoard | Elo monotono su 3 seed | ⚠️ |
+| [ ] T4.4 | Estensione a più fazioni e 3–5 giocatori (reward basato sul piazzamento) | Batte i Rootbot "Normal" in partite a 4 | ⚠️ |
+| [ ] T4.5 | Livelli: base, esperto, ecc. (checkpoint a Elo diversi e temperatura) | Elo dei livelli separati di almeno 200 punti | ✅ |
+
+### M5 — Visione
+| ID | Task | Fatto quando | Gemini |
+|---|---|---|---|
+| [ ] T5.1 | Registrazione della mappa: omografia della plancia (keypoint o marker) da video tenuto in mano | Ogni radura localizzata con errore < 2% della larghezza della plancia | ⚠️ |
+| [ ] T5.2 | Dataset: immagini sintetiche dai modelli 3D del gioco più foto reali annotate | Dataset ≥ 2k immagini reali + sintetiche | ✅ |
+| [ ] T5.3 | Rilevamento dei pezzi (YOLO): guerrieri, edifici e segnalini per fazione, con conteggio per radura | mAP@0.5 > 0.9 su un test set reale | ⚠️ |
+| [ ] T5.4 | Riconoscimento delle carte (mano e carte giocate) | Accuratezza > 98% | ⚠️ |
+| [ ] T5.5 | Aggregazione su più frame e stato finale validato dal motore (stato illegale → chiede conferma) | 20 posizioni reali ricostruite senza errori dopo conferma | ⚠️ |
+| [ ] T5.6 | Estensione ai pezzi stampati in 3D (ulteriore dataset e fine-tuning) | come T5.3, con i pezzi stampati | ✅ |
+
+### M6 — Applicazione
+| ID | Task | Fatto quando | Gemini |
+|---|---|---|---|
+| [ ] T6.1 | App desktop (Mac): iPhone come webcam via **Continuity Camera**, quindi senza scrivere un'app iOS nella prima versione | Mostra la mossa consigliata su una partita reale | ⚠️ |
+| [ ] T6.2 | Dialogo per le informazioni nascoste: carte in mano agli avversari (chieste all'utente), dadi, conferme | Partita completa giocata con l'assistente | ⚠️ |
+| [ ] T6.3 | (Opzionale) App iOS nativa collegata al Mac | — | ⚠️ |
+
+**Ordine di lavoro:** M1 → M2 → M3 (Marchesa e Aquile) → M4 MVP. Poi M3 (altre fazioni) e
+M5/M6 procedono in parallelo.
 
 ---
 
-## 4. Rischi
-
-- **Bug di regola sfruttati dall'agente** (reward hacking sul motore). Mitigazione: test,
-  replay leggibili (`render`) delle partite vinte, allarme sulle distribuzioni di azioni anomale.
-- **Asimmetria**: con il gioco random i Gatti fanno più punti. Il win-rate va sempre letto
-  **per seggio**, mai aggregato.
-- **Non transitività del self-play**: per questo la league e i bot fissi come ancora di valutazione.
-- **Fedeltà delle regole**: le fonti sono la *Law of Root* e i dati ufficiali (che hai il
-  permesso di usare). Ogni regola implementata va legata a un test.
+## 5. Rischi
+- **Mod sotto CrossOver/Wine**: BepInEx IL2CPP può non funzionare. Piano B: analisi statica
+  (Ghidra) più i salvataggi come oracolo parziale.
+- **Bug di regola sfruttati dall'agente**: per questo ci sono i test, l'oracolo e il controllo
+  delle partite vinte.
+- **Asimmetria**: i win-rate si leggono sempre per seggio e per fazione.
+- **Visione su pezzi impilati o coperti**: per questo l'aggregazione su più frame, le foto
+  mirate e la conferma dell'utente.
+- **Accordo d'uso**: niente gioco online con lo strumento, progetto non pubblico (accordo
+  autori/Dire Wolf).
