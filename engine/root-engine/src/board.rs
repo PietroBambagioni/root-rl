@@ -2,6 +2,8 @@
 
 /// Massimo numero di giocatori (Law 5.1.1, gioco base).
 pub const MAX_PLAYERS: usize = 5;
+/// Radure per mappa (tutte le mappe ne hanno 12).
+pub const MAX_CLEARINGS: usize = 12;
 
 /// Tipi di edificio. Si aggiungono con le fazioni.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

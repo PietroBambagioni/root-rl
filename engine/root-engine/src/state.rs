@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::board::{ClearingState, Piece, MAX_PLAYERS};
+use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::faction::Faction;
 use crate::map::Map;
@@ -50,6 +50,8 @@ pub enum Question {
     Buttons(Vec<Button>),
     /// Scegli una radura tra queste (indici, in ordine crescente).
     Clearing(Vec<usize>),
+    /// Come `Clearing`, ma si può anche passare.
+    OptionalClearing(Vec<usize>),
     /// Scegli un numero tra min e max compresi.
     Number {
         min: u32,
@@ -73,6 +75,16 @@ pub enum Button {
     ActivateDominance,
     /// Law 3.3.4: prendi una carta Dominio disponibile spendendo una carta del suo seme.
     TakeDominance,
+    /// Law 4.1: fabbrica carte (Marquise: prima delle azioni, Law 6.5).
+    Craft,
+    /// Law 6.5.1
+    Battle,
+    /// Law 6.5.2: fino a due movimenti.
+    March,
+    /// Law 6.5.3
+    Recruit,
+    /// Law 6.5: spendi un uccello per un'azione in più.
+    SpendBird,
 }
 
 /// Risposta alla domanda in attesa.
@@ -110,10 +122,10 @@ pub enum ChanceOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     // Law 4.2: un movimento = radura di partenza, radura di arrivo, numero di guerrieri.
-    // Lo avviano le azioni di fazione (T3.3+); fino ad allora solo i test.
-    #[cfg_attr(not(test), allow(dead_code))]
+    // `optional`: il giocatore può rinunciare (es. il secondo movimento della Marcia).
     MoveOrigin {
         player: usize,
+        optional: bool,
     },
     MoveDestination {
         player: usize,
@@ -173,8 +185,6 @@ pub(crate) enum Step {
         n: u8,
     },
     /// Law 6.6 (e la Sera di ogni fazione): scarta a scelta finché la mano supera cinque carte.
-    /// Lo avviano le fazioni (T3.3+); fino ad allora solo i test.
-    #[cfg_attr(not(test), allow(dead_code))]
     DiscardDown {
         player: usize,
     },
@@ -198,6 +208,18 @@ pub(crate) enum Step {
         keep: usize,
         index: u8,
     },
+    /// Piazza un pezzo per segheria (legno, Law 6.4) o per reclutatore (guerriero, Law 6.5.3).
+    /// Se la riserva non basta per tutti, `left` pezzi dove sceglie il giocatore.
+    MarquisePlace {
+        player: usize,
+        what: marquise::Placement,
+        left: u8,
+        placed: [u8; MAX_CLEARINGS],
+    },
+    /// Law 6.5: spendi un uccello per un'azione in più.
+    SpendBird {
+        player: usize,
+    },
     ShuffleDeck,
     DealStartingHands,
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
@@ -207,6 +229,18 @@ pub(crate) enum Step {
     Daylight,
     Evening,
     EndTurn,
+}
+
+/// Contatori del turno in corso, azzerati all'inizio di ogni turno.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TurnState {
+    /// Azioni del Giorno rimaste (Marquise: 3, Law 6.5).
+    pub(crate) actions: u8,
+    /// Presa almeno un'azione: il crafting non si può più fare (Law 6.5).
+    pub(crate) acted: bool,
+    pub(crate) crafted: bool,
+    /// Law 6.5.3: Reclutamento una volta per turno.
+    pub(crate) recruited: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,6 +273,7 @@ pub struct GameState {
     pub(crate) available_dominance: Vec<CardId>,
     pub(crate) winner: Option<usize>,
     pub(crate) current: usize,
+    pub(crate) turn_state: TurnState,
     turn: u32,
     pub(crate) stack: Vec<Step>,
     /// Sempre valorizzato: ogni pila produce prima o poi un input richiesto.
@@ -266,7 +301,7 @@ pub(crate) const HAND_LIMIT: usize = 5;
 impl GameState {
     pub fn new(map: Arc<Map>, cards: Arc<CardDb>, config: Config) -> Result<Self, EngineError> {
         let n = config.factions.len();
-        if !(2..=MAX_PLAYERS).contains(&n) {
+        if !(2..=MAX_PLAYERS).contains(&n) || map.clearings.len() > MAX_CLEARINGS {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
@@ -294,6 +329,7 @@ impl GameState {
             available_dominance: Vec::new(),
             winner: None,
             current: 0,
+            turn_state: TurnState::default(),
             turn: 1,
             // in ordine inverso: la cima della pila è l'ultimo elemento
             stack: vec![
@@ -382,6 +418,15 @@ impl GameState {
                 ..
             } => c.iter().copied().map(Action::Clearing).collect(),
             Pending::Decision {
+                question: Question::OptionalClearing(c),
+                ..
+            } => c
+                .iter()
+                .copied()
+                .map(Action::Clearing)
+                .chain([Action::Pass])
+                .collect(),
+            Pending::Decision {
                 question: Question::Number { min, max },
                 ..
             } => (*min..=*max).map(Action::Number).collect(),
@@ -419,14 +464,44 @@ impl GameState {
             // Law 1.4.1: finito il Giorno si passa alla Sera (passo successivo nella pila)
             (Some(Step::Daylight), Action::Button(i)) => {
                 let player = self.current;
-                let next = match self.daylight_buttons(player)[i] {
-                    Button::EndDaylight => None,
-                    Button::ActivateDominance => Some(Step::ActivateDominance { player }),
-                    Button::TakeDominance => Some(Step::TakeDominance { player }),
-                };
-                if let Some(next) = next {
+                let button = self.daylight_buttons(player)[i];
+                if button != Button::EndDaylight {
                     // finita l'azione si torna al menu del Giorno
-                    self.stack.extend([Step::Daylight, next]);
+                    self.stack.push(Step::Daylight);
+                }
+                if matches!(button, Button::Battle | Button::March | Button::Recruit) {
+                    self.turn_state.actions -= 1;
+                    self.turn_state.acted = true;
+                }
+                match button {
+                    Button::EndDaylight => {}
+                    Button::ActivateDominance => {
+                        self.stack.push(Step::ActivateDominance { player });
+                    }
+                    Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
+                    Button::Craft => {
+                        self.turn_state.crafted = true;
+                        self.stack.push(Step::Craft { player });
+                    }
+                    Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
+                    Button::March => {
+                        // il secondo movimento è facoltativo
+                        self.stack.extend([
+                            Step::MoveOrigin {
+                                player,
+                                optional: true,
+                            },
+                            Step::MoveOrigin {
+                                player,
+                                optional: false,
+                            },
+                        ]);
+                    }
+                    Button::Recruit => {
+                        self.turn_state.recruited = true;
+                        self.start_placement(player, marquise::Placement::Warrior);
+                    }
+                    Button::SpendBird => self.stack.push(Step::SpendBird { player }),
                 }
             }
             (Some(Step::ActivateDominance { player }), Action::Card(card)) => {
@@ -441,7 +516,32 @@ impl GameState {
                 self.available_dominance.retain(|&c| c != target);
                 self.players[player].hand.push(target);
             }
-            (Some(Step::MoveOrigin { player }), Action::Clearing(from)) => {
+            (Some(Step::MoveOrigin { .. }), Action::Pass) => {}
+            (Some(Step::SpendBird { player }), Action::Card(card)) => {
+                self.play_card(player, card);
+                self.turn_state.actions += 1;
+            }
+            (
+                Some(Step::MarquisePlace {
+                    player,
+                    what,
+                    left,
+                    mut placed,
+                }),
+                Action::Clearing(c),
+            ) => {
+                self.place_one(player, what, c);
+                placed[c] += 1;
+                if left > 1 {
+                    self.stack.push(Step::MarquisePlace {
+                        player,
+                        what,
+                        left: left - 1,
+                        placed,
+                    });
+                }
+            }
+            (Some(Step::MoveOrigin { player, .. }), Action::Clearing(from)) => {
                 self.stack.push(Step::MoveDestination { player, from });
             }
             (Some(Step::MoveDestination { player, from }), Action::Clearing(to)) => {
@@ -654,10 +754,38 @@ impl GameState {
                 unreachable!("pila vuota: ogni turno ne prepara un altro");
             };
             match step {
-                Step::MoveOrigin { player } => {
+                Step::MoveOrigin { player, optional } => {
+                    let origins = self.move_origins(player);
+                    if origins.is_empty() {
+                        // facoltativo e senza movimenti legali: niente da chiedere
+                        self.stack.pop();
+                    } else {
+                        let question = if optional {
+                            Question::OptionalClearing(origins)
+                        } else {
+                            Question::Clearing(origins)
+                        };
+                        return Pending::Decision { player, question };
+                    }
+                }
+                Step::MarquisePlace {
+                    player,
+                    what,
+                    placed,
+                    ..
+                } => {
                     return Pending::Decision {
                         player,
-                        question: Question::Clearing(self.move_origins(player)),
+                        question: Question::Clearing(self.placement_options(player, what, &placed)),
+                    };
+                }
+                Step::SpendBird { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.bird_cards(player),
+                            optional: false,
+                        },
                     };
                 }
                 Step::MoveDestination { player, from } => {
@@ -850,6 +978,10 @@ impl GameState {
                     for c in &mut self.board {
                         c.crafters_used = [0; MAX_PLAYERS];
                     }
+                    self.turn_state = TurnState {
+                        actions: self.players[self.current].faction.daylight_actions(),
+                        ..TurnState::default()
+                    };
                     // Law 1.4.1: Alba, Giorno, Sera (in pila in ordine inverso)
                     self.stack.extend([
                         Step::EndTurn,
@@ -864,11 +996,21 @@ impl GameState {
                     if self.dominance_win(self.current) {
                         self.winner = Some(self.current);
                     }
-                    // Le azioni di fazione arrivano con T3.3+
+                    let player = self.current;
+                    if self.players[player].faction == Faction::Marquise {
+                        // Law 6.4: un legno per segheria
+                        self.start_placement(player, marquise::Placement::Wood);
+                    }
                 }
                 Step::Evening => {
-                    // Le azioni di fazione arrivano con T3.3+
                     self.stack.pop();
+                    let player = self.current;
+                    if self.players[player].faction == Faction::Marquise {
+                        // Law 6.6: pesca 1 più i bonus scoperti, poi scarta fino a cinque
+                        let n = self.marquise_evening_draw();
+                        self.stack
+                            .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                    }
                 }
                 Step::Daylight => {
                     return Pending::Decision {

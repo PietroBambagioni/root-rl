@@ -1,6 +1,7 @@
 //! Punti, vittoria (Law 3.1) e carte Dominio (Law 3.3).
 
 use crate::cards::CardId;
+use crate::faction::Faction;
 use crate::map::Suit;
 use crate::state::{Button, GameState};
 
@@ -97,6 +98,9 @@ impl GameState {
         }
         if !self.takeable_dominance(player).is_empty() {
             buttons.push(Button::TakeDominance);
+        }
+        if p.faction == Faction::Marquise {
+            buttons.extend(self.marquise_daylight_buttons(player));
         }
         buttons
     }

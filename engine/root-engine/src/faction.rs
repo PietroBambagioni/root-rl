@@ -19,6 +19,14 @@ impl Faction {
         }
     }
 
+    /// Azioni del Giorno a inizio turno (Marquise: 3, Law 6.5).
+    pub(crate) fn daylight_actions(self) -> u8 {
+        match self {
+            Faction::Marquise => 3,
+            Faction::Generic => 0,
+        }
+    }
+
     /// Law 5.1.7: le fazioni si preparano in ordine di lettera di setup (A, B, ...).
     /// None: nessun setup di fazione.
     pub(crate) fn setup_letter(self) -> Option<char> {

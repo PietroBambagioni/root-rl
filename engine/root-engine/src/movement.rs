@@ -49,7 +49,10 @@ mod tests {
     fn move_asks_origin_destination_count_then_moves() {
         let mut g = game(2);
         g.board[0].warriors[0] = 3;
-        g.start(Step::MoveOrigin { player: 0 });
+        g.start(Step::MoveOrigin {
+            player: 0,
+            optional: false,
+        });
         assert_eq!(g.legal_actions(), vec![Action::Clearing(0)]);
         g.apply(Action::Clearing(0)).unwrap();
         // governa la partenza: può andare in tutte le adiacenti
@@ -99,7 +102,10 @@ mod tests {
     fn illegal_choices_are_rejected() {
         let mut g = game(2);
         g.board[0].warriors[0] = 2;
-        g.start(Step::MoveOrigin { player: 0 });
+        g.start(Step::MoveOrigin {
+            player: 0,
+            optional: false,
+        });
         assert!(g.apply(Action::Clearing(5)).is_err());
         g.apply(Action::Clearing(0)).unwrap();
         assert!(g.apply(Action::Clearing(2)).is_err()); // 2 non è adiacente a 0

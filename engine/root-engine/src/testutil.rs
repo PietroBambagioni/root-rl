@@ -32,6 +32,11 @@ impl GameState {
         self.stack.push(step);
         self.pending = self.advance();
     }
+
+    /// Ricalcola la domanda in attesa dopo aver cambiato lo stato a mano.
+    pub(crate) fn refresh(&mut self) {
+        self.pending = self.advance();
+    }
 }
 
 /// Mette in mano al giocatore una copia della carta `kind`, presa dal mazzo o, se non c'è,
