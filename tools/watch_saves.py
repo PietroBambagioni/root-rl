@@ -1,9 +1,10 @@
 """Copia ogni salvataggio del gioco in extracted/saves/ prima che venga sovrascritto.
 
 Il gioco tiene un solo salvataggio offline: creando una nuova partita il vecchio sparisce.
-Questo script controlla la cartella savedgames ogni secondo e, a ogni file nuovo o modificato,
-ne salva una copia chiamata <mappa>_suits-<random|fixed>_turn<N>_<orario>.json.
-Il gioco salva dopo ogni azione: si ottiene uno snapshot dello stato per ogni passo.
+Questo script controlla la cartella savedgames ogni 0,2 s e, a ogni file nuovo o modificato,
+ne salva una copia chiamata <mappa>_suits-<random|fixed>_turn<N>_<HHMMSSmmm>.json.
+Il gioco salva a ogni decisione dell'umano; gli eventi intermedi (turni delle IA) sono nel
+salvataggio successivo: vedi tools/oracle_replay.py.
 
 Uso: uv run python tools/watch_saves.py [--bottle games]   (Ctrl+C per fermare)
 """
@@ -35,7 +36,8 @@ def describe(save: Path, meta_file: Path) -> str:
     except (json.JSONDecodeError, OSError, KeyError, StopIteration):
         game_map, turn = "unknown", "x"
     suits = "random" if str(random_suits).lower() == "true" else "fixed"
-    return f"{game_map}_suits-{suits}_turn{turn}_{datetime.now():%H%M%S}.json"
+    now = datetime.now()  # millisecondi nel nome: più salvataggi nello stesso secondo
+    return f"{game_map}_suits-{suits}_turn{turn}_{now:%H%M%S}{now.microsecond // 1000:03d}.json"
 
 
 def main() -> None:
@@ -62,7 +64,8 @@ def main() -> None:
             if prefix != last_prefix:
                 print(f"copiato {name}", flush=True)
                 last_prefix = prefix
-        time.sleep(1)
+        # Polling rapido: ogni salvataggio perso spezza la catena dell'oracolo (tools/oracle_replay.py)
+        time.sleep(0.2)
 
 
 if __name__ == "__main__":

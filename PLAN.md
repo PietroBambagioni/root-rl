@@ -119,8 +119,15 @@ partita reale, dove i dadi veri li inserisce l'utente o li legge la telecamera.
 |---|---|---|---|
 | [x] T2.1 | Bottle CrossOver dedicata `root-oracle` con il gioco e **BepInEx 6 (IL2CPP)** | Il gioco si avvia e il log di BepInEx mostra il plugin "hello" caricato | ❌ |
 | [x] T2.2 | Accelerazione: `Time.timeScale` da config (`BepInEx/config/rootagent.oracle.cfg`) | ×10 verificato a occhio senza rotture; il gioco non reimposta la velocità. Durata di una partita: da misurare in T2.4 | ❌ |
-| [ ] T2.3 | Hook su `TuberMatch`: ogni azione, gli esiti casuali e uno snapshot dello stato in `oracle_logs/*.jsonl` | Log di 1 partita completa e rileggibile da Python | ❌ |
-| [ ] T2.4 | Autoplay: lancio da riga di comando di N partite IA-vs-IA con fazioni e seed configurabili | 100 partite Marchesa vs Aquile registrate senza intervento | ❌ |
+| [x] T2.3 | **Opzione A, dai salvataggi**: `tools/oracle_replay.py` (snapshot + eventi successivi = snapshot seguente) e watcher a 0,2 s | Replay **esatto** su tutti i tratti con azioni delle IA, sulle 4 mappe (test `test_oracle_replay.py`) | ✅ |
+| [ ] T2.4a | Partite solo IA, **esperimento senza codice**: in un salvataggio metti `isHuman: false` al giocatore umano e ricarica la partita | Il gioco prosegue da solo? (sì/no documentato) | ❌ |
+| [ ] T2.4b | Mod **autoplay**: tutti i seggi a IA (livello da config), avvio automatico della partita da config (mappa, fazioni, seed) e partita successiva a fine gioco | 100 partite Marchesa vs Aquile senza intervento | ❌ |
+| [ ] T2.5a | **Opzione B, hook**: trovare dove il motore emette i messaggi verso i client (`Canis/canis/messageRouters`, `networking`). Sono gli stessi messaggi di `displayActions`, ma per **tutti** i giocatori, umano compreso | Documento con classe/metodo e prova (log di 1 messaggio intercettato) | ❌ |
+| [ ] T2.5b | Patch Harmony su quel punto: stato iniziale (`SerializeGameState`) + **ogni** messaggio in `oracle_logs/<partita>.jsonl`, più uno snapshot ogni N azioni per il controllo | Replay di 1 partita intera (setup compreso) dal primo all'ultimo stato senza differenze, con `oracle_replay.py` | ❌ |
+
+**Limiti dell'opzione A** (motivo dell'opzione B): (1) le azioni dell'**umano** non compaiono
+tra gli eventi, quindi di quei tratti si vede solo il prima e il dopo; (2) senza un umano il
+gioco non salva, quindi in modalità autoplay serve B; (3) un salvataggio perso spezza la catena.
 
 ### M3 — Motore Rust (fazione per fazione)
 Struttura: `engine/` workspace Cargo con `root-engine` (regole) e `root-py` (binding PyO3 via maturin).
