@@ -5,6 +5,7 @@ mod battle;
 mod board;
 mod cards;
 mod craft;
+mod effects;
 mod eyrie;
 mod faction;
 mod map;

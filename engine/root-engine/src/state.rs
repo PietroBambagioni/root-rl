@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
+use crate::effects::BattleMods;
 use crate::eyrie::DECREE_COLUMNS;
 use crate::eyrie::{DecreeAction, DecreeCard, EyrieState, Leader};
 use crate::faction::Faction;
@@ -177,6 +178,15 @@ pub(crate) enum Step {
         attacker: usize,
         defender: usize,
         clearing: usize,
+    },
+    /// Law 4.3.4: effetti dopo il tiro, prima l'attaccante poi il difensore.
+    BattleEffects {
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        defender_turn: bool,
+        mods: BattleMods,
     },
     /// Law 4.3.6: `taker` toglie ancora `left` edifici o segnalini, a sua scelta.
     RemovePieces {
@@ -633,6 +643,39 @@ impl GameState {
                 self.players[player].hand.push(target);
             }
             (Some(Step::MoveOrigin { .. }), Action::Pass) => {}
+            (
+                Some(Step::BattleEffects {
+                    attacker,
+                    defender,
+                    clearing,
+                    rolled,
+                    defender_turn,
+                    mut mods,
+                }),
+                action,
+            ) if matches!(action, Action::Card(_) | Action::Pass) => {
+                if let Action::Card(card) = action {
+                    let player = if defender_turn { defender } else { attacker };
+                    self.use_battle_effect(player, defender, card, !defender_turn, &mut mods);
+                    self.stack.push(Step::BattleEffects {
+                        attacker,
+                        defender,
+                        clearing,
+                        rolled,
+                        defender_turn,
+                        mods,
+                    });
+                } else {
+                    self.next_battle_effects(
+                        attacker,
+                        defender,
+                        clearing,
+                        rolled,
+                        defender_turn,
+                        mods,
+                    );
+                }
+            }
             (
                 Some(Step::FieldHospital {
                     player, warriors, ..
@@ -1093,7 +1136,12 @@ impl GameState {
                     defender,
                     clearing,
                 } => {
-                    let cards = self.matching_ambushes(defender, clearing);
+                    // Esploratori: l'attaccante non subisce imboscate
+                    let cards = if self.ignores_ambushes(attacker) {
+                        Vec::new()
+                    } else {
+                        self.matching_ambushes(defender, clearing)
+                    };
                     if cards.is_empty() {
                         self.stack.pop();
                         self.stack.push(Step::BattleRoll {
@@ -1133,6 +1181,36 @@ impl GameState {
                     }
                 }
                 Step::BattleRoll { .. } => return Pending::Chance(Chance::BattleDice),
+                Step::BattleEffects {
+                    attacker,
+                    defender,
+                    clearing,
+                    rolled,
+                    defender_turn,
+                    mods,
+                } => {
+                    let player = if defender_turn { defender } else { attacker };
+                    let cards = self.battle_effect_cards(player, !defender_turn, mods);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.next_battle_effects(
+                            attacker,
+                            defender,
+                            clearing,
+                            rolled,
+                            defender_turn,
+                            mods,
+                        );
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: true,
+                            },
+                        };
+                    }
+                }
                 Step::RemovePieces {
                     dealer,
                     taker,
@@ -1447,6 +1525,30 @@ impl GameState {
     pub(crate) fn play_card(&mut self, player: usize, card: CardId) {
         self.players[player].hand.retain(|&c| c != card);
         self.discard_card(card);
+    }
+
+    /// Dopo il lato dell'attaccante tocca al difensore; poi si contano i colpi.
+    fn next_battle_effects(
+        &mut self,
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        defender_turn: bool,
+        mods: BattleMods,
+    ) {
+        if defender_turn {
+            self.finish_battle(attacker, defender, clearing, rolled, mods);
+        } else {
+            self.stack.push(Step::BattleEffects {
+                attacker,
+                defender,
+                clearing,
+                rolled,
+                defender_turn: true,
+                mods,
+            });
+        }
     }
 
     /// Law 3.3.3: una carta Dominio scartata diventa disponibile invece di andare negli scarti.

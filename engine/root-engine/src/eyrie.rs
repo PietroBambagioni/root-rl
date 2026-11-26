@@ -647,6 +647,7 @@ mod tests {
         let mut g = eyrie_birdsong(Leader::Commander);
         g.board[1].warriors = [2, 2, 0, 0, 0];
         g.resolve_roll(1, 0, 1, [1, 0]);
+        g.refresh();
         assert_eq!(g.board[1].warriors[0], 0);
     }
 

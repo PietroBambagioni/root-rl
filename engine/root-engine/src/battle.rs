@@ -4,6 +4,7 @@
 
 use crate::board::Piece;
 use crate::cards::CardId;
+use crate::effects::BattleMods;
 use crate::eyrie::Leader;
 use crate::map::Suit;
 use crate::state::{GameState, Step};
@@ -63,7 +64,8 @@ impl GameState {
         self.deal_hits(defender, attacker, clearing, AMBUSH_HITS);
     }
 
-    /// Law 4.3.3–4.3.6: tiro, conteggio e assegnazione dei colpi.
+    /// Law 4.3.3: tiro. Il più alto all'attaccante, il più basso al difensore, al massimo i
+    /// propri guerrieri (4.3.3.I); poi gli effetti dopo il tiro (4.3.4, passo `BattleEffects`).
     pub(crate) fn resolve_roll(
         &mut self,
         attacker: usize,
@@ -73,10 +75,37 @@ impl GameState {
     ) {
         let c = &self.board[clearing];
         let (high, low) = (dice[0].max(dice[1]), dice[0].min(dice[1]));
-        // Law 4.3.3.I: i colpi dal tiro sono al massimo i propri guerrieri nella radura
-        let mut attacker_hits = u32::from(high.min(c.warriors[attacker]));
-        let defender_hits = u32::from(low.min(c.warriors[defender]));
-        // Law 4.3.5.II: difensore senza guerrieri, un colpo in più
+        let rolled = [
+            high.min(c.warriors[attacker]),
+            low.min(c.warriors[defender]),
+        ];
+        self.stack.push(GameState::battle_effects_step(
+            attacker, defender, clearing, rolled,
+        ));
+    }
+
+    /// Law 4.3.5–4.3.6: conteggio e assegnazione dei colpi.
+    pub(crate) fn finish_battle(
+        &mut self,
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        mods: BattleMods,
+    ) {
+        let c = &self.board[clearing];
+        // Law 4.3.5.III: le Armerie ignorano i colpi tirati subiti
+        let mut attacker_hits = if mods.defender_armorers {
+            0
+        } else {
+            u32::from(rolled[0])
+        };
+        let mut defender_hits = if mods.attacker_armorers {
+            0
+        } else {
+            u32::from(rolled[1])
+        };
+        // Law 4.3.5.I–II: colpi extra; difensore senza guerrieri, un colpo in più
         if c.warriors[defender] == 0 {
             attacker_hits += 1;
         }
@@ -84,6 +113,8 @@ impl GameState {
         if self.leader(attacker) == Some(Leader::Commander) {
             attacker_hits += 1;
         }
+        attacker_hits += u32::from(mods.brutal);
+        defender_hits += u32::from(mods.sappers);
         // Law 4.3.5: i colpi si contano prima e si assegnano dopo, quindi l'ordine non conta
         self.deal_hits(attacker, defender, clearing, attacker_hits);
         self.deal_hits(defender, attacker, clearing, defender_hits);

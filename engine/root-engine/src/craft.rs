@@ -120,7 +120,10 @@ impl GameState {
                 self.score(player, if disdain { 1 } else { craft.vp });
                 self.play_card(player, card);
             }
-            CraftEffect::Immediate => self.play_card(player, card),
+            CraftEffect::Immediate => {
+                self.favor(player, card);
+                self.play_card(player, card);
+            }
             CraftEffect::Persistent => {
                 self.players[player].hand.retain(|&c| c != card);
                 self.players[player].crafted.push(card);
