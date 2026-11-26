@@ -85,6 +85,10 @@ l'overfitting su una configurazione. Conseguenza: l'osservazione dev'essere
 **indipendente dalla mappa**. Si usa una rete a grafo (GNN) sulle radure al posto del vettore
 flat del prototipo.
 
+**Torre (Montagna) e Traghetto (Lago)**: nei JSON c'è la loro posizione di default. Con i
+Landmarks si possono ignorare o spostare (Law A.5), quindi nel motore sono un'**opzione di
+setup** (`map_pieces: default | none | custom`), non una parte fissa della mappa.
+
 ## 3. Principio chiave del motore: i *chance node*
 
 Il nostro RNG non riprodurrà mai quello del gioco. Per confrontare partita per partita, tutti
