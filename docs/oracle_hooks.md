@@ -61,3 +61,18 @@ Catena osservata:
 
 Tutte le partite di una sessione finiscono nello stesso `oracle_logs/<avvio>.jsonl`:
 si separano per `gameID` (T2.5b).
+
+## Istanze parallele (T2.4b) ✅
+
+Una bottle per istanza: `root-oracle`, `root-oracle-2` … `root-oracle-N`.
+- `tools/clone_oracle_bottles.sh N`: copia `root-oracle` (con `cxbottle --copy`, ~13 s per copia,
+  1,3 GB l'una), poi azzera salvataggi e log della copia.
+- `tools/run_oracle_pool.sh N`: compila il plugin, lo copia con config e modello di `root-oracle`
+  in tutte le bottle, avvia le istanze a 5 s di distanza.
+- Con `Seed = 0` ogni istanza sceglie seed casuali. Un seed fisso darebbe la stessa partita in
+  tutte le istanze.
+
+Misure (Mac M4 Pro, 48 GB, ×20): circa 1,1 core e 1,35 GB di RAM per istanza, circa 1,35 min a
+partita, e 4 istanze non si rallentano a vicenda. Il limite pratico è la RAM libera. Le istanze
+mostrano in console una `NullReferenceException` del client in `PlayerTurnSequence`, nei turni
+del seggio umano convertito a IA: è solo grafica, il motore e i log non ne risentono.
