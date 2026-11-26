@@ -6,6 +6,7 @@ use crate::board::BuildingKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faction {
     Marquise,
+    Eyrie,
     /// Solo per i test delle regole comuni: nessun setup né azioni di fazione; le officine
     /// fanno da pezzi di crafting. Non usarla in partite vere.
     Generic,
@@ -16,6 +17,8 @@ impl Faction {
     pub(crate) fn crafting_piece(self) -> BuildingKind {
         match self {
             Faction::Marquise | Faction::Generic => BuildingKind::Workshop,
+            // Law 7.2.1
+            Faction::Eyrie => BuildingKind::Roost,
         }
     }
 
@@ -23,7 +26,7 @@ impl Faction {
     pub(crate) fn daylight_actions(self) -> u8 {
         match self {
             Faction::Marquise => 3,
-            Faction::Generic => 0,
+            Faction::Eyrie | Faction::Generic => 0,
         }
     }
 
@@ -32,6 +35,7 @@ impl Faction {
     pub(crate) fn setup_letter(self) -> Option<char> {
         match self {
             Faction::Marquise => Some('A'),
+            Faction::Eyrie => Some('B'),
             Faction::Generic => None,
         }
     }

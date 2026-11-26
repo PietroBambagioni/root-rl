@@ -5,7 +5,7 @@ use crate::state::GameState;
 impl GameState {
     /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe.
     fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
-        self.board[from].ruler() == Some(player) || self.board[to].ruler() == Some(player)
+        self.ruler(from) == Some(player) || self.ruler(to) == Some(player)
     }
 
     /// Radure adiacenti (Law 2.2.1) verso cui il giocatore può muovere da `from`.

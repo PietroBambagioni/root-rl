@@ -4,6 +4,8 @@
 //! Gli effetti delle singole carte (Favori, permanenti) arrivano con le fazioni (T3.3+).
 
 use crate::cards::{Card, CardId, CraftEffect};
+use crate::eyrie::Leader;
+use crate::faction::Faction;
 use crate::map::Suit;
 use crate::state::{GameState, Step};
 
@@ -112,7 +114,10 @@ impl GameState {
             CraftEffect::Item(item) => {
                 self.item_supply[item as usize] -= 1;
                 self.players[player].items.push(item);
-                self.score(player, craft.vp);
+                // Law 7.2.3: Disprezzo del commercio, salvo il Costruttore (7.8.1)
+                let disdain = self.players[player].faction == Faction::Eyrie
+                    && self.leader(player) != Some(Leader::Builder);
+                self.score(player, if disdain { 1 } else { craft.vp });
                 self.play_card(player, card);
             }
             CraftEffect::Immediate => self.play_card(player, card),

@@ -220,7 +220,7 @@ impl GameState {
         seen[start] = true;
         while let Some(c) = todo.pop() {
             for &n in &self.map.adjacent[c] {
-                if !seen[n] && self.board[n].ruler() == Some(player) {
+                if !seen[n] && self.ruler(n) == Some(player) {
                     seen[n] = true;
                     todo.push(n);
                 }
@@ -257,7 +257,7 @@ impl GameState {
     /// Law 6.5.4.I: radure governate con uno spazio libero e qualcosa di costruibile.
     pub(crate) fn build_clearings(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
-            .filter(|&c| self.board[c].ruler() == Some(player) && self.free_slots(c) > 0)
+            .filter(|&c| self.ruler(c) == Some(player) && self.free_slots(c) > 0)
             .filter(|&c| !self.buildable_kinds(player, c).is_empty())
             .collect()
     }
@@ -272,6 +272,7 @@ impl GameState {
             BuildingKind::Sawmill => SAWMILL_VP[space],
             BuildingKind::Workshop => WORKSHOP_VP[space],
             BuildingKind::Recruiter => RECRUITER_VP[space],
+            BuildingKind::Roost => unreachable!("la Marquise non costruisce posatoi"),
         };
         // piazzare prima di pagare non cambia le radure governate: l'edificio rafforza solo
         // il governo della radura scelta

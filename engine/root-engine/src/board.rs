@@ -11,6 +11,7 @@ pub enum BuildingKind {
     Sawmill,
     Workshop,
     Recruiter,
+    Roost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,13 +62,19 @@ impl ClearingState {
     }
 
     /// Law 2.5: governa chi ha più guerrieri ed edifici, sommati, di ciascun altro giocatore.
-    /// Segnalini e pedine non contano; in caso di parità non governa nessuno.
-    pub fn ruler(&self) -> Option<usize> {
+    /// Segnalini e pedine non contano; in caso di parità non governa nessuno, salvo `lords`
+    /// (Law 7.2.2, Signori della Foresta) se è tra i primi.
+    pub fn ruler(&self, lords: Option<usize>) -> Option<usize> {
         let strength = |p: usize| usize::from(self.warriors[p]) + self.buildings_of(p);
-        let best = (0..MAX_PLAYERS).max_by_key(|&p| strength(p))?;
-        let top = strength(best);
-        let unique = (0..MAX_PLAYERS).all(|p| p == best || strength(p) < top);
-        (top > 0 && unique).then_some(best)
+        let top = (0..MAX_PLAYERS).map(strength).max().unwrap_or(0);
+        if top == 0 {
+            return None;
+        }
+        let tied: Vec<usize> = (0..MAX_PLAYERS).filter(|&p| strength(p) == top).collect();
+        match tied.as_slice() {
+            [only] => Some(*only),
+            _ => lords.filter(|l| tied.contains(l)),
+        }
     }
 }
 
@@ -91,16 +98,16 @@ mod tests {
 
     #[test]
     fn most_pieces_rules() {
-        assert_eq!(clearing([2, 1, 0, 0, 0], &[]).ruler(), Some(0));
+        assert_eq!(clearing([2, 1, 0, 0, 0], &[]).ruler(None), Some(0));
         // Law 2.5: contano guerrieri ed edifici insieme
-        assert_eq!(clearing([1, 2, 0, 0, 0], &[0, 0]).ruler(), Some(0));
+        assert_eq!(clearing([1, 2, 0, 0, 0], &[0, 0]).ruler(None), Some(0));
     }
 
     #[test]
     fn tie_or_empty_means_nobody_rules() {
-        assert_eq!(clearing([2, 2, 0, 0, 0], &[]).ruler(), None);
-        assert_eq!(clearing([1, 0, 2, 0, 0], &[0]).ruler(), None);
-        assert_eq!(clearing([0; 5], &[]).ruler(), None);
+        assert_eq!(clearing([2, 2, 0, 0, 0], &[]).ruler(None), None);
+        assert_eq!(clearing([1, 0, 2, 0, 0], &[0]).ruler(None), None);
+        assert_eq!(clearing([0; 5], &[]).ruler(None), None);
     }
 
     #[test]
@@ -114,6 +121,6 @@ mod tests {
             };
             3
         ];
-        assert_eq!(c.ruler(), Some(1));
+        assert_eq!(c.ruler(None), Some(1));
     }
 }

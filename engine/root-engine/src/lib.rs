@@ -5,6 +5,7 @@ mod battle;
 mod board;
 mod cards;
 mod craft;
+mod eyrie;
 mod faction;
 mod map;
 mod marquise;
@@ -17,6 +18,7 @@ mod victory;
 
 pub use board::{Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_PLAYERS};
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
+pub use eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};
 pub use faction::Faction;
 pub use map::{Clearing, Map, Suit};
 pub use rng::Rng;

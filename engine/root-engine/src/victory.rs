@@ -36,7 +36,7 @@ impl GameState {
         let Some(card) = self.players[player].dominance else {
             return false;
         };
-        let rules = |c: usize| self.board[c].ruler() == Some(player);
+        let rules = |c: usize| self.ruler(c) == Some(player);
         match self.cards.cards[usize::from(card)].suit {
             Suit::Bird => self
                 .map

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
+use crate::eyrie::{EyrieState, Leader};
 use crate::faction::Faction;
 use crate::map::Map;
 use crate::marquise;
@@ -59,6 +60,8 @@ pub enum Question {
     },
     /// Scegli un giocatore tra questi.
     Player(Vec<usize>),
+    /// Scegli un leader dell'Eyrie (Law 7.3.3, 7.7.3).
+    Leader(Vec<Leader>),
     /// Scegli il tipo del prossimo pezzo da togliere.
     Piece(Vec<Piece>),
     /// Scegli una carta dalla mano tra queste; se `optional`, si può anche passare.
@@ -100,6 +103,7 @@ pub enum Action {
     Clearing(usize),
     Number(u32),
     Player(usize),
+    Leader(Leader),
     Piece(Piece),
     Card(CardId),
     /// Rinuncia a una scelta facoltativa.
@@ -253,6 +257,14 @@ pub(crate) enum Step {
     },
     ShuffleDeck,
     DealStartingHands,
+    /// Law 7.3.2: angolo iniziale dell'Eyrie (si chiede solo se c'è scelta, come nel gioco).
+    EyrieCorner {
+        player: usize,
+    },
+    /// Law 7.3.3: scelta del leader.
+    EyrieLeader {
+        player: usize,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -285,6 +297,7 @@ pub(crate) struct Player {
     pub(crate) items: Vec<Item>,
     /// Law 3.3.1: carta Dominio attivata (nell'area di gioco).
     pub(crate) dominance: Option<CardId>,
+    pub(crate) eyrie: Option<EyrieState>,
 }
 
 #[derive(Clone, Debug)]
@@ -320,6 +333,7 @@ impl Player {
             crafted: Vec::new(),
             items: Vec::new(),
             dominance: None,
+            eyrie: (faction == Faction::Eyrie).then(EyrieState::new),
         }
     }
 }
@@ -386,6 +400,11 @@ impl GameState {
 
     pub fn card_db(&self) -> &CardDb {
         &self.cards
+    }
+
+    /// Law 2.5, con i Signori della Foresta (7.2.2).
+    pub fn ruler(&self, clearing: usize) -> Option<usize> {
+        self.board[clearing].ruler(self.lords_of_the_forest())
     }
 
     pub fn board(&self) -> &[ClearingState] {
@@ -465,6 +484,10 @@ impl GameState {
                 question: Question::Player(p),
                 ..
             } => p.iter().copied().map(Action::Player).collect(),
+            Pending::Decision {
+                question: Question::Leader(l),
+                ..
+            } => l.iter().copied().map(Action::Leader).collect(),
             Pending::Decision {
                 question: Question::Piece(p),
                 ..
@@ -703,6 +726,13 @@ impl GameState {
                 self.start_craft(player, card);
             }
             (Some(Step::Craft { .. }), Action::Pass) => {}
+            (Some(Step::EyrieCorner { player }), Action::Clearing(c)) => {
+                self.place_eyrie_start(player, c);
+                self.stack.push(Step::EyrieLeader { player });
+            }
+            (Some(Step::EyrieLeader { player }), Action::Leader(leader)) => {
+                self.choose_leader(player, leader);
+            }
             (Some(Step::MarquiseKeep { player }), Action::Clearing(keep)) => {
                 self.place_keep(player, keep);
                 self.stack.push(Step::MarquiseStartingBuilding {
@@ -1056,9 +1086,29 @@ impl GameState {
                     for &(_, player) in order.iter().rev() {
                         self.stack.push(match self.players[player].faction {
                             Faction::Marquise => Step::MarquiseKeep { player },
+                            Faction::Eyrie => Step::EyrieCorner { player },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
+                }
+                Step::EyrieCorner { player } => {
+                    let options = self.eyrie_corner_options(player);
+                    if let [only] = options.as_slice() {
+                        self.stack.pop();
+                        self.place_eyrie_start(player, *only);
+                        self.stack.push(Step::EyrieLeader { player });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(options),
+                        };
+                    }
+                }
+                Step::EyrieLeader { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Leader(self.eyrie(player).available.clone()),
+                    };
                 }
                 Step::MarquiseKeep { player } => {
                     return Pending::Decision {
