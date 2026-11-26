@@ -46,6 +46,13 @@ pub enum Question {
         min: u32,
         max: u32,
     },
+    /// Scegli un giocatore tra questi.
+    Player(Vec<usize>),
+    /// Scegli una carta dalla mano tra queste; se `optional`, si può anche passare.
+    Card {
+        cards: Vec<CardId>,
+        optional: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,18 +68,27 @@ pub enum Action {
     /// Radura scelta.
     Clearing(usize),
     Number(u32),
+    Player(usize),
+    Card(CardId),
+    /// Rinuncia a una scelta facoltativa.
+    Pass,
 }
 
 /// Evento casuale (PLAN.md §3): l'esito si estrae col RNG o si inietta da un log dell'oracolo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chance {
-    Shuffle { cards: usize },
+    Shuffle {
+        cards: usize,
+    },
+    /// Law 4.3.3: i due dadi di battaglia (facce 0-3).
+    BattleDice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChanceOutcome {
     /// Nuovo mazzo: posizione i ← carta che era in posizione perm[i].
     Permutation(Vec<usize>),
+    Dice([u8; 2]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +108,31 @@ pub(crate) enum Step {
         from: usize,
         to: usize,
     },
+    // Law 4.3: radura → difensore → imboscata → sventa → dadi.
+    // La avviano le azioni di fazione (T3.3+); fino ad allora solo i test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    BattleClearing {
+        attacker: usize,
+    },
+    BattleDefender {
+        attacker: usize,
+        clearing: usize,
+    },
+    BattleAmbush {
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+    },
+    BattleFoil {
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+    },
+    BattleRoll {
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+    },
     ShuffleDeck,
     DealStartingHands,
     Turn,
@@ -102,20 +143,22 @@ pub(crate) enum Step {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Player {
-    hand: Vec<CardId>,
+pub(crate) struct Player {
+    pub(crate) hand: Vec<CardId>,
+    pub(crate) vp: u32,
 }
 
 #[derive(Clone, Debug)]
 pub struct GameState {
     pub(crate) map: Arc<Map>,
-    cards: Arc<CardDb>,
+    pub(crate) cards: Arc<CardDb>,
     rng: Rng,
-    players: Vec<Player>,
+    pub(crate) players: Vec<Player>,
     /// Pezzi sulla mappa, uno per radura (stesso indice di `map.clearings`).
     pub(crate) board: Vec<ClearingState>,
     /// La cima del mazzo è l'indice 0.
-    deck: Vec<CardId>,
+    pub(crate) deck: Vec<CardId>,
+    pub(crate) discard: Vec<CardId>,
     current: usize,
     turn: u32,
     pub(crate) stack: Vec<Step>,
@@ -144,6 +187,7 @@ impl GameState {
             players: vec![Player::default(); config.players],
             board,
             deck,
+            discard: Vec::new(),
             current: 0,
             turn: 1,
             // in ordine inverso: la cima della pila è l'ultimo elemento
@@ -179,6 +223,14 @@ impl GameState {
         &self.players[player].hand
     }
 
+    pub fn discard(&self) -> &[CardId] {
+        &self.discard
+    }
+
+    pub fn vp(&self, player: usize) -> u32 {
+        self.players[player].vp
+    }
+
     pub fn current_player(&self) -> usize {
         self.current
     }
@@ -203,6 +255,20 @@ impl GameState {
                 question: Question::Number { min, max },
                 ..
             } => (*min..=*max).map(Action::Number).collect(),
+            Pending::Decision {
+                question: Question::Player(p),
+                ..
+            } => p.iter().copied().map(Action::Player).collect(),
+            Pending::Decision {
+                question: Question::Card { cards, optional },
+                ..
+            } => {
+                let mut actions: Vec<Action> = cards.iter().copied().map(Action::Card).collect();
+                if *optional {
+                    actions.push(Action::Pass);
+                }
+                actions
+            }
             Pending::Chance(_) => Vec::new(),
         }
     }
@@ -227,6 +293,78 @@ impl GameState {
             (Some(Step::MoveCount { player, from, to }), Action::Number(n)) => {
                 self.move_warriors(player, from, to, n as u8);
             }
+            (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
+                self.stack.push(Step::BattleDefender { attacker, clearing });
+            }
+            (Some(Step::BattleDefender { attacker, clearing }), Action::Player(defender)) => {
+                self.stack.push(Step::BattleAmbush {
+                    attacker,
+                    defender,
+                    clearing,
+                });
+            }
+            // Law 4.3.1: il difensore gioca un'imboscata (scartata subito: è giocata)
+            (
+                Some(Step::BattleAmbush {
+                    attacker,
+                    defender,
+                    clearing,
+                }),
+                Action::Card(card),
+            ) => {
+                self.play_card(defender, card);
+                self.stack.push(Step::BattleFoil {
+                    attacker,
+                    defender,
+                    clearing,
+                });
+            }
+            (
+                Some(Step::BattleAmbush {
+                    attacker,
+                    defender,
+                    clearing,
+                }),
+                Action::Pass,
+            ) => {
+                self.stack.push(Step::BattleRoll {
+                    attacker,
+                    defender,
+                    clearing,
+                });
+            }
+            // Law 4.3.1.I: l'attaccante sventa l'imboscata, si salta 4.3.1.II
+            (
+                Some(Step::BattleFoil {
+                    attacker,
+                    defender,
+                    clearing,
+                }),
+                Action::Card(card),
+            ) => {
+                self.play_card(attacker, card);
+                self.stack.push(Step::BattleRoll {
+                    attacker,
+                    defender,
+                    clearing,
+                });
+            }
+            (
+                Some(Step::BattleFoil {
+                    attacker,
+                    defender,
+                    clearing,
+                }),
+                Action::Pass,
+            ) => {
+                if self.resolve_ambush(attacker, defender, clearing) {
+                    self.stack.push(Step::BattleRoll {
+                        attacker,
+                        defender,
+                        clearing,
+                    });
+                }
+            }
             _ => unreachable!("decisione in attesa senza il passo che l'ha chiesta"),
         }
         self.pending = self.advance();
@@ -240,21 +378,39 @@ impl GameState {
                 let n = *cards;
                 Ok(ChanceOutcome::Permutation(self.rng.permutation(n)))
             }
+            Pending::Chance(Chance::BattleDice) => Ok(ChanceOutcome::Dice([
+                self.rng.below(4) as u8,
+                self.rng.below(4) as u8,
+            ])),
             Pending::Decision { .. } => Err(EngineError::NoPendingChance),
         }
     }
 
     /// Applica l'esito dell'evento casuale in attesa (estratto o iniettato da un log).
     pub fn resolve_chance(&mut self, outcome: ChanceOutcome) -> Result<(), EngineError> {
-        let Pending::Chance(Chance::Shuffle { cards }) = self.pending() else {
+        let Pending::Chance(chance) = self.pending() else {
             return Err(EngineError::NoPendingChance);
         };
-        let ChanceOutcome::Permutation(perm) = outcome;
-        if !is_permutation(&perm, *cards) {
-            return Err(EngineError::InvalidOutcome);
+        match (chance, outcome) {
+            (Chance::Shuffle { cards }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *cards) =>
+            {
+                self.deck = perm.iter().map(|&i| self.deck[i]).collect();
+                self.stack.pop();
+            }
+            (Chance::BattleDice, ChanceOutcome::Dice(dice)) if dice.iter().all(|&d| d <= 3) => {
+                let Some(Step::BattleRoll {
+                    attacker,
+                    defender,
+                    clearing,
+                }) = self.stack.pop()
+                else {
+                    unreachable!("dadi in attesa senza il passo BattleRoll");
+                };
+                self.resolve_roll(attacker, defender, clearing, dice);
+            }
+            _ => return Err(EngineError::InvalidOutcome),
         }
-        self.deck = perm.iter().map(|&i| self.deck[i]).collect();
-        self.stack.pop();
         self.pending = self.advance();
         Ok(())
     }
@@ -287,6 +443,69 @@ impl GameState {
                         question: Question::Number { min: 1, max },
                     };
                 }
+                Step::BattleClearing { attacker } => {
+                    return Pending::Decision {
+                        player: attacker,
+                        question: Question::Clearing(self.battle_clearings(attacker)),
+                    };
+                }
+                Step::BattleDefender { attacker, clearing } => {
+                    return Pending::Decision {
+                        player: attacker,
+                        question: Question::Player(self.battle_defenders(attacker, clearing)),
+                    };
+                }
+                Step::BattleAmbush {
+                    attacker,
+                    defender,
+                    clearing,
+                } => {
+                    let cards = self.matching_ambushes(defender, clearing);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.stack.push(Step::BattleRoll {
+                            attacker,
+                            defender,
+                            clearing,
+                        });
+                    } else {
+                        // Law 4.3.1: il difensore può giocare un'imboscata
+                        return Pending::Decision {
+                            player: defender,
+                            question: Question::Card {
+                                cards,
+                                optional: true,
+                            },
+                        };
+                    }
+                }
+                Step::BattleFoil {
+                    attacker,
+                    defender,
+                    clearing,
+                } => {
+                    let cards = self.matching_ambushes(attacker, clearing);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        if self.resolve_ambush(attacker, defender, clearing) {
+                            self.stack.push(Step::BattleRoll {
+                                attacker,
+                                defender,
+                                clearing,
+                            });
+                        }
+                    } else {
+                        // Law 4.3.1.I: l'attaccante può sventare con un'altra imboscata
+                        return Pending::Decision {
+                            player: attacker,
+                            question: Question::Card {
+                                cards,
+                                optional: true,
+                            },
+                        };
+                    }
+                }
+                Step::BattleRoll { .. } => return Pending::Chance(Chance::BattleDice),
                 Step::ShuffleDeck => {
                     return Pending::Chance(Chance::Shuffle {
                         cards: self.deck.len(),
@@ -329,6 +548,12 @@ impl GameState {
                 }
             }
         }
+    }
+
+    /// Una carta giocata va dalla mano agli scarti.
+    fn play_card(&mut self, player: usize, card: CardId) {
+        self.players[player].hand.retain(|&c| c != card);
+        self.discard.push(card);
     }
 
     /// Pesca dalla cima del mazzo. Il rimescolamento a mazzo vuoto arriva con T3.2.

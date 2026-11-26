@@ -1,6 +1,7 @@
 //! Motore delle regole di Root, scritto a partire dalla Law of Root (PLAN.md, M3).
 //! Deterministico (RNG con seed nello stato), clonabile, a micro-decisioni (PLAN.md §3.1).
 
+mod battle;
 mod board;
 mod cards;
 mod map;

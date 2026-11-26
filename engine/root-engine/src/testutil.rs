@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::cards::CardDb;
+use crate::cards::{CardDb, CardId};
 use crate::map::Map;
 use crate::state::{Config, GameState, Step};
 
@@ -23,4 +23,16 @@ impl GameState {
         self.stack.push(step);
         self.pending = self.advance();
     }
+}
+
+/// Mette in mano al giocatore una copia della carta `kind` presa dal mazzo.
+pub(crate) fn give(g: &mut GameState, player: usize, kind: &str) -> CardId {
+    let pos = g
+        .deck
+        .iter()
+        .position(|&id| g.cards.cards[usize::from(id)].kind == kind)
+        .unwrap_or_else(|| panic!("{kind} non è nel mazzo"));
+    let id = g.deck.remove(pos);
+    g.players[player].hand.push(id);
+    id
 }

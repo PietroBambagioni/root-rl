@@ -14,6 +14,8 @@ pub struct Card {
     pub suit: Suit,
     /// Law 2.1.3: carta Dominio.
     pub dominance: bool,
+    /// Law 2.1.2: carta imboscata.
+    pub ambush: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,7 @@ impl CardDb {
             .flat_map(|c| {
                 let card = Card {
                     dominance: c.traits.iter().any(|t| t == "DominanceCard"),
+                    ambush: c.traits.iter().any(|t| t == "AmbushCard"),
                     kind: c.id,
                     suit: c.suit,
                 };
