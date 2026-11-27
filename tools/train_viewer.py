@@ -140,7 +140,7 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
     seed = int(game_data["seed"])
     random_suits = bool(game_data.get("random_suits", False))
 
-    g = new_game(map_json, cards_json, seed, random_suits)
+    g = new_game(map_json, cards_json, seed, random_suits, int(game_data.get("first", 0)))
     coords = get_clearing_coords(map_name).round(4).tolist()
     paths = _extract_paths_from_adjacency(g.adjacency())
 
@@ -199,6 +199,7 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
         "factions": game_data["factions"],
         "seed": seed,
         "random_suits": random_suits,
+        "first": int(game_data.get("first", 0)),
         "learner_seat": int(game_data["learner_seat"]),
         "opponent": game_data.get("opponent", "opponent"),
         "winner": g.winner,

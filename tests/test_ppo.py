@@ -7,7 +7,8 @@ import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import Config, SelfPlay, evaluate, gae, load, make_policy, new_game, train, update
+from rl.ppo import (Config, SelfPlay, evaluate, faction_of, gae, load, make_policy, new_game, player_of,
+                    train, update)
 
 
 def test_gae_follows_each_player_chain():
@@ -96,6 +97,20 @@ def test_league_games_record_only_the_learner():
     assert (b["reward"][b["done"]] == 1.0).sum() == learner_wins
 
 
+def test_turn_order_is_random_in_training_and_alternates_in_evaluation():
+    # Law 5.1.1: chi inizia si sceglie a caso; la fazione di ogni giocatore è nell'osservazione
+    play = SelfPlay(Config(envs=16, steps=1, hidden=16))
+    assert set(play.first) == {0, 1}
+    for g, first in zip(play.games, play.first):
+        for p in range(g.num_players):
+            faction = int(np.argmax(g.observe(p)[1][1:4]))  # one-hot della propria fazione
+            assert faction == faction_of(p, first) and player_of(faction, first) == p
+    cfg = Config(hidden=16, record_games=2, max_decisions=50)
+    recorded: list[dict] = []
+    evaluate(make_policy(play.games[0], cfg.hidden), cfg, games=2, record=recorded)
+    assert [(g["first"], g["learner_seat"]) for g in recorded] == [(0, 0), (1, 1), (0, 1), (1, 0)]
+
+
 def test_snapshots_are_frozen_copies_in_a_bounded_pool():
     cfg = Config(envs=1, steps=1, hidden=16, pool_size=2)
     play = SelfPlay(cfg)
@@ -131,8 +146,9 @@ def test_pfsp_prefers_even_opponents_and_the_seat_that_is_behind():
 
 
 def test_one_training_iteration_and_checkpoint(tmp_path):
-    cfg = Config(envs=4, steps=32, iterations=1, minibatches=2, hidden=16, eval_games=2)
+    cfg = Config(envs=4, steps=32, iterations=1, minibatches=2, hidden=16, eval_games=2, save_every=1)
     model = train(cfg, tmp_path)
+    assert (tmp_path / "it00001.pt").is_file()
     loaded, loaded_cfg = load(tmp_path / "latest.pt")
     assert loaded_cfg == cfg
     for a, b in zip(model.state_dict().values(), loaded.state_dict().values()):
@@ -150,11 +166,12 @@ def test_metrics_and_recorded_games_replay_exactly(tmp_path):
     files = sorted((tmp_path / "games").iterdir())
     assert [f.name for f in files] == ["it00002_0.json", "it00002_1.json"]
     assert (tmp_path / "best.pt").is_file() and len(rows[1]["league_by_seat"]) == 2
+    assert not list(tmp_path.glob("it*.pt"))  # save_every = 50 > 2 iterazioni
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     for f in files:
         game = json.loads(f.read_text())
-        g = new_game(map_json, cards_json, game["seed"], game["random_suits"])
+        g = new_game(map_json, cards_json, game["seed"], game["random_suits"], game["first"])
         for s in game["steps"]:
             assert (g.decider == game["learner_seat"]) == s["learner"]
             if s["learner"]:

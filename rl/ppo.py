@@ -66,13 +66,25 @@ class Config:
     snapshot_every: int = 10  # iterazioni tra due snapshot aggiunti al pool
     pool_size: int = 30  # snapshot tenuti nel pool, oltre a Random e Greedy
     fixed_share: float = 0.25  # quota delle partite di league riservata a Random e Greedy
-    record_games: int = 2  # partite di valutazione salvate per seggio, da rivedere nel viewer
+    record_games: int = 2  # partite di valutazione salvate per fazione, da rivedere nel viewer
+    save_every: int = 50  # iterazioni tra due checkpoint tenuti (itNNNNN.pt), per la curva Elo
 
 
-def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False) -> root_rs.Game:
-    game = root_rs.Game(map_json, cards_json, list(FACTIONS), seed, random_suits)
+def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False, first: int = 0) -> root_rs.Game:
+    """`first` è l'indice in FACTIONS della fazione che gioca per prima: il giocatore `p` del motore ha
+    la fazione `faction_of(p, first)`."""
+    order = FACTIONS[first:] + FACTIONS[:first]
+    game = root_rs.Game(map_json, cards_json, list(order), seed, random_suits)
     game.resolve_chances()
     return game
+
+
+def player_of(faction: int, first: int) -> int:
+    return (faction - first) % len(FACTIONS)
+
+
+def faction_of(player: int, first: int) -> int:
+    return (player + first) % len(FACTIONS)
 
 
 class Policy(nn.Module):
@@ -154,18 +166,23 @@ class SelfPlay:
         self.rng = np.random.default_rng(cfg.seed)
         self.fixed: dict[str, Opponent] = {"random": random_opponent, "greedy": greedy_bot}
         self.snapshots: dict[str, Policy] = {}
-        # win-rate del learner contro ogni avversario (media mobile), per seggio del learner
+        # win-rate del learner contro ogni avversario (media mobile), per fazione del learner
         self.rate: dict[str, list[float]] = {name: [0.5] * len(FACTIONS) for name in self.fixed}
         self.taken = 0
-        self.games = [self._new() for _ in range(cfg.envs)]
-        # (seggio dell'avversario, nome, avversario) o None per il self-play
+        started = [self._new() for _ in range(cfg.envs)]
+        self.games = [g for g, _ in started]
+        self.first = [f for _, f in started]  # fazione che gioca per prima in ogni partita
+        # (fazione dell'avversario, nome, avversario) o None per il self-play
         self.opponent: list[tuple[int, str, Opponent | Policy] | None] = [self._draw() for _ in range(cfg.envs)]
         self.lengths = [0] * cfg.envs
-        # (vincitore, decisioni, seggio del learner o None in self-play)
+        # (fazione vincitrice, decisioni, fazione del learner o None in self-play)
         self.finished: list[tuple[int | None, int, int | None]] = []
 
-    def _new(self) -> root_rs.Game:
-        return new_game(self.map_json, self.cards_json, int(self.rng.integers(2**63)), self.cfg.random_suits)
+    def _new(self) -> tuple[root_rs.Game, int]:
+        # Law 5.1.1: chi gioca per primo si sceglie a caso
+        first = int(self.rng.integers(len(FACTIONS)))
+        seed = int(self.rng.integers(2**63))
+        return new_game(self.map_json, self.cards_json, seed, self.cfg.random_suits, first), first
 
     def _weight(self, name: str, seat: int) -> float:
         """Peso PFSP (Vinyals et al. 2019): massimo dove il learner vince metà delle volte."""
@@ -202,15 +219,16 @@ class SelfPlay:
         while True:
             groups: dict[int, list[int]] = {}
             for i, (g, o) in enumerate(zip(self.games, self.opponent)):
-                if o is not None and g.decider == o[0]:
+                if o is not None and g.decider == player_of(o[0], self.first[i]):
                     groups.setdefault(id(o[2]), []).append(i)
             if not groups:
                 return
             for idx in groups.values():
-                seat, _, opp = self.opponent[idx[0]]
+                opp = self.opponent[idx[0]][2]
                 if isinstance(opp, Policy):  # snapshot: una forward per tutte le sue partite
                     games = [self.games[i] for i in idx]
-                    logits, _ = opp(*tensors([g.observe(seat) for g in games], [g.action_mask() for g in games]))
+                    obs = [g.observe(g.decider) for g in games]
+                    logits, _ = opp(*tensors(obs, [g.action_mask() for g in games]))
                     actions = Categorical(logits=logits).sample().tolist()
                 else:
                     actions = [opp(self.games[i], self.rng) for i in idx]
@@ -252,12 +270,13 @@ class SelfPlay:
                     b["done"][k] = True
             last[i] = [-1] * players
             o = self.opponent[i]
+            won = None if winner is None else faction_of(winner, self.first[i])
             seat = None if o is None else 1 - o[0]
             if o is not None and o[1] in self.rate:  # lo snapshot può essere già uscito dal pool
                 r = self.rate[o[1]]
-                r[seat] += 0.1 * ((0.5 if winner is None else float(winner == seat)) - r[seat])
-            self.finished.append((winner, self.lengths[i], seat))
-            games[i], self.lengths[i], self.opponent[i] = self._new(), 0, self._draw()
+                r[seat] += 0.1 * ((0.5 if won is None else float(won == seat)) - r[seat])
+            self.finished.append((won, self.lengths[i], seat))
+            (games[i], self.first[i]), self.lengths[i], self.opponent[i] = self._new(), 0, self._draw()
 
         for t in range(cfg.steps):
             self._play_opponents(step)
@@ -328,18 +347,21 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
 @torch.no_grad()
 def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, games: int | None = None,
              seed: int = 10**9, record: list[dict] | None = None) -> list[float]:
-    """Win-rate della policy (azione più probabile) per seggio contro `opponent`; pareggi = 0,5.
+    """Win-rate della policy (azione più probabile) per fazione contro `opponent`, giocando per
+    primi in metà delle partite; pareggi = 0,5.
 
-    Con `record`, vi aggiunge le prime `cfg.record_games` partite di ogni seggio: il motore è
-    deterministico dato il seed, quindi seed e azioni bastano a rigiocarle."""
+    Con `record`, vi aggiunge le prime `cfg.record_games` partite di ogni fazione: il motore è
+    deterministico dato il seed, quindi seed, ordine di turno e azioni bastano a rigiocarle."""
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     games = games or cfg.eval_games
     rates = []
-    for seat in range(len(FACTIONS)):
-        rng, score = np.random.default_rng(seed + seat), 0.0
+    for faction in range(len(FACTIONS)):
+        rng, score = np.random.default_rng(seed + faction), 0.0
         for n in range(games):
-            g = new_game(map_json, cards_json, seed + n, cfg.random_suits)
+            first = n % len(FACTIONS)
+            seat = player_of(faction, first)
+            g = new_game(map_json, cards_json, seed + n, cfg.random_suits, first)
             steps: list[dict] | None = [] if record is not None and n < cfg.record_games else None
             for _ in range(cfg.max_decisions):
                 if g.winner is not None:
@@ -360,7 +382,8 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
                 g.resolve_chances()
             score += 0.5 if g.winner is None else float(g.winner == seat)
             if steps is not None:
-                record.append({"map_name": cfg.map_name, "factions": list(FACTIONS), "seed": seed + n,
+                record.append({"map_name": cfg.map_name, "factions": list(FACTIONS[first:] + FACTIONS[:first]),
+                               "first": first, "seed": seed + n,
                                "random_suits": cfg.random_suits, "learner_seat": seat,
                                "opponent": getattr(opponent, "__name__", "opponent"),
                                "winner": g.winner, "vp": [g.vp(p) for p in range(g.num_players)],
@@ -422,6 +445,8 @@ def train(cfg: Config, out: Path) -> Policy:
             if min(rates) > best:
                 best = min(rates)
                 torch.save(ckpt, out / "best.pt")
+        if it % cfg.save_every == 0:
+            torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / f"it{it:05d}.pt")
         metrics.write(json.dumps(row) + "\n")
         metrics.flush()
         print(line, flush=True)

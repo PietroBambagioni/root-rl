@@ -55,7 +55,8 @@ def test_train_viewer_end_to_end_curves_and_exact_step_replay(tmp_path: Path) ->
     cards_json = (DATA / "cards" / "base.json").read_text()
     for recorded_game in run_data["games"]:
         map_json = (DATA / "maps" / f"{recorded_game['map_name']}.json").read_text()
-        g = new_game(map_json, cards_json, recorded_game["seed"], recorded_game["random_suits"])
+        g = new_game(map_json, cards_json, recorded_game["seed"], recorded_game["random_suits"],
+                     recorded_game["first"])
 
         # Coordinate e adiacenza della mappa devono essere presenti
         assert len(recorded_game["clearing_coords"]) == 12
