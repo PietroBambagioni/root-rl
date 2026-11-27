@@ -19,7 +19,7 @@ fn marquise_vs_eyrie_random_games_finish_cleanly() {
         ("mountain", 50),
     ] {
         let map = Arc::new(Map::from_json(&data(&format!("maps/{name}.json"))).unwrap());
-        let (mut finished, mut opened) = (0, 0);
+        let (mut finished, mut opened, mut ferried) = (0, 0, 0);
         for seed in 0..games {
             let config = Config {
                 factions: vec![Faction::Marquise, Faction::Eyrie],
@@ -48,6 +48,7 @@ fn marquise_vs_eyrie_random_games_finish_cleanly() {
                 }
             }
             opened += map.closed_paths.len() - g.map().closed_paths.len();
+            ferried += usize::from(g.map().ferry != map.ferry);
         }
         // con mosse casuali la maggior parte delle partite arriva comunque a 30 punti
         assert!(
@@ -59,6 +60,12 @@ fn marquise_vs_eyrie_random_games_finish_cleanly() {
             opened > 0,
             name == "mountain",
             "{name}: {opened} sentieri aperti"
+        );
+        // Law M.3.5: sul Lago il Traghetto si sposta
+        assert_eq!(
+            ferried > 0,
+            name == "lake",
+            "{name}: Traghetto mosso {ferried} volte"
         );
     }
 }

@@ -1,7 +1,8 @@
-//! Regole delle mappe (Law, Appendice M): sentieri chiusi e Torre della Montagna.
+//! Regole delle mappe (Law, Appendice M): sentieri chiusi e Torre della Montagna, Traghetto del
+//! Lago.
 
 use crate::cards::CardId;
-use crate::state::GameState;
+use crate::state::{GameState, Step};
 
 impl GameState {
     fn has_pieces(&self, player: usize, clearing: usize) -> bool {
@@ -57,6 +58,27 @@ impl GameState {
         self.score(player, 1);
     }
 
+    /// Law M.3.5: radure costiere raggiungibili col Traghetto da `from`, se è lì e non è già
+    /// stato usato in questo turno.
+    pub(crate) fn ferry_destinations(&self, from: usize) -> Vec<usize> {
+        if self.turn_state.ferry_used || self.map.ferry != Some(from) {
+            return Vec::new();
+        }
+        self.map
+            .coastal
+            .iter()
+            .copied()
+            .filter(|&c| c != from)
+            .collect()
+    }
+
+    /// Law M.3.5: il Traghetto si muove con i guerrieri e chi muove pesca una carta.
+    pub(crate) fn use_ferry(&mut self, player: usize, to: usize) {
+        self.turn_state.ferry_used = true;
+        std::sync::Arc::make_mut(&mut self.map).ferry = Some(to);
+        self.stack.push(Step::Draw { player, n: 1 });
+    }
+
     /// Law M.4.4: a fine Sera chi governa il Passo (la radura della Torre) segna un punto.
     pub(crate) fn pass_point(&mut self, player: usize) {
         if self
@@ -72,7 +94,7 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use crate::eyrie::DecreeAction;
-    use crate::state::{Action, Button, Pending, Question};
+    use crate::state::{Action, Button, Pending, Question, Step};
     use crate::testutil::{clear_hand, game, game_on, give};
 
     // Montagna: sentieri chiusi [1,2] [1,4] [4,5] [6,7] [7,8] [9,10]; Torre nella radura 3
@@ -173,5 +195,51 @@ mod tests {
         assert_eq!(g.players[1].vp, 0);
         press(&mut g, Button::EndDaylight);
         assert_eq!(g.players[0].vp, 1);
+    }
+
+    // Lago: Traghetto nella radura 11 (adiacente a 7 e 10); radure costiere 4, 5, 8, 11, mai
+    // adiacenti fra loro tramite sentiero
+
+    #[test]
+    fn the_ferry_carries_warriors_to_another_coastal_clearing_and_draws_a_card() {
+        // Law M.3.5: una volta per turno, da una radura col Traghetto a un'altra costiera
+        let mut g = game_on("lake", 2);
+        g.board[11].warriors[0] = 3;
+        let hand = g.hand(0).len();
+        g.start(Step::MoveOrigin {
+            player: 0,
+            optional: false,
+        });
+        g.apply(Action::Clearing(11)).unwrap();
+        assert_eq!(
+            g.legal_actions(),
+            [4, 5, 7, 8, 10].map(Action::Clearing).to_vec()
+        );
+        g.apply(Action::Clearing(5)).unwrap();
+        g.apply(Action::Number(2)).unwrap();
+        assert_eq!((g.board[5].warriors[0], g.board[11].warriors[0]), (2, 1));
+        // il Traghetto si muove coi pezzi e chi muove pesca una carta
+        assert_eq!(g.map().ferry, Some(5));
+        assert_eq!(g.hand(0).len(), hand + 1);
+        // una volta per turno: da 5 solo i sentieri
+        g.start(Step::MoveOrigin {
+            player: 0,
+            optional: false,
+        });
+        g.apply(Action::Clearing(5)).unwrap();
+        assert_eq!(g.legal_actions(), [0, 1, 6].map(Action::Clearing).to_vec());
+    }
+
+    #[test]
+    fn the_ferry_still_needs_rule_of_origin_or_destination() {
+        // Law M.3.5: bisogna comunque governare la partenza o l'arrivo (Law 4.2.1)
+        let mut g = game_on("lake", 2);
+        g.board[11].warriors = [1, 2, 0, 0, 0];
+        g.board[4].warriors[1] = 1;
+        for c in [5, 7, 8] {
+            g.board[c].warriors[0] = 1;
+        }
+        // 4 è dell'avversario, 10 non è di nessuno
+        assert_eq!(g.move_destinations(0, 11), vec![5, 7, 8]);
     }
 }

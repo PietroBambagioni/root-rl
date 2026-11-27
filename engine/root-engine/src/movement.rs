@@ -8,13 +8,17 @@ impl GameState {
         self.ruler(from) == Some(player) || self.ruler(to) == Some(player)
     }
 
-    /// Radure adiacenti (Law 2.2.1) verso cui il giocatore può muovere da `from`.
+    /// Radure adiacenti (Law 2.2.1), o raggiungibili col Traghetto (Law M.3.5), verso cui il
+    /// giocatore può muovere da `from`.
     pub(crate) fn move_destinations(&self, player: usize, from: usize) -> Vec<usize> {
-        self.map.adjacent[from]
+        let mut to: Vec<usize> = self.map.adjacent[from]
             .iter()
             .copied()
+            .chain(self.ferry_destinations(from))
             .filter(|&to| self.may_move_between(player, from, to))
-            .collect()
+            .collect();
+        to.sort_unstable();
+        to
     }
 
     /// Radure con guerrieri del giocatore da cui esiste almeno un movimento legale.
@@ -34,6 +38,11 @@ impl GameState {
     pub(crate) fn move_warriors(&mut self, player: usize, from: usize, to: usize, n: u8) {
         self.board[from].warriors[player] -= n;
         self.board[to].warriors[player] += n;
+        // sul Lago le radure costiere non sono mai adiacenti fra loro: se non c'è un sentiero
+        // il movimento è col Traghetto
+        if !self.map.adjacent[from].contains(&to) {
+            self.use_ferry(player, to);
+        }
     }
 }
 

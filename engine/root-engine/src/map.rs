@@ -39,6 +39,8 @@ pub struct Map {
     pub forests: Vec<Forest>,
     /// Law M.3.1, M.3.5: radura dove si trova ora il Traghetto.
     pub ferry: Option<usize>,
+    /// Law M.3.3: radure costiere (con il Traghetto: quelle collegate dal lago, Law M.3.2).
+    pub coastal: Vec<usize>,
     /// Law M.4.4: radura della Torre (il Passo).
     pub tower: Option<usize>,
 }
@@ -114,6 +116,13 @@ impl Map {
                 .position(|c| c.features.iter().any(|f| f == feature))
         };
         let (ferry, tower) = (with("ferry"), with("tower"));
+        // Law M.3.2: sul Lago i fiumi sono il lago, che collega fra loro le radure costiere
+        let mut coastal: Vec<usize> = match ferry {
+            Some(_) => raw.rivers.iter().flatten().copied().collect(),
+            None => Vec::new(),
+        };
+        coastal.sort_unstable();
+        coastal.dedup();
         // nei JSON le foreste hanno id dopo le radure
         let first = clearings.len();
         let mut forests = raw.forests;
@@ -149,6 +158,7 @@ impl Map {
                 })
                 .collect(),
             ferry,
+            coastal,
             tower,
         })
     }
@@ -187,6 +197,8 @@ mod tests {
         assert_eq!(fall.forests[0].adjacent, vec![1, 2]);
         // Law M.3.1: Traghetto nella radura d'angolo costiera; Law M.4.1: Torre al centro
         assert_eq!(load("lake").ferry, Some(11));
+        assert_eq!(load("lake").coastal, vec![4, 5, 8, 11]);
+        assert!(fall.coastal.is_empty());
         assert_eq!(load("mountain").tower, Some(3));
     }
 }

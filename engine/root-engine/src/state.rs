@@ -523,6 +523,8 @@ pub(crate) struct TurnState {
     pub(crate) stood_and_delivered: bool,
     /// Law M.4.3: sentiero chiuso già tolto in questo turno.
     pub(crate) opened_path: bool,
+    /// Law M.3.5: Traghetto già usato in questo turno.
+    pub(crate) ferry_used: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

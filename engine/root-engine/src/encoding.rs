@@ -53,7 +53,7 @@ const CARD: usize = PIECE + PIECES.len();
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 2;
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 3;
 
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
 /// vettore globale.
@@ -148,7 +148,7 @@ impl GameState {
             + Item::COUNT
             + SUITS
             + MAX_PLAYERS
-            + 4
+            + 5
             + QUESTIONS
             + Step::KINDS
             + Self::step_features(k)
@@ -225,8 +225,10 @@ impl GameState {
             }
             // pezzi già piazzati qui nel passo corrente (Law 6.4, 6.5.3: uno per edificio)
             f.push(placed.map_or(0.0, |placed| f32::from(placed[c]) / 3.0));
-            // Law M.4.4: il Passo; Law M.4.2: sentieri chiusi che toccano la radura
+            // Law M.4.4: il Passo; Law M.3.5: il Traghetto; Law M.4.2: sentieri chiusi che toccano
+            // la radura
             f.push(f32::from(u8::from(self.map.tower == Some(c))));
+            f.push(f32::from(u8::from(self.map.ferry == Some(c))));
             let closed = self.map.closed_paths.iter().filter(|p| p.contains(&c));
             f.push(closed.count() as f32 / 2.0);
         }
@@ -282,6 +284,7 @@ impl GameState {
         f.push(self.turn() as f32 / 100.0);
         f.push(f32::from(u8::from(self.turn_state.crafted)));
         f.push(f32::from(u8::from(self.turn_state.opened_path)));
+        f.push(f32::from(u8::from(self.turn_state.ferry_used)));
         let question = match self.pending() {
             Pending::Decision { question, .. } => Some(match question {
                 Question::Buttons(_) => 0,
@@ -541,7 +544,7 @@ mod tests {
         // dopo azioni diverse dalla stessa decisione, se chi decide vede la stessa cosa allora il
         // passo in cui si trova è lo stesso (es. la carta scelta prima della colonna del Decreto)
         let mut checked = 0;
-        for (map, seed) in ["fall", "mountain"]
+        for (map, seed) in ["fall", "mountain", "lake"]
             .into_iter()
             .flat_map(|m| (0..20).map(move |s| (m, s)))
         {
@@ -586,6 +589,15 @@ mod tests {
         assert_ne!(row(&before, 1), row(&after, 1));
         assert_ne!(row(&before, 2), row(&after, 2));
         assert_eq!(row(&before, 3), row(&after, 3));
+        // Law M.3.5: il Traghetto si sposta e il suo uso nel turno è visibile
+        let mut g = new_game_on("lake", 0);
+        let before = g.observe(0);
+        std::sync::Arc::make_mut(&mut g.map).ferry = Some(5);
+        g.turn_state.ferry_used = true;
+        let after = g.observe(0);
+        assert_ne!(row(&before, 11), row(&after, 11));
+        assert_ne!(row(&before, 5), row(&after, 5));
+        assert_ne!(before.global, after.global);
     }
 
     #[test]

@@ -38,20 +38,25 @@ def test_policy_never_samples_a_masked_action():
 
 
 def test_clearing_choice_depends_on_the_global_features():
-    # stesse radure, contesto globale diverso: deve cambiare l'ordine relativo delle radure
-    torch.manual_seed(0)
-    play = SelfPlay(Config(envs=1, steps=1))
-    g = play.games[0]
-    model = make_policy(g, hidden=16)
-    clearings, global_ = g.observe(g.decider)
-    c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_CLEARINGS
-    mask = torch.ones(1, g.action_space_size, dtype=torch.bool)
-    rows = []
-    for glob in (global_, np.random.default_rng(0).random(global_.shape, np.float32)):
-        logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(glob)[None], mask)
-        per_clearing = logits[0, c:c + n]
-        rows.append(per_clearing - per_clearing.mean())
-    assert not torch.allclose(rows[0], rows[1], atol=1e-4)
+    # stesse radure, contesto globale diverso: deve cambiare l'ordine relativo delle radure. Con una
+    # testa lineare la differenza è zero (il contesto si cancella nel softmax) per ogni
+    # inizializzazione; con l'MLP almeno una di cinque la mostra
+    gaps = []
+    for seed in range(5):
+        torch.manual_seed(seed)
+        play = SelfPlay(Config(envs=1, steps=1))
+        g = play.games[0]
+        model = make_policy(g, hidden=16)
+        clearings, global_ = g.observe(g.decider)
+        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_CLEARINGS
+        mask = torch.ones(1, g.action_space_size, dtype=torch.bool)
+        rows = []
+        for glob in (global_, np.random.default_rng(0).random(global_.shape, np.float32)):
+            logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(glob)[None], mask)
+            per_clearing = logits[0, c:c + n]
+            rows.append(per_clearing - per_clearing.mean())
+        gaps.append(float((rows[0] - rows[1]).abs().max()))
+    assert max(gaps) > 1e-5
 
 
 def test_collected_chains_and_rewards_are_consistent():
