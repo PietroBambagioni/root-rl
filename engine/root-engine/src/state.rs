@@ -415,6 +415,12 @@ pub(crate) enum Step {
     Codebreakers {
         player: usize,
     },
+    /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
+    Favor {
+        player: usize,
+        card: CardId,
+        from: usize,
+    },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
         player: usize,
@@ -525,7 +531,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 70;
+    pub(crate) const KINDS: usize = 71;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -602,6 +608,7 @@ impl Step {
             Step::AllianceDraw { .. } => (67, [None, None]),
             Step::Outrage { clearing, .. } => (68, [Some(*clearing), None]),
             Step::DiscardSupporters { .. } => (69, [None, None]),
+            Step::Favor { .. } => (70, [None, None]),
         }
     }
 }
@@ -1899,6 +1906,10 @@ impl GameState {
                         player,
                         question: Question::Clearing(self.closed_path_ends(player, Some(from))),
                     };
+                }
+                Step::Favor { player, card, from } => {
+                    self.stack.pop();
+                    self.favor_from(player, card, from);
                 }
                 Step::Codebreakers { player } => {
                     return Pending::Decision {

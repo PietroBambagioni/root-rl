@@ -675,6 +675,44 @@ mod tests {
     }
 
     #[test]
+    fn a_favor_asks_field_hospitals_clearing_by_clearing() {
+        // Favore delle volpi (Autunno: volpe 0, 5, 7, 10). Come nel gioco, si toglie una radura
+        // alla volta e gli Ospedali da campo (Law 6.2.3) si chiedono prima della radura dopo
+        let mut g = set_up();
+        let fox = give(&mut g, 0, "fox_anvil");
+        let favor = give(&mut g, 1, "fox_favorofthefoxes");
+        for (c, w) in [(0, 1), (5, 2), (7, 0), (10, 1)] {
+            g.board[c].warriors[0] = w;
+        }
+        let pieces_in_5 = g.board[5].buildings.len() + g.board[5].tokens.len();
+        assert!(pieces_in_5 > 0);
+        assert!(g.favor(1, favor));
+        g.refresh();
+        let hospital = Pending::Decision {
+            player: 0,
+            question: Question::Card {
+                cards: vec![fox],
+                optional: true,
+            },
+        };
+        assert_eq!(g.pending(), &hospital);
+        assert_eq!(g.board()[0].warriors[0], 0);
+        assert_eq!(g.board()[5].warriors[0], 2);
+        assert_eq!(g.vp(1), 0);
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.pending(), &hospital);
+        assert_eq!(g.board()[5].warriors[0], 0);
+        assert!(g.board()[5].buildings.is_empty() && g.board()[5].tokens.is_empty());
+        assert_eq!(g.vp(1), pieces_in_5 as u32);
+        assert_eq!(g.board()[10].warriors[0], 1);
+        g.apply(Action::Card(fox)).unwrap();
+        assert_eq!(g.board()[11].warriors[0], 3);
+        // senza carte non si chiede più nulla: il Favore finisce
+        assert_eq!(g.board()[10].warriors[0], 0);
+        assert_ne!(g.pending(), &hospital);
+    }
+
+    #[test]
     fn field_hospitals_are_optional_and_need_the_keep() {
         let mut g = set_up();
         give(&mut g, 0, "fox_anvil");
