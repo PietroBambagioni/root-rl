@@ -157,8 +157,15 @@ impl GameState {
 
     pub fn global_features(&self) -> usize {
         let k = self.cards.kinds;
-        let per_player =
-            1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS + ALLIANCE;
+        let per_player = 1
+            + FACTIONS
+            + 2
+            + Item::COUNT
+            + SUITS
+            + 2 * k
+            + LEADERS * 2
+            + COLUMNS * SUITS
+            + ALLIANCE;
         MAX_PLAYERS * per_player
             + 3 * k
             + 1
@@ -254,7 +261,7 @@ impl GameState {
                     1 + FACTIONS
                         + 2
                         + Item::COUNT
-                        + 1
+                        + SUITS
                         + 2 * k
                         + LEADERS * 2
                         + COLUMNS * SUITS
@@ -270,7 +277,11 @@ impl GameState {
             for item in 0..Item::COUNT {
                 f.push(p.items.iter().filter(|&&i| i as usize == item).count() as f32);
             }
-            f.push(f32::from(u8::from(p.dominance.is_some())));
+            // Law 3.3.1: seme del Dominio attivato (decide la condizione di vittoria)
+            let dominance = p
+                .dominance
+                .map(|c| self.cards.cards[usize::from(c)].suit as usize);
+            f.one_hot(SUITS, dominance);
             f.counts(k, p.crafted.iter().map(|&c| self.kind_of(c)));
             // carte note (`knowledge.rs`): degli altri, quelle che chi osserva ha visto; di sé,
             // quelle che ha visto qualcun altro
@@ -674,6 +685,20 @@ mod tests {
             });
         }
         assert!(checked > 1000);
+    }
+
+    #[test]
+    fn the_suit_of_an_activated_dominance_is_observed() {
+        // Law 3.3.1: la carta attivata è pubblica e il seme decide la condizione di vittoria
+        let g = new_game(0);
+        let with = |kind: &str| {
+            let mut h = g.clone();
+            h.players[1].dominance = Some(crate::testutil::card(&h, kind));
+            h
+        };
+        let (fox, mouse) = (with("fox_dominance"), with("mouse_dominance"));
+        assert_ne!(fox.observe(0), mouse.observe(0));
+        assert_ne!(fox.observe(0), g.observe(0));
     }
 
     #[test]
