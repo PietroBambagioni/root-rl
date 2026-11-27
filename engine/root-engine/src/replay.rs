@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::cards::{CardDb, CardId, Item};
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::{Map, Suit};
 use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending, SUIT_MARKERS};
 
@@ -201,8 +201,12 @@ impl GameState {
                                 sorted(
                                     col.iter()
                                         .map(|&c| match c {
-                                            crate::eyrie::DecreeCard::Vizier => "vizier".into(),
-                                            crate::eyrie::DecreeCard::Card(id) => self.kind(id),
+                                            crate::factions::eyrie::DecreeCard::Vizier => {
+                                                "vizier".into()
+                                            }
+                                            crate::factions::eyrie::DecreeCard::Card(id) => {
+                                                self.kind(id)
+                                            }
                                         })
                                         .collect(),
                                 )

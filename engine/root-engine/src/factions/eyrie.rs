@@ -2,7 +2,7 @@
 
 use crate::board::{BuildingKind, TokenKind};
 use crate::cards::CardId;
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{GameState, Step};
 
@@ -405,15 +405,15 @@ mod tests {
     use super::{DecreeAction, DecreeCard, Leader, LEADERS, WARRIORS};
     use crate::board::BuildingKind;
     use crate::cards::CardDb;
-    use crate::faction::Faction;
+    use crate::factions::Faction;
     use crate::map::Map;
     use crate::map::Suit;
     use crate::state::{Action, Button, ChanceOutcome, Config, GameState, Pending, Question, Step};
     use crate::testutil::{clear_hand, give, place_buildings};
 
     pub(crate) fn marquise_vs_eyrie() -> GameState {
-        let map = Map::from_json(include_str!("../../../data/maps/fall.json")).unwrap();
-        let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
+        let map = Map::from_json(include_str!("../../../../data/maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Eyrie],
             seed: 1,
@@ -641,7 +641,7 @@ mod tests {
             "mouse_favorofthemice",
             DecreeAction::Move,
         );
-        crate::effects::tests::craft_for(&mut g, 1, crate::effects::TAX_COLLECTOR);
+        crate::rules::effects::tests::craft_for(&mut g, 1, crate::rules::effects::TAX_COLLECTOR);
         g.refresh();
         // dal menu del crafting si passa al Decreto senza richiedere le abilità
         g.apply(Action::Button(0)).unwrap();

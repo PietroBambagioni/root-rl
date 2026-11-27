@@ -40,8 +40,8 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use crate::effects::tests::craft_for;
-    use crate::effects::CODEBREAKERS;
+    use crate::rules::effects::tests::craft_for;
+    use crate::rules::effects::CODEBREAKERS;
     use crate::state::{Action, Button, ChanceOutcome, Pending, Question, Step};
     use crate::testutil::{clear_hand, game, give};
 
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn the_victim_of_stand_and_deliver_knows_the_stolen_card() {
         let mut g = game(2);
-        craft_for(&mut g, 0, crate::effects::STAND_AND_DELIVER);
+        craft_for(&mut g, 0, crate::rules::effects::STAND_AND_DELIVER);
         clear_hand(&mut g, 1);
         give(&mut g, 1, "fox_anvil");
         let sword = give(&mut g, 1, "mouse_sword");

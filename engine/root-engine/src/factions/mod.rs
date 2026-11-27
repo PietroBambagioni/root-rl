@@ -3,6 +3,9 @@
 
 use crate::board::BuildingKind;
 
+pub(crate) mod eyrie;
+pub(crate) mod marquise;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faction {
     Marquise,

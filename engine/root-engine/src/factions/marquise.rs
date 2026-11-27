@@ -2,7 +2,7 @@
 
 use crate::board::{Building, BuildingKind, Token, TokenKind, MAX_CLEARINGS};
 use crate::cards::CardId;
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
@@ -422,7 +422,7 @@ mod tests {
     use crate::board::{BuildingKind, TokenKind};
     use crate::board::{Piece, Token};
     use crate::cards::CardDb;
-    use crate::faction::Faction;
+    use crate::factions::Faction;
     use crate::map::Map;
     use crate::state::{
         Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
@@ -430,8 +430,8 @@ mod tests {
     use crate::testutil::{clear_hand, give, place_buildings};
 
     fn marquise_vs_generic() -> GameState {
-        let map = Map::from_json(include_str!("../../../data/maps/fall.json")).unwrap();
-        let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
+        let map = Map::from_json(include_str!("../../../../data/maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Generic],
             seed: 1,
@@ -697,7 +697,7 @@ mod tests {
     fn tax_collector_draws_before_field_hospitals() {
         // come nel gioco: la carta pescata con l'Esattore serve già per gli Ospedali da campo
         let mut g = set_up();
-        crate::effects::tests::craft_for(&mut g, 0, crate::effects::TAX_COLLECTOR);
+        crate::rules::effects::tests::craft_for(&mut g, 0, crate::rules::effects::TAX_COLLECTOR);
         let i = g
             .deck
             .iter()

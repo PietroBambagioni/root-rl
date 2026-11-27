@@ -7,7 +7,7 @@
 
 use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::Item;
-use crate::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
+use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -446,7 +446,7 @@ mod tests {
     use super::CLEARING_FEATURES;
     use crate::board::MAX_CLEARINGS;
     use crate::cards::CardDb;
-    use crate::faction::Faction;
+    use crate::factions::Faction;
     use crate::map::Map;
     use crate::rng::Rng;
     use crate::state::{Action, Config, GameState, Pending, Question, Step};

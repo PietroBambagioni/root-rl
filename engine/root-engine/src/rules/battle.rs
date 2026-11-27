@@ -4,9 +4,9 @@
 
 use crate::board::Piece;
 use crate::cards::CardId;
-use crate::effects::BattleMods;
-use crate::eyrie::Leader;
+use crate::factions::eyrie::Leader;
 use crate::map::Suit;
+use crate::rules::effects::BattleMods;
 use crate::state::{GameState, Step};
 
 /// Colpi inflitti da un'imboscata non sventata (Law 4.3.1.II).

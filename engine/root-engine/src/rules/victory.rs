@@ -1,7 +1,7 @@
 //! Punti, vittoria (Law 3.1) e carte Dominio (Law 3.3).
 
 use crate::cards::CardId;
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{Button, GameState};
 

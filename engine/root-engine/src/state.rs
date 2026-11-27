@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
-use crate::effects::BattleMods;
-use crate::eyrie::DECREE_COLUMNS;
-use crate::eyrie::{DecreeAction, DecreeCard, EyrieState, Leader};
-use crate::faction::Faction;
+use crate::factions::eyrie::DECREE_COLUMNS;
+use crate::factions::eyrie::{DecreeAction, DecreeCard, EyrieState, Leader};
+use crate::factions::marquise;
+use crate::factions::Faction;
 use crate::map::{Map, Suit};
-use crate::marquise;
 use crate::rng::Rng;
+use crate::rules::effects::BattleMods;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {

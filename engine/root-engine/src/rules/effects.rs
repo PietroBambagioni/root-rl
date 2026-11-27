@@ -3,7 +3,7 @@
 //! battaglia, inizio fase, attivabili nell'Alba o nel Giorno.
 
 use crate::cards::CardId;
-use crate::eyrie::DecreeAction;
+use crate::factions::eyrie::DecreeAction;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 

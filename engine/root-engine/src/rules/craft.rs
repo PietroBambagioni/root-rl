@@ -4,8 +4,8 @@
 //! Gli effetti delle singole carte (Favori, permanenti) arrivano con le fazioni (T3.3+).
 
 use crate::cards::{Card, CardId, CraftEffect};
-use crate::eyrie::Leader;
-use crate::faction::Faction;
+use crate::factions::eyrie::Leader;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{GameState, Step};
 
