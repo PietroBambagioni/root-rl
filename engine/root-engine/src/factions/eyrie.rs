@@ -2,7 +2,7 @@
 
 use crate::board::{BuildingKind, TokenKind};
 use crate::cards::CardId;
-use crate::factions::Faction;
+use crate::factions::{Faction, FactionState};
 use crate::map::Suit;
 use crate::state::{GameState, Step};
 
@@ -100,21 +100,21 @@ impl EyrieState {
 
 impl GameState {
     pub(crate) fn eyrie(&self, player: usize) -> &EyrieState {
-        let Some(e) = &self.players[player].eyrie else {
+        let Some(e) = self.players[player].state.eyrie() else {
             unreachable!("stato dell'Eyrie chiesto per un'altra fazione");
         };
         e
     }
 
     pub(crate) fn eyrie_mut(&mut self, player: usize) -> &mut EyrieState {
-        let Some(e) = &mut self.players[player].eyrie else {
+        let FactionState::Eyrie(e) = &mut self.players[player].state else {
             unreachable!("stato dell'Eyrie chiesto per un'altra fazione");
         };
         e
     }
 
     pub fn leader(&self, player: usize) -> Option<Leader> {
-        self.players[player].eyrie.as_ref().and_then(|e| e.leader)
+        self.players[player].state.eyrie().and_then(|e| e.leader)
     }
 
     pub fn decree(&self, player: usize) -> &[Vec<DecreeCard>; 4] {

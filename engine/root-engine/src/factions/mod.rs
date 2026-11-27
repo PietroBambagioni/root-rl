@@ -2,9 +2,34 @@
 //! della fazione; qui solo le proprietà che servono alle regole comuni.
 
 use crate::board::BuildingKind;
+use eyrie::EyrieState;
 
 pub(crate) mod eyrie;
 pub(crate) mod marquise;
+
+/// Stato proprio di una fazione oltre ai pezzi sulla mappa, alla mano e ai punti.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FactionState {
+    /// Tutto lo stato è sulla mappa (Marquise, Generic).
+    Board,
+    Eyrie(EyrieState),
+}
+
+impl FactionState {
+    pub(crate) fn new(faction: Faction) -> Self {
+        match faction {
+            Faction::Eyrie => FactionState::Eyrie(EyrieState::new()),
+            Faction::Marquise | Faction::Generic => FactionState::Board,
+        }
+    }
+
+    pub(crate) fn eyrie(&self) -> Option<&EyrieState> {
+        match self {
+            FactionState::Eyrie(e) => Some(e),
+            FactionState::Board => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faction {

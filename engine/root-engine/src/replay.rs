@@ -191,7 +191,7 @@ impl GameState {
                 .players
                 .iter()
                 .map(|p| {
-                    p.eyrie.as_ref().map(|e| EyrieProjection {
+                    p.state.eyrie().map(|e| EyrieProjection {
                         leader: e.leader.map(|l| format!("{l:?}")),
                         available: sorted(e.available.iter().map(|l| format!("{l:?}")).collect()),
                         decree: e

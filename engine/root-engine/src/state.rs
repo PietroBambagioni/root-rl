@@ -10,9 +10,9 @@ use std::sync::Arc;
 use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
-use crate::factions::eyrie::{DecreeAction, DecreeCard, EyrieState, Leader};
+use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
 use crate::factions::marquise;
-use crate::factions::Faction;
+use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
 use crate::rng::Rng;
 use crate::rules::effects::BattleMods;
@@ -551,7 +551,7 @@ pub(crate) struct Player {
     pub(crate) items: Vec<Item>,
     /// Law 3.3.1: carta Dominio attivata (nell'area di gioco).
     pub(crate) dominance: Option<CardId>,
-    pub(crate) eyrie: Option<EyrieState>,
+    pub(crate) state: FactionState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -588,7 +588,7 @@ impl Player {
             crafted: Vec::new(),
             items: Vec::new(),
             dominance: None,
-            eyrie: (faction == Faction::Eyrie).then(EyrieState::new),
+            state: FactionState::new(faction),
         }
     }
 }

@@ -258,7 +258,7 @@ impl GameState {
                 _ => mask & (1 << viewer) != 0,
             });
             f.counts(k, known.map(|&(c, _)| self.kind_of(c)));
-            match &p.eyrie {
+            match p.state.eyrie() {
                 Some(e) => {
                     f.one_hot(LEADERS, e.leader.map(|l| l as usize));
                     let available = e.available.iter().map(|&l| l as usize);
