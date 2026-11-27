@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
+use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
@@ -701,7 +701,10 @@ pub(crate) const HAND_LIMIT: usize = 5;
 impl GameState {
     pub fn new(map: Arc<Map>, cards: Arc<CardDb>, config: Config) -> Result<Self, EngineError> {
         let n = config.factions.len();
-        if !(2..=MAX_PLAYERS).contains(&n) || map.clearings.len() > MAX_CLEARINGS {
+        if !(2..=MAX_PLAYERS).contains(&n)
+            || map.clearings.len() > MAX_CLEARINGS
+            || map.forests.len() > MAX_FORESTS
+        {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio

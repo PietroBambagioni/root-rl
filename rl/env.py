@@ -31,7 +31,7 @@ class RootEnv(AECEnv):
         self.possible_agents = [f"player_{i}" for i in range(len(factions))]
         self.game = self._new_game(0)
         n, g = self.game.action_space_size, self.game.global_features
-        shape = (root_rs.Game.MAX_CLEARINGS, root_rs.Game.CLEARING_FEATURES)
+        shape = (root_rs.Game.MAX_NODES, root_rs.Game.CLEARING_FEATURES)
         self._adjacency = self.game.adjacency()
         space = spaces.Dict({
             "clearings": spaces.Box(0.0, np.inf, shape=shape, dtype=np.float32),

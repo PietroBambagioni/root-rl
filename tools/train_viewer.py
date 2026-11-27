@@ -313,7 +313,8 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
 
     g = new_game(map_json, cards_json, seed, random_suits, int(game_data.get("first", 0)))
     coords = get_clearing_coords(map_name).round(4).tolist()
-    paths = _extract_paths_from_adjacency(g.adjacency())
+    n = root_rs.Game.MAX_CLEARINGS  # canale 0: i sentieri fra le radure
+    paths = _extract_paths_from_adjacency(g.adjacency()[0, :n, :n])
 
     raw_steps: list[dict[str, Any]] = game_data["steps"]
     frames: list[dict[str, Any]] = []

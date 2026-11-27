@@ -5,7 +5,7 @@
 //! orario, ...), così la stessa rete gioca da ogni seggio. Le informazioni nascoste (le mani degli
 //! altri, l'ordine del mazzo) non entrano nell'osservazione.
 
-use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
+use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::map::Suit;
@@ -57,7 +57,7 @@ const ALLIANCE: usize = 2;
 const PASS: usize = 0;
 const BUTTON: usize = PASS + 1;
 const CLEARING: usize = BUTTON + Button::COUNT;
-const NUMBER: usize = CLEARING + MAX_CLEARINGS;
+const NUMBER: usize = CLEARING + MAX_NODES;
 const PLAYER: usize = NUMBER + MAX_NUMBER as usize + 1;
 const LEADER: usize = PLAYER + MAX_PLAYERS;
 const COLUMN: usize = LEADER + LEADERS;
@@ -65,17 +65,18 @@ const SUIT: usize = COLUMN + COLUMNS;
 const PIECE: usize = SUIT + SUITS;
 const CARD: usize = PIECE + PIECES.len();
 
-/// Primo indice delle azioni "radura" (una per radura, in ordine), per i logit per nodo.
+/// Primo indice delle azioni "radura" (una per nodo: radure, poi foreste), per i logit per nodo.
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 3;
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 3 + 1;
 
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
 /// vettore globale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Observation {
-    /// `MAX_CLEARINGS × CLEARING_FEATURES`, per righe; le radure che la mappa non ha restano a 0.
+    /// `MAX_NODES × CLEARING_FEATURES`, per righe (radure, poi foreste); i nodi che la mappa non
+    /// ha restano a 0.
     pub clearings: Vec<f32>,
     pub global: Vec<f32>,
 }
@@ -83,6 +84,30 @@ pub struct Observation {
 impl GameState {
     pub fn action_space_size(&self) -> usize {
         CARD + self.cards.kinds
+    }
+
+    /// Adiacenza fra i nodi della mappa, `2 × MAX_NODES × MAX_NODES` per righe: canale 0 i
+    /// sentieri aperti fra radure (Law 2.2.1), canale 1 le foreste con le radure che le
+    /// circondano e con le foreste vicine (Law 2.4.1).
+    pub fn node_adjacency(&self) -> Vec<f32> {
+        let n = MAX_NODES;
+        let mut a = vec![0.0; 2 * n * n];
+        for (c, near) in self.map.adjacent.iter().enumerate() {
+            for &d in near {
+                a[c * n + d] = 1.0;
+            }
+        }
+        for (i, forest) in self.map.forests.iter().enumerate() {
+            let v = MAX_CLEARINGS + i;
+            for &c in &forest.clearings {
+                a[(n + v) * n + c] = 1.0;
+                a[(n + c) * n + v] = 1.0;
+            }
+            for &other in &forest.adjacent {
+                a[(n + v) * n + MAX_CLEARINGS + other] = 1.0;
+            }
+        }
+        a
     }
 
     /// Indice dell'azione nello spazio piatto. Le copie della stessa carta hanno lo stesso indice
@@ -116,6 +141,7 @@ impl GameState {
         let mut names = vec!["pass".to_string()];
         names.extend(Button::ALL.iter().map(|b| format!("button:{b:?}")));
         names.extend((0..MAX_CLEARINGS).map(|c| format!("clearing:{c}")));
+        names.extend((0..MAX_NODES - MAX_CLEARINGS).map(|f| format!("forest:{f}")));
         names.extend((0..=MAX_NUMBER).map(|n| format!("number:{n}")));
         names.extend((0..MAX_PLAYERS).map(|p| format!("player:{p}")));
         names.extend(LEADER_KINDS.iter().map(|l| format!("leader:{l:?}")));
@@ -195,7 +221,7 @@ impl GameState {
             _ => None,
         };
 
-        let mut clearings = vec![0.0; MAX_CLEARINGS * CLEARING_FEATURES];
+        let mut clearings = vec![0.0; MAX_NODES * CLEARING_FEATURES];
         for (c, (info, state)) in self.map.clearings.iter().zip(&self.board).enumerate() {
             let row = &mut clearings[c * CLEARING_FEATURES..(c + 1) * CLEARING_FEATURES];
             let mut f = Features(row, 0);
@@ -243,6 +269,10 @@ impl GameState {
             f.push(f32::from(u8::from(self.map.ferry == Some(c))));
             let closed = self.map.closed_paths.iter().filter(|p| p.contains(&c));
             f.push(closed.count() as f32 / 2.0);
+        }
+        // Law 2.4: le righe delle foreste, segnate dall'ultima caratteristica
+        for i in 0..self.map.forests.len() {
+            clearings[(MAX_CLEARINGS + i + 1) * CLEARING_FEATURES - 1] = 1.0;
         }
 
         let k = self.cards.kinds;
@@ -471,8 +501,8 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    use super::CLEARING_FEATURES;
-    use crate::board::MAX_CLEARINGS;
+    use super::{CLEARING_ACTIONS, CLEARING_FEATURES};
+    use crate::board::{MAX_CLEARINGS, MAX_NODES};
     use crate::cards::CardDb;
     use crate::factions::Faction;
     use crate::map::Map;
@@ -554,7 +584,7 @@ mod tests {
             play(seed, |g| {
                 for viewer in 0..g.num_players() {
                     let o = g.observe(viewer);
-                    assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
+                    assert_eq!(o.clearings.len(), MAX_NODES * CLEARING_FEATURES);
                     assert_eq!(o.global.len(), g.global_features());
                     assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
                 }
@@ -640,6 +670,49 @@ mod tests {
         assert_ne!(row(&before, 11), row(&after, 11));
         assert_ne!(row(&before, 5), row(&after, 5));
         assert_ne!(before.global, after.global);
+    }
+
+    #[test]
+    fn forests_are_graph_nodes_after_the_clearings() {
+        // Law 2.4: le foreste (Montagna 10, Autunno 7) sono nodi dopo le 12 radure, con un
+        // canale di adiacenza proprio (2.4.1) e una loro azione
+        let g = new_game_on("mountain", 0);
+        let o = g.observe(0);
+        assert_eq!(o.clearings.len(), MAX_NODES * CLEARING_FEATURES);
+        let forest = |o: &super::Observation, v: usize| {
+            o.clearings[v * CLEARING_FEATURES + CLEARING_FEATURES - 1]
+        };
+        assert_eq!(forest(&o, 0), 0.0);
+        assert_eq!(forest(&o, MAX_CLEARINGS), 1.0);
+        assert_eq!(forest(&o, MAX_NODES - 1), 1.0);
+        let fall = new_game_on("fall", 0).observe(0);
+        assert_eq!(forest(&fall, MAX_CLEARINGS + 6), 1.0);
+        assert_eq!(forest(&fall, MAX_CLEARINGS + 7), 0.0);
+        let names = g.action_names();
+        assert_eq!(names[CLEARING_ACTIONS + MAX_CLEARINGS - 1], "clearing:11");
+        assert_eq!(names[CLEARING_ACTIONS + MAX_CLEARINGS], "forest:0");
+
+        let a = g.node_adjacency();
+        assert_eq!(a.len(), 2 * MAX_NODES * MAX_NODES);
+        let at = |channel: usize, u: usize, v: usize| a[(channel * MAX_NODES + u) * MAX_NODES + v];
+        let paths: usize = g.map().adjacent.iter().map(Vec::len).sum();
+        let channel0: f32 = a[..MAX_NODES * MAX_NODES].iter().sum();
+        assert_eq!(channel0 as usize, paths);
+        for (c, near) in g.map().adjacent.iter().enumerate() {
+            for &d in near {
+                assert_eq!(at(0, c, d), 1.0);
+            }
+        }
+        for (i, f) in g.map().forests.iter().enumerate() {
+            let v = MAX_CLEARINGS + i;
+            for &c in &f.clearings {
+                assert_eq!((at(1, v, c), at(1, c, v)), (1.0, 1.0));
+                assert_eq!(at(0, v, c), 0.0);
+            }
+            for &other in &f.adjacent {
+                assert_eq!(at(1, v, MAX_CLEARINGS + other), 1.0);
+            }
+        }
     }
 
     #[test]

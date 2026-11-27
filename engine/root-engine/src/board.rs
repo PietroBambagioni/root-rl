@@ -6,6 +6,11 @@ use crate::map::Suit;
 pub const MAX_PLAYERS: usize = 5;
 /// Radure per mappa (tutte le mappe ne hanno 12).
 pub const MAX_CLEARINGS: usize = 12;
+/// Foreste per mappa (Law 2.4; la Montagna ne ha 10).
+pub const MAX_FORESTS: usize = 10;
+/// Nodi del grafo della mappa: le radure, poi le foreste (la foresta i è il nodo
+/// `MAX_CLEARINGS + i`).
+pub const MAX_NODES: usize = MAX_CLEARINGS + MAX_FORESTS;
 
 /// Tipi di edificio. Si aggiungono con le fazioni.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
