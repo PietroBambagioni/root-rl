@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -64,6 +65,7 @@ class Config:
     league: float = 0.5  # frazione di partite contro un avversario del pool invece che in self-play
     snapshot_every: int = 10  # iterazioni tra due snapshot aggiunti al pool
     pool_size: int = 30  # snapshot tenuti nel pool (i più recenti), oltre a Random e Greedy
+    record_games: int = 2  # partite di valutazione salvate per seggio, da rivedere nel viewer
 
 
 def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False) -> root_rs.Game:
@@ -295,8 +297,11 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
 
 @torch.no_grad()
 def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, games: int | None = None,
-             seed: int = 10**9) -> list[float]:
-    """Win-rate della policy (azione più probabile) per seggio contro `opponent`; pareggi = 0,5."""
+             seed: int = 10**9, record: list[dict] | None = None) -> list[float]:
+    """Win-rate della policy (azione più probabile) per seggio contro `opponent`; pareggi = 0,5.
+
+    Con `record`, vi aggiunge le prime `cfg.record_games` partite di ogni seggio: il motore è
+    deterministico dato il seed, quindi seed e azioni bastano a rigiocarle."""
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     games = games or cfg.eval_games
@@ -305,16 +310,31 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
         rng, score = np.random.default_rng(seed + seat), 0.0
         for n in range(games):
             g = new_game(map_json, cards_json, seed + n, cfg.random_suits)
+            steps: list[dict] | None = [] if record is not None and n < cfg.record_games else None
             for _ in range(cfg.max_decisions):
                 if g.winner is not None:
                     break
                 if g.decider == seat:
-                    logits, _ = model(*tensors([g.observe(seat)], [g.action_mask()]))
-                    g.step(int(logits.argmax()))
+                    logits, value = model(*tensors([g.observe(seat)], [g.action_mask()]))
+                    action = int(logits.argmax())
+                    if steps is not None:
+                        probs = torch.softmax(logits[0], -1)
+                        top = probs.topk(min(5, int(g.action_mask().sum())))
+                        steps.append({"action": action, "learner": True, "value": round(float(value), 4),
+                                      "top": [[int(a), round(float(p), 4)] for p, a in zip(*top)]})
                 else:
-                    g.step(opponent(g, rng))
+                    action = opponent(g, rng)
+                    if steps is not None:
+                        steps.append({"action": int(action), "learner": False})
+                g.step(action)
                 g.resolve_chances()
             score += 0.5 if g.winner is None else float(g.winner == seat)
+            if steps is not None:
+                record.append({"map_name": cfg.map_name, "factions": list(FACTIONS), "seed": seed + n,
+                               "random_suits": cfg.random_suits, "learner_seat": seat,
+                               "opponent": getattr(opponent, "__name__", "opponent"),
+                               "winner": g.winner, "vp": [g.vp(p) for p in range(g.num_players)],
+                               "steps": steps})
         rates.append(score / games)
     return rates
 
@@ -325,6 +345,8 @@ def train(cfg: Config, out: Path) -> Policy:
     model = make_policy(play.games[0], cfg.hidden)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
     out.mkdir(parents=True, exist_ok=True)
+    (out / "games").mkdir(exist_ok=True)
+    metrics = (out / "metrics.jsonl").open("w")
     for it in range(1, cfg.iterations + 1):
         start = time.perf_counter()
         for group in opt.param_groups:  # learning rate che scende linearmente a 0
@@ -343,11 +365,24 @@ def train(cfg: Config, out: Path) -> Policy:
                 f"self-play vince la Marquise {np.mean(selfplay) if selfplay else 0:.2f}, "
                 f"learner vs league {np.mean(league) if league else 0:.2f} | "
                 + " ".join(f"{k} {v:.3f}" for k, v in stats.items()))
+        row = {"iteration": it, "seconds": time.perf_counter() - start,
+               "decisions_per_s": len(b["action"]) / (collected - start), "games": len(play.finished),
+               "length": float(np.mean([n for _, n, _ in done])) if done else None,
+               "selfplay_marquise": float(np.mean(selfplay)) if selfplay else None,
+               "learner_vs_league": float(np.mean(league)) if league else None,
+               "pool": len(play.snapshots), **stats}
         if it % cfg.eval_every == 0 or it == cfg.iterations:
-            rates = evaluate(model, cfg, greedy_bot)
+            recorded: list[dict] = []
+            rates = evaluate(model, cfg, greedy_bot, record=recorded)
             line += f" | vs greedy: Marquise {rates[0]:.2f}, Eyrie {rates[1]:.2f}"
+            row["vs_greedy"] = rates
+            for k, game in enumerate(recorded):
+                (out / "games" / f"it{it:05d}_{k}.json").write_text(json.dumps(game))
             torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / "latest.pt")
+        metrics.write(json.dumps(row) + "\n")
+        metrics.flush()
         print(line, flush=True)
+    metrics.close()
     return model
 
 

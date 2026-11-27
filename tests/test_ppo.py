@@ -1,9 +1,12 @@
 """PPO (T4.2) e league (T4.3): GAE lungo le catene dei giocatori, maschera, avversari del pool,
 un'iterazione completa."""
+import json
+
 import numpy as np
 import torch
 
-from rl.ppo import Config, SelfPlay, evaluate, gae, load, make_policy, train, update
+from rl.env import DATA
+from rl.ppo import Config, SelfPlay, evaluate, gae, load, make_policy, new_game, train, update
 
 
 def test_gae_follows_each_player_chain():
@@ -98,6 +101,28 @@ def test_one_training_iteration_and_checkpoint(tmp_path):
         assert torch.equal(a, b)
     rates = evaluate(loaded, cfg, games=2)
     assert len(rates) == 2 and all(0.0 <= r <= 1.0 for r in rates)
+
+
+def test_metrics_and_recorded_games_replay_exactly(tmp_path):
+    cfg = Config(envs=4, steps=32, iterations=2, eval_every=2, minibatches=2, hidden=16, eval_games=1,
+                 record_games=1, max_decisions=300, random_suits=True)
+    train(cfg, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert [r["iteration"] for r in rows] == [1, 2] and "vs_greedy" in rows[1] and "vs_greedy" not in rows[0]
+    files = sorted((tmp_path / "games").iterdir())
+    assert [f.name for f in files] == ["it00002_0.json", "it00002_1.json"]
+    map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    for f in files:
+        game = json.loads(f.read_text())
+        g = new_game(map_json, cards_json, game["seed"], game["random_suits"])
+        for s in game["steps"]:
+            assert (g.decider == game["learner_seat"]) == s["learner"]
+            if s["learner"]:
+                assert s["top"][0][0] == s["action"] and g.action_mask()[[a for a, _ in s["top"]]].all()
+            g.step(s["action"])
+            g.resolve_chances()
+        assert g.winner == game["winner"] and [g.vp(p) for p in range(g.num_players)] == game["vp"]
 
 
 def test_update_returns_finite_losses():
