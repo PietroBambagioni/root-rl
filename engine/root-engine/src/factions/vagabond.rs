@@ -5,11 +5,11 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::board::{MAX_CLEARINGS, MAX_PLAYERS};
+use crate::board::{Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::FactionState;
 use crate::map::Suit;
-use crate::state::{Button, GameState};
+use crate::state::{Button, GameState, Step};
 
 /// I nove personaggi del gioco digitale (Appendice V.1–V.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,6 +420,51 @@ impl GameState {
         }
     }
 
+    /// Law 9.5.6: fazioni con pezzi nella radura della pedina.
+    pub(crate) fn strike_targets(&self, player: usize) -> Vec<usize> {
+        let c = self.pawn(player);
+        if c >= MAX_CLEARINGS {
+            return Vec::new();
+        }
+        self.others(player)
+            .into_iter()
+            .filter(|&p| self.board[c].warriors[p] > 0 || !self.pieces_of(p, c).is_empty())
+            .collect()
+    }
+
+    /// Tipi di pezzo (non guerrieri) della fazione nella radura della pedina, senza doppioni.
+    pub(crate) fn strike_pieces(&self, player: usize, target: usize) -> Vec<Piece> {
+        let mut kinds: Vec<Piece> = Vec::new();
+        for piece in self.pieces_of(target, self.pawn(player)) {
+            if !kinds.contains(&piece) {
+                kinds.push(piece);
+            }
+        }
+        kinds
+    }
+
+    /// Law 9.5.6: esaurisce una C e toglie un guerriero della fazione; se non ne ha, un altro
+    /// suo pezzo (scelto se ce n'è più di un tipo).
+    pub(crate) fn strike(&mut self, player: usize, target: usize) {
+        let c = self.pawn(player);
+        self.vagabond_mut(player).exhaust(Item::Crossbow);
+        if self.board[c].warriors[target] > 0 {
+            self.board[c].warriors[target] -= 1;
+            self.warrior_removed_by_vagabond(player, target);
+            self.warriors_removed(target, c, 1);
+        } else if let [piece] = self.strike_pieces(player, target)[..] {
+            self.remove_piece(player, target, c, piece);
+        } else {
+            self.stack
+                .push(Step::VagabondStrikePiece { player, target });
+        }
+    }
+
+    /// Law 9.2.9.III: togliere un guerriero di una fazione la rende Ostile.
+    pub(crate) fn warrior_removed_by_vagabond(&mut self, player: usize, target: usize) {
+        self.vagabond_mut(player).relationships[target] = Relationship::Hostile;
+    }
+
     /// Azioni del Giorno del Vagabondo disponibili (Law 9.5).
     pub(crate) fn vagabond_daylight_buttons(&self, player: usize) -> Vec<Button> {
         let v = self.vagabond(player);
@@ -432,6 +477,9 @@ impl GameState {
         }
         if v.ready(Item::Hammer) > 0 && !v.damaged_slots().is_empty() {
             buttons.push(Button::Repair);
+        }
+        if v.ready(Item::Crossbow) > 0 && !self.strike_targets(player).is_empty() {
+            buttons.push(Button::Strike);
         }
         buttons
     }
@@ -452,6 +500,7 @@ mod tests {
 
     use super::{quests, Character, ItemState, Relationship, CHARACTERS, RUIN_ITEMS};
     use crate::board::MAX_CLEARINGS;
+    use crate::board::{BuildingKind, Piece, Token, TokenKind};
     use crate::cards::{CardDb, Item};
     use crate::factions::eyrie::Leader;
     use crate::factions::Faction;
@@ -459,7 +508,7 @@ mod tests {
     use crate::state::{
         Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
     };
-    use crate::testutil::give;
+    use crate::testutil::{give, place_buildings};
 
     const READY: ItemState = ItemState::READY;
     const EXHAUSTED: ItemState = ItemState {
@@ -1022,5 +1071,74 @@ mod tests {
         give(&mut g, 2, "fox_dominance");
         let g = daylight(g, MAX_CLEARINGS + 3);
         assert!(!buttons(&g).contains(&Button::ActivateDominance));
+    }
+
+    #[test]
+    fn strike_removes_a_warrior_and_makes_the_faction_hostile() {
+        // Law 9.5.6, 9.2.9.III (Autunno: in 5 c'è un guerriero della Marquise dal setup)
+        let mut g = daylight(set_up(Character::Ranger), 5);
+        let vp = g.vp(2);
+        press(&mut g, Button::Strike);
+        assert_eq!(g.board()[5].warriors[0], 0);
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Crossbow, EXHAUSTED), 1);
+        assert_eq!(v.relationships[0], Relationship::Hostile);
+        assert_eq!(v.relationships[1], Relationship::Track(0));
+        // Law 9.2.9.IIIa: l'Infamia vale solo in battaglia
+        assert_eq!(g.vp(2), vp);
+    }
+
+    #[test]
+    fn strike_takes_another_piece_only_without_warriors() {
+        // Law 9.5.6: in 3 un posatoio dell'Eyrie senza guerrieri, un guerriero della Marquise (dal setup)
+        let mut g = set_up(Character::Ranger);
+        place_buildings(&mut g, 3, 1, BuildingKind::Roost, 1);
+        let mut g = daylight(g, 3);
+        let vp = g.vp(2);
+        press(&mut g, Button::Strike);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Player(vec![0, 1])
+            }
+        );
+        g.apply(Action::Player(1)).unwrap();
+        // Law 3.2.1: un punto per l'edificio; nessun guerriero tolto, nessuna Ostilità
+        assert!(g.board()[3].buildings.is_empty());
+        assert_eq!(g.vp(2), vp + 1);
+        assert_eq!(g.vagabond(2).relationships[1], Relationship::Track(0));
+        assert_eq!(g.board()[3].warriors[0], 1);
+    }
+
+    #[test]
+    fn strike_asks_which_piece_when_there_are_several_kinds() {
+        // senza guerrieri della Marquise in 3: segheria o legno
+        let mut g = set_up(Character::Ranger);
+        g.board[3].warriors[0] = 0;
+        place_buildings(&mut g, 3, 0, BuildingKind::Sawmill, 1);
+        g.board[3].tokens.push(Token {
+            owner: 0,
+            kind: TokenKind::Wood,
+        });
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Strike);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Piece(vec![
+                    Piece::Building(BuildingKind::Sawmill),
+                    Piece::Token(TokenKind::Wood)
+                ])
+            }
+        );
+        g.apply(Action::Piece(Piece::Token(TokenKind::Wood)))
+            .unwrap();
+        assert!(g.board()[3].tokens.is_empty());
+        assert_eq!(g.board()[3].buildings.len(), 1);
+        // nella foresta non si colpisce
+        let g = daylight(set_up(Character::Ranger), MAX_CLEARINGS + 3);
+        assert!(!buttons(&g).contains(&Button::Strike));
     }
 }

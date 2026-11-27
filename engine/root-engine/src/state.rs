@@ -134,11 +134,13 @@ pub enum Button {
     Explore,
     /// Law 9.5.7: Riparazione del Vagabondo.
     Repair,
+    /// Law 9.5.6: Colpo del Vagabondo.
+    Strike,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 24] = [
+    pub const ALL: [Button; 25] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -163,6 +165,7 @@ impl Button {
         Button::Organize,
         Button::Explore,
         Button::Repair,
+        Button::Strike,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -471,6 +474,15 @@ pub(crate) enum Step {
     VagabondRepair {
         player: usize,
     },
+    /// Law 9.5.6: fazione da colpire.
+    VagabondStrike {
+        player: usize,
+    },
+    /// Law 9.5.6: pezzo da togliere a una fazione senza guerrieri nella radura.
+    VagabondStrikePiece {
+        player: usize,
+        target: usize,
+    },
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -587,7 +599,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 80;
+    pub(crate) const KINDS: usize = 82;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -674,6 +686,8 @@ impl Step {
             Step::VagabondCapacity { .. } => (77, [None, None]),
             Step::VagabondMove { .. } => (78, [None, None]),
             Step::VagabondRepair { .. } => (79, [None, None]),
+            Step::VagabondStrike { .. } => (80, [None, None]),
+            Step::VagabondStrikePiece { .. } => (81, [None, None]),
         }
     }
 }
@@ -1003,6 +1017,7 @@ impl GameState {
                     }
                     Button::Move => self.stack.push(Step::VagabondMove { player }),
                     Button::Explore => self.explore(player),
+                    Button::Strike => self.stack.push(Step::VagabondStrike { player }),
                     Button::Repair => {
                         self.vagabond_mut(player).exhaust(Item::Hammer);
                         self.stack.push(Step::VagabondRepair { player });
@@ -1270,6 +1285,13 @@ impl GameState {
                     self.vagabond_mut(player).exhaust(Item::Boot);
                 }
                 self.move_pawn(player, to);
+            }
+            (Some(Step::VagabondStrike { player }), Action::Player(target)) => {
+                self.strike(player, target);
+            }
+            (Some(Step::VagabondStrikePiece { player, target }), Action::Piece(piece)) => {
+                let c = self.pawn(player);
+                self.remove_piece(player, target, c, piece);
             }
             (Some(Step::VagabondRepair { player }), Action::Item(item, state)) => {
                 self.vagabond_mut(player).repair(item, state);
@@ -1961,6 +1983,24 @@ impl GameState {
                     return Pending::Decision {
                         player,
                         question: Question::Clearing(self.vagabond_moves(player)),
+                    };
+                }
+                Step::VagabondStrike { player } => {
+                    let targets = self.strike_targets(player);
+                    if let [target] = targets[..] {
+                        self.stack.pop();
+                        self.strike(player, target);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Player(targets),
+                        };
+                    }
+                }
+                Step::VagabondStrikePiece { player, target } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Piece(self.strike_pieces(player, target)),
                     };
                 }
                 Step::VagabondRepair { player } => {

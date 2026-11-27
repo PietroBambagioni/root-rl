@@ -165,7 +165,7 @@ impl GameState {
     }
 
     /// Edifici e segnalini del giocatore nella radura, un elemento per pezzo.
-    fn pieces_of(&self, player: usize, clearing: usize) -> Vec<Piece> {
+    pub(crate) fn pieces_of(&self, player: usize, clearing: usize) -> Vec<Piece> {
         let c = &self.board[clearing];
         let buildings = c.buildings.iter().filter(|b| b.owner == player);
         let tokens = c.tokens.iter().filter(|t| t.owner == player);
