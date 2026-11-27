@@ -100,14 +100,34 @@ def test_snapshots_are_frozen_copies_in_a_bounded_pool():
     cfg = Config(envs=1, steps=1, hidden=16, pool_size=2)
     play = SelfPlay(cfg)
     model = make_policy(play.games[0], cfg.hidden)
-    for _ in range(3):
-        play.snapshot(model)
-    assert len(play.snapshots) == 2
-    frozen = play.snapshots[-1]
+    play.snapshot(model)
+    play.snapshot(model)
+    play.rate["snapshot1"] = [1.0, 1.0]  # battuto sempre da entrambi i seggi: non serve più
+    play.snapshot(model)
+    assert list(play.snapshots) == ["snapshot2", "snapshot3"] and "snapshot1" not in play.rate
+    frozen = play.snapshots["snapshot3"]
     assert not any(p.requires_grad for p in frozen.parameters())
     with torch.no_grad():
         next(model.parameters()).add_(1.0)
     assert not torch.equal(next(model.parameters()), next(frozen.parameters()))
+
+
+def test_pfsp_prefers_even_opponents_and_the_seat_that_is_behind():
+    cfg = Config(envs=1, steps=1, hidden=16, league=1.0, fixed_share=0.25)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    play.snapshot(model)
+    play.snapshot(model)
+    # il learner batte sempre snapshot1 da entrambi i seggi, snapshot2 metà delle volte;
+    # da Eyrie (seggio 1) vince meno contro tutti
+    play.rate.update(random=[1.0, 0.6], greedy=[0.9, 0.3], snapshot1=[1.0, 1.0], snapshot2=[0.5, 0.5])
+    draws = [play._draw() for _ in range(4000)]
+    names = [name for _, name, _ in draws]
+    fixed = sum(n in play.fixed for n in names) / len(names)
+    assert 0.2 < fixed < 0.3
+    assert names.count("snapshot2") > 10 * names.count("snapshot1")
+    eyrie = sum(opp_seat == 0 for opp_seat, _, _ in draws) / len(draws)
+    assert 0.6 < eyrie <= 0.8
 
 
 def test_one_training_iteration_and_checkpoint(tmp_path):
@@ -129,6 +149,7 @@ def test_metrics_and_recorded_games_replay_exactly(tmp_path):
     assert [r["iteration"] for r in rows] == [1, 2] and "vs_greedy" in rows[1] and "vs_greedy" not in rows[0]
     files = sorted((tmp_path / "games").iterdir())
     assert [f.name for f in files] == ["it00002_0.json", "it00002_1.json"]
+    assert (tmp_path / "best.pt").is_file() and len(rows[1]["league_by_seat"]) == 2
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     for f in files:

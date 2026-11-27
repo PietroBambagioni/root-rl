@@ -64,7 +64,8 @@ class Config:
     seed: int = 0
     league: float = 0.5  # frazione di partite contro un avversario del pool invece che in self-play
     snapshot_every: int = 10  # iterazioni tra due snapshot aggiunti al pool
-    pool_size: int = 30  # snapshot tenuti nel pool (i più recenti), oltre a Random e Greedy
+    pool_size: int = 30  # snapshot tenuti nel pool, oltre a Random e Greedy
+    fixed_share: float = 0.25  # quota delle partite di league riservata a Random e Greedy
     record_games: int = 2  # partite di valutazione salvate per seggio, da rivedere nel viewer
 
 
@@ -151,10 +152,14 @@ class SelfPlay:
         self.map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
         self.cards_json = (DATA / "cards" / "base.json").read_text()
         self.rng = np.random.default_rng(cfg.seed)
-        self.fixed: list[Opponent] = [random_opponent, greedy_bot]
-        self.snapshots: list[Policy] = []
+        self.fixed: dict[str, Opponent] = {"random": random_opponent, "greedy": greedy_bot}
+        self.snapshots: dict[str, Policy] = {}
+        # win-rate del learner contro ogni avversario (media mobile), per seggio del learner
+        self.rate: dict[str, list[float]] = {name: [0.5] * len(FACTIONS) for name in self.fixed}
+        self.taken = 0
         self.games = [self._new() for _ in range(cfg.envs)]
-        self.opponent: list[tuple[int, Opponent | Policy] | None] = [self._draw() for _ in range(cfg.envs)]
+        # (seggio dell'avversario, nome, avversario) o None per il self-play
+        self.opponent: list[tuple[int, str, Opponent | Policy] | None] = [self._draw() for _ in range(cfg.envs)]
         self.lengths = [0] * cfg.envs
         # (vincitore, decisioni, seggio del learner o None in self-play)
         self.finished: list[tuple[int | None, int, int | None]] = []
@@ -162,16 +167,35 @@ class SelfPlay:
     def _new(self) -> root_rs.Game:
         return new_game(self.map_json, self.cards_json, int(self.rng.integers(2**63)), self.cfg.random_suits)
 
-    def _draw(self) -> tuple[int, Opponent | Policy] | None:
-        """(seggio dell'avversario, avversario) per una nuova partita, o None per il self-play."""
+    def _weight(self, name: str, seat: int) -> float:
+        """Peso PFSP (Vinyals et al. 2019): massimo dove il learner vince metà delle volte."""
+        p = self.rate[name][seat]
+        return p * (1 - p) + 0.01
+
+    def _draw(self) -> tuple[int, str, Opponent | Policy] | None:
+        """Avversario per una nuova partita, o None per il self-play. Il learner siede più spesso
+        sul seggio dove vince meno; una quota fissa delle partite va comunque a Random e Greedy."""
         if self.rng.random() >= self.cfg.league:
             return None
-        pool = self.fixed + self.snapshots
-        return int(self.rng.integers(len(FACTIONS))), pool[int(self.rng.integers(len(pool)))]
+        behind = [1 - np.mean([r[s] for r in self.rate.values()]) for s in range(len(FACTIONS))]
+        seat = int(self.rng.random() < np.clip(behind[1] / max(sum(behind), 1e-9), 0.2, 0.8))
+        if not self.snapshots or self.rng.random() < self.cfg.fixed_share:
+            name = list(self.fixed)[int(self.rng.integers(len(self.fixed)))]
+            return 1 - seat, name, self.fixed[name]
+        names = list(self.snapshots)
+        w = np.array([self._weight(n, seat) for n in names])
+        name = names[int(self.rng.choice(len(names), p=w / w.sum()))]
+        return 1 - seat, name, self.snapshots[name]
 
     def snapshot(self, model: Policy) -> None:
-        frozen = copy.deepcopy(model).requires_grad_(False)
-        self.snapshots = (self.snapshots + [frozen])[-self.cfg.pool_size:]
+        self.taken += 1
+        name = f"snapshot{self.taken}"
+        self.snapshots[name] = copy.deepcopy(model).requires_grad_(False)
+        self.rate[name] = [0.5] * len(FACTIONS)
+        if len(self.snapshots) > self.cfg.pool_size:
+            # esce quello che non serve a nessun seggio: il learner lo batte sempre o mai
+            drop = min(self.snapshots, key=lambda n: max(self._weight(n, s) for s in range(len(FACTIONS))))
+            del self.snapshots[drop], self.rate[drop]
 
     def _play_opponents(self, step: Callable[[int, int], None]) -> None:
         """Fa muovere gli avversari della league finché in ogni partita decide il learner."""
@@ -179,11 +203,11 @@ class SelfPlay:
             groups: dict[int, list[int]] = {}
             for i, (g, o) in enumerate(zip(self.games, self.opponent)):
                 if o is not None and g.decider == o[0]:
-                    groups.setdefault(id(o[1]), []).append(i)
+                    groups.setdefault(id(o[2]), []).append(i)
             if not groups:
                 return
             for idx in groups.values():
-                seat, opp = self.opponent[idx[0]]
+                seat, _, opp = self.opponent[idx[0]]
                 if isinstance(opp, Policy):  # snapshot: una forward per tutte le sue partite
                     games = [self.games[i] for i in idx]
                     logits, _ = opp(*tensors([g.observe(seat) for g in games], [g.action_mask() for g in games]))
@@ -228,7 +252,11 @@ class SelfPlay:
                     b["done"][k] = True
             last[i] = [-1] * players
             o = self.opponent[i]
-            self.finished.append((winner, self.lengths[i], None if o is None else 1 - o[0]))
+            seat = None if o is None else 1 - o[0]
+            if o is not None and o[1] in self.rate:  # lo snapshot può essere già uscito dal pool
+                r = self.rate[o[1]]
+                r[seat] += 0.1 * ((0.5 if winner is None else float(winner == seat)) - r[seat])
+            self.finished.append((winner, self.lengths[i], seat))
             games[i], self.lengths[i], self.opponent[i] = self._new(), 0, self._draw()
 
         for t in range(cfg.steps):
@@ -349,6 +377,7 @@ def train(cfg: Config, out: Path) -> Policy:
     out.mkdir(parents=True, exist_ok=True)
     (out / "games").mkdir(exist_ok=True)
     metrics = (out / "metrics.jsonl").open("w")
+    best = -1.0  # miglior seggio peggiore contro Greedy
     for it in range(1, cfg.iterations + 1):
         start = time.perf_counter()
         for group in opt.param_groups:  # learning rate che scende linearmente a 0
@@ -361,26 +390,38 @@ def train(cfg: Config, out: Path) -> Policy:
         done = play.finished[-400:]
         selfplay = [w == 0 for w, _, s in done if s is None]
         league = [0.5 if w is None else float(w == s) for w, _, s in done if s is not None]
+        by_seat = [[0.5 if w is None else float(w == s) for w, _, s in done if s == seat]
+                   for seat in range(len(FACTIONS))]
+        by_seat_mean = [float(np.mean(x)) if x else None for x in by_seat]
         line = (f"it {it:4d} | {len(b['action']) / (collected - start):6.0f} dec/s raccolta, "
                 f"{time.perf_counter() - start:5.1f}s | partite {len(play.finished):6d}, "
                 f"lunghezza {np.mean([n for _, n, _ in done]) if done else 0:5.0f}, "
                 f"self-play vince la Marquise {np.mean(selfplay) if selfplay else 0:.2f}, "
-                f"learner vs league {np.mean(league) if league else 0:.2f} | "
+                f"learner vs league {np.mean(league) if league else 0:.2f} "
+                f"(Marquise {by_seat_mean[0] or 0:.2f} su {len(by_seat[0])}, "
+                f"Eyrie {by_seat_mean[1] or 0:.2f} su {len(by_seat[1])}) | "
                 + " ".join(f"{k} {v:.3f}" for k, v in stats.items()))
         row = {"iteration": it, "seconds": time.perf_counter() - start,
                "decisions_per_s": len(b["action"]) / (collected - start), "games": len(play.finished),
                "length": float(np.mean([n for _, n, _ in done])) if done else None,
                "selfplay_marquise": float(np.mean(selfplay)) if selfplay else None,
                "learner_vs_league": float(np.mean(league)) if league else None,
+               "league_by_seat": by_seat_mean,
                "pool": len(play.snapshots), **stats}
         if it % cfg.eval_every == 0 or it == cfg.iterations:
             recorded: list[dict] = []
-            rates = evaluate(model, cfg, greedy_bot, record=recorded)
+            # seed diversi da quelli di `evaluate` per il giudizio finale: scegliere `best.pt` su
+            # quelle partite gonfierebbe il risultato
+            rates = evaluate(model, cfg, greedy_bot, seed=2 * 10**9, record=recorded)
             line += f" | vs greedy: Marquise {rates[0]:.2f}, Eyrie {rates[1]:.2f}"
             row["vs_greedy"] = rates
             for k, game in enumerate(recorded):
                 (out / "games" / f"it{it:05d}_{k}.json").write_text(json.dumps(game))
-            torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / "latest.pt")
+            ckpt = {"model": model.state_dict(), "config": asdict(cfg), "iteration": it}
+            torch.save(ckpt, out / "latest.pt")
+            if min(rates) > best:
+                best = min(rates)
+                torch.save(ckpt, out / "best.pt")
         metrics.write(json.dumps(row) + "\n")
         metrics.flush()
         print(line, flush=True)
