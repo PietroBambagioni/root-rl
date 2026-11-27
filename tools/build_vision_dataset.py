@@ -13,12 +13,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from vision.dataset import generate_vision_dataset
+from vision.dataset import REPO_ROOT, generate_vision_dataset
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Genera il dataset ibrido T5.2 (YOLO + radure)")
-    parser.add_argument("--out", type=Path, default=ROOT / "extracted" / "vision_dataset")
+    parser.add_argument("--out", type=Path, default=REPO_ROOT / "extracted" / "vision_dataset")
+    parser.add_argument("--game-dir", type=Path, default=None, help="Cartella locale del gioco digitale (game/)")
     parser.add_argument("--synthetic-3d", type=int, default=1100)
     parser.add_argument("--real-tabletop", type=int, default=1100)
     parser.add_argument("--width", type=int, default=320)
@@ -33,6 +34,7 @@ def main() -> None:
         width=args.width,
         height=args.height,
         seed=args.seed,
+        game_dir=args.game_dir,
     )
     print(
         f"Dataset generato in {args.out}: {manifest['total_images']} immagini "
