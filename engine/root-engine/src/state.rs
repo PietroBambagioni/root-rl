@@ -83,6 +83,8 @@ pub enum Question {
     Character(Vec<Character>),
     /// Scegli un oggetto del Vagabondo, per tipo e stato.
     Item(Vec<(Item, ItemState)>),
+    /// Come `Item`, ma si può anche passare.
+    OptionalItem(Vec<(Item, ItemState)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,11 +138,13 @@ pub enum Button {
     Repair,
     /// Law 9.5.6: Colpo del Vagabondo.
     Strike,
+    /// Law 9.5.4: Aiuto del Vagabondo.
+    Aid,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 25] = [
+    pub const ALL: [Button; 26] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -166,6 +170,7 @@ impl Button {
         Button::Explore,
         Button::Repair,
         Button::Strike,
+        Button::Aid,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -483,6 +488,25 @@ pub(crate) enum Step {
         player: usize,
         target: usize,
     },
+    /// Law 9.5.4: fazione da aiutare...
+    VagabondAid {
+        player: usize,
+    },
+    /// ...carta del seme della radura da darle...
+    VagabondAidCard {
+        player: usize,
+        target: usize,
+    },
+    /// ...oggetto da esaurire...
+    VagabondAidExhaust {
+        player: usize,
+        target: usize,
+    },
+    /// ...e oggetto fabbricato da prendere, se si vuole.
+    VagabondAidTake {
+        player: usize,
+        target: usize,
+    },
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -599,7 +623,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 82;
+    pub(crate) const KINDS: usize = 86;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -688,6 +712,10 @@ impl Step {
             Step::VagabondRepair { .. } => (79, [None, None]),
             Step::VagabondStrike { .. } => (80, [None, None]),
             Step::VagabondStrikePiece { .. } => (81, [None, None]),
+            Step::VagabondAid { .. } => (82, [None, None]),
+            Step::VagabondAidCard { .. } => (83, [None, None]),
+            Step::VagabondAidExhaust { .. } => (84, [None, None]),
+            Step::VagabondAidTake { .. } => (85, [None, None]),
         }
     }
 }
@@ -712,6 +740,8 @@ pub(crate) struct TurnState {
     pub(crate) opened_path: bool,
     /// Law M.3.5: Traghetto già usato in questo turno.
     pub(crate) ferry_used: bool,
+    /// Law 9.2.9.Ia: Aiuti del Vagabondo a ogni fazione in questo turno, verso il prossimo spazio.
+    pub(crate) aided: [u8; MAX_PLAYERS],
     /// Decifratori già usati in questo Giorno.
     pub(crate) codebroken: bool,
 }
@@ -971,6 +1001,14 @@ impl GameState {
                 question: Question::Item(items),
                 ..
             } => items.iter().map(|&(i, s)| Action::Item(i, s)).collect(),
+            Pending::Decision {
+                question: Question::OptionalItem(items),
+                ..
+            } => items
+                .iter()
+                .map(|&(i, s)| Action::Item(i, s))
+                .chain([Action::Pass])
+                .collect(),
             Pending::Chance(_) | Pending::GameOver { .. } => Vec::new(),
         }
     }
@@ -1018,6 +1056,7 @@ impl GameState {
                     Button::Move => self.stack.push(Step::VagabondMove { player }),
                     Button::Explore => self.explore(player),
                     Button::Strike => self.stack.push(Step::VagabondStrike { player }),
+                    Button::Aid => self.stack.push(Step::VagabondAid { player }),
                     Button::Repair => {
                         self.vagabond_mut(player).exhaust(Item::Hammer);
                         self.stack.push(Step::VagabondRepair { player });
@@ -1286,6 +1325,22 @@ impl GameState {
                 }
                 self.move_pawn(player, to);
             }
+            (Some(Step::VagabondAid { player }), Action::Player(target)) => {
+                self.stack.push(Step::VagabondAidCard { player, target });
+            }
+            (Some(Step::VagabondAidCard { player, target }), Action::Card(card)) => {
+                self.give_aid_card(player, target, card);
+                self.stack.push(Step::VagabondAidExhaust { player, target });
+            }
+            (Some(Step::VagabondAidExhaust { player, target }), Action::Item(item, _)) => {
+                self.vagabond_mut(player).exhaust(item);
+                self.count_aid(player, target);
+                self.stack.push(Step::VagabondAidTake { player, target });
+            }
+            (Some(Step::VagabondAidTake { player, target }), Action::Item(item, _)) => {
+                self.take_aid_item(player, target, item);
+            }
+            (Some(Step::VagabondAidTake { .. }), Action::Pass) => {}
             (Some(Step::VagabondStrike { player }), Action::Player(target)) => {
                 self.strike(player, target);
             }
@@ -1986,7 +2041,7 @@ impl GameState {
                     };
                 }
                 Step::VagabondStrike { player } => {
-                    let targets = self.strike_targets(player);
+                    let targets = self.factions_here(player);
                     if let [target] = targets[..] {
                         self.stack.pop();
                         self.strike(player, target);
@@ -1994,6 +2049,61 @@ impl GameState {
                         return Pending::Decision {
                             player,
                             question: Question::Player(targets),
+                        };
+                    }
+                }
+                Step::VagabondAid { player } => {
+                    let targets = self.factions_here(player);
+                    if let [target] = targets[..] {
+                        self.stack.pop();
+                        self.stack.push(Step::VagabondAidCard { player, target });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Player(targets),
+                        };
+                    }
+                }
+                Step::VagabondAidCard { player, target } => {
+                    let cards = self.matching_cards(player, self.pawn(player));
+                    if let [card] = cards[..] {
+                        self.stack.pop();
+                        self.give_aid_card(player, target, card);
+                        self.stack.push(Step::VagabondAidExhaust { player, target });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
+                Step::VagabondAidExhaust { player, target } => {
+                    let items = self.vagabond(player).ready_slots();
+                    if let [(item, _, _)] = items[..] {
+                        self.stack.pop();
+                        self.vagabond_mut(player).exhaust(item);
+                        self.count_aid(player, target);
+                        self.stack.push(Step::VagabondAidTake { player, target });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                items.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondAidTake { player, target } => {
+                    let items = self.aid_items(target);
+                    if items.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalItem(items),
                         };
                     }
                 }

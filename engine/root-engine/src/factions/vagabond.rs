@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 use crate::board::{Piece, MAX_CLEARINGS, MAX_PLAYERS};
-use crate::cards::Item;
+use crate::cards::{CardId, Item};
 use crate::factions::FactionState;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
@@ -77,8 +77,18 @@ pub(crate) const ITEMS: [Item; Item::COUNT] = [
     Item::Torch,
 ];
 
+/// Law 9.2.9.I, plancia del Vagabondo (`docs/Root PNP (Final) Faction Boards (Fronts).pdf`,
+/// p. 4): Aiuti nello stesso turno per passare allo spazio successivo del tracciato Alleato...
+const AID_COST: [u8; 3] = [1, 2, 3];
+/// ...e punti dello spazio raggiunto.
+const TRACK_VP: [u32; 3] = [1, 2, 2];
+/// Law 9.2.9.II: l'ultimo spazio del tracciato.
+pub(crate) const ALLIED: u8 = 3;
+/// Law 9.2.9.IIa: punti per ogni Aiuto a un Alleato.
+const ALLY_AID_VP: u32 = 2;
+
 /// Law 9.2.9: relazione con una fazione non Vagabondo, come spazio del tracciato Alleato
-/// (quattro spazi: `Track(0)` è Indifferente, l'ultimo è Alleato).
+/// (quattro spazi: `Track(0)` è Indifferente, `Track(ALLIED)` è Alleato).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relationship {
     Track(u8),
@@ -238,6 +248,17 @@ impl VagabondState {
 
     pub(crate) fn ready(&self, item: Item) -> u8 {
         self.item_count(item, ItemState::READY)
+    }
+
+    /// Oggetti scoperti e integri (si possono esaurire).
+    pub(crate) fn ready_slots(&self) -> Vec<(Item, ItemState, u8)> {
+        self.slots(|i, s| {
+            if s == ItemState::READY {
+                self.item_count(i, s)
+            } else {
+                0
+            }
+        })
     }
 
     /// Law 9.5.7: oggetti nel Damaged box.
@@ -420,8 +441,8 @@ impl GameState {
         }
     }
 
-    /// Law 9.5.6: fazioni con pezzi nella radura della pedina.
-    pub(crate) fn strike_targets(&self, player: usize) -> Vec<usize> {
+    /// Fazioni con pezzi nella radura della pedina (Law 9.5.4, 9.5.6).
+    pub(crate) fn factions_here(&self, player: usize) -> Vec<usize> {
         let c = self.pawn(player);
         if c >= MAX_CLEARINGS {
             return Vec::new();
@@ -460,6 +481,61 @@ impl GameState {
         }
     }
 
+    /// Law 9.5.4: c'è una fazione nella radura, una carta del seme e un oggetto da esaurire.
+    fn can_aid(&self, player: usize) -> bool {
+        let c = self.pawn(player);
+        c < MAX_CLEARINGS
+            && !self.factions_here(player).is_empty()
+            && !self.matching_cards(player, c).is_empty()
+            && !self.vagabond(player).ready_slots().is_empty()
+    }
+
+    /// Law 9.5.4: la carta passa alla fazione aiutata, che sa chi gliel'ha data.
+    pub(crate) fn give_aid_card(&mut self, player: usize, target: usize, card: CardId) {
+        self.players[player].hand.retain(|&c| c != card);
+        self.players[target].hand.push(card);
+        self.reveal(target, &[card], 1 << player);
+    }
+
+    /// Law 9.2.9.I–II: un Aiuto avvicina all'Alleanza (o, da Alleato, vale due punti); con una
+    /// fazione Ostile non cambia nulla (9.2.9.IIIc).
+    pub(crate) fn count_aid(&mut self, player: usize, target: usize) {
+        match self.vagabond(player).relationships[target] {
+            Relationship::Hostile => {}
+            Relationship::Track(ALLIED) => self.score(player, ALLY_AID_VP),
+            Relationship::Track(space) => {
+                let aided = &mut self.turn_state.aided[target];
+                *aided += 1;
+                if *aided >= AID_COST[usize::from(space)] {
+                    // ogni Aiuto vale per un solo passo
+                    *aided = 0;
+                    self.vagabond_mut(player).relationships[target] =
+                        Relationship::Track(space + 1);
+                    self.score(player, TRACK_VP[usize::from(space)]);
+                }
+            }
+        }
+    }
+
+    /// Law 9.5.4: oggetti fabbricati della fazione aiutata, uno per tipo.
+    pub(crate) fn aid_items(&self, target: usize) -> Vec<(Item, ItemState)> {
+        ITEMS
+            .iter()
+            .filter(|i| self.players[target].items.contains(i))
+            .map(|&i| (i, ItemState::READY))
+            .collect()
+    }
+
+    /// Law 9.5.4: l'oggetto va nella Satchel scoperto (o sul suo tracciato).
+    pub(crate) fn take_aid_item(&mut self, player: usize, target: usize, item: Item) {
+        let items = &mut self.players[target].items;
+        let Some(i) = items.iter().position(|&x| x == item) else {
+            unreachable!("oggetto scelto tra quelli fabbricati");
+        };
+        items.remove(i);
+        self.vagabond_mut(player).add_item(item, ItemState::READY);
+    }
+
     /// Law 9.2.9.III: togliere un guerriero di una fazione la rende Ostile.
     pub(crate) fn warrior_removed_by_vagabond(&mut self, player: usize, target: usize) {
         self.vagabond_mut(player).relationships[target] = Relationship::Hostile;
@@ -478,8 +554,11 @@ impl GameState {
         if v.ready(Item::Hammer) > 0 && !v.damaged_slots().is_empty() {
             buttons.push(Button::Repair);
         }
-        if v.ready(Item::Crossbow) > 0 && !self.strike_targets(player).is_empty() {
+        if v.ready(Item::Crossbow) > 0 && !self.factions_here(player).is_empty() {
             buttons.push(Button::Strike);
+        }
+        if self.can_aid(player) {
+            buttons.push(Button::Aid);
         }
         buttons
     }
@@ -498,7 +577,7 @@ impl GameState {
 mod tests {
     use std::sync::Arc;
 
-    use super::{quests, Character, ItemState, Relationship, CHARACTERS, RUIN_ITEMS};
+    use super::{quests, Character, ItemState, Relationship, ALLIED, CHARACTERS, RUIN_ITEMS};
     use crate::board::MAX_CLEARINGS;
     use crate::board::{BuildingKind, Piece, Token, TokenKind};
     use crate::cards::{CardDb, Item};
@@ -508,7 +587,7 @@ mod tests {
     use crate::state::{
         Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
     };
-    use crate::testutil::{give, place_buildings};
+    use crate::testutil::{clear_hand, give, place_buildings};
 
     const READY: ItemState = ItemState::READY;
     const EXHAUSTED: ItemState = ItemState {
@@ -1140,5 +1219,118 @@ mod tests {
         // nella foresta non si colpisce
         let g = daylight(set_up(Character::Ranger), MAX_CLEARINGS + 3);
         assert!(!buttons(&g).contains(&Button::Strike));
+    }
+
+    /// Un Aiuto alla Marquise in 5 (volpe) con la carta `kind`: esaurisce il primo oggetto
+    /// offerto e non prende oggetti.
+    fn aid(g: &mut GameState, kind: &str) {
+        let id = give(g, 2, kind);
+        press(g, Button::Aid);
+        loop {
+            match g.pending() {
+                Pending::Decision {
+                    player: 2,
+                    question: Question::Card { .. },
+                } => g.apply(Action::Card(id)).unwrap(),
+                Pending::Decision {
+                    player: 2,
+                    question: Question::Item(items),
+                } => g.apply(Action::Item(items[0].0, items[0].1)).unwrap(),
+                Pending::Decision {
+                    player: 2,
+                    question: Question::OptionalItem(_),
+                } => g.apply(Action::Pass).unwrap(),
+                _ => break,
+            }
+            if matches!(
+                g.pending(),
+                Pending::Decision {
+                    question: Question::Buttons(_),
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn aid_gives_a_card_takes_an_item_and_improves_the_relationship() {
+        // Law 9.5.4 (Autunno: 5 è volpe, c'è un guerriero della Marquise)
+        let mut g = set_up(Character::Thief);
+        clear_hand(&mut g, 2);
+        let fox = give(&mut g, 2, "fox_anvil");
+        give(&mut g, 2, "bunny_cobbler");
+        g.players[0].items = vec![Item::Hammer, Item::Sword];
+        let mut g = daylight(g, 5);
+        let vp = g.vp(2);
+        press(&mut g, Button::Aid);
+        // una sola fazione e una sola carta del seme: si sceglie l'oggetto da esaurire
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Item(vec![
+                    (Item::Boot, READY),
+                    (Item::Sword, READY),
+                    (Item::Teapot, READY),
+                    (Item::Torch, READY),
+                ])
+            }
+        );
+        g.apply(Action::Item(Item::Torch, READY)).unwrap();
+        assert_eq!(g.hand(0).last(), Some(&fox));
+        assert!(!g.hand(2).contains(&fox));
+        // Law 9.2.9.I: dall'Indifferente al primo spazio con un Aiuto, +1
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Track(1));
+        assert_eq!(g.vp(2), vp + 1);
+        // poi, se vuole, un oggetto fabbricato della Marquise
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::OptionalItem(vec![(Item::Hammer, READY), (Item::Sword, READY)])
+            }
+        );
+        g.apply(Action::Item(Item::Hammer, READY)).unwrap();
+        assert_eq!(g.vagabond(2).item_count(Item::Hammer, READY), 1);
+        assert_eq!(g.items(0), &[Item::Sword]);
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+        // senza carte del seme non si aiuta più
+        assert!(!buttons(&g).contains(&Button::Aid));
+    }
+
+    #[test]
+    fn aids_needed_grow_along_the_track_and_allies_score_two() {
+        // plancia del Vagabondo: 1, 2, 3 Aiuti nello stesso turno per +1, +2, +2
+        let mut g = set_up(Character::Thief);
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(1);
+        let mut g = daylight(g, 5);
+        let vp = g.vp(2);
+        aid(&mut g, "fox_anvil");
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Track(1));
+        // il conto riparte a ogni turno
+        g.turn_state = crate::state::TurnState::default();
+        aid(&mut g, "fox_travelgear");
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Track(1));
+        aid(&mut g, "fox_foxfolksteel");
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Track(2));
+        assert_eq!(g.vp(2), vp + 2);
+        // Law 9.2.9.IIa: con un Alleato, due punti per ogni Aiuto
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(ALLIED);
+        aid(&mut g, "fox_roottea");
+        assert_eq!(g.vp(2), vp + 4);
+    }
+
+    #[test]
+    fn a_hostile_faction_can_be_aided_but_not_befriended() {
+        // Law 9.2.9.IIIc: l'Aiuto a una fazione Ostile serve solo a prendere oggetti
+        let mut g = set_up(Character::Thief);
+        g.vagabond_mut(2).relationships[0] = Relationship::Hostile;
+        let mut g = daylight(g, 5);
+        let vp = g.vp(2);
+        aid(&mut g, "fox_anvil");
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Hostile);
+        assert_eq!(g.vp(2), vp);
     }
 }
