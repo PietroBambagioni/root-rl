@@ -600,6 +600,17 @@ impl GameState {
         }
     }
 
+    /// Law 9.5.8, 9.2.1: un H scoperto per icona; la radura della pedina deve avere il seme
+    /// di ogni icona precisa (Law 4.1.1: nella foresta la pedina non ha seme).
+    pub(crate) fn vagabond_can_pay(&self, player: usize, cost: &[Suit]) -> bool {
+        let c = self.pawn(player);
+        c < MAX_CLEARINGS
+            && usize::from(self.vagabond(player).ready(Item::Hammer)) >= cost.len()
+            && cost
+                .iter()
+                .all(|&s| s == Suit::Bird || self.map.clearings[c].suit == Some(s))
+    }
+
     /// Azioni del Giorno del Vagabondo disponibili (Law 9.5).
     pub(crate) fn vagabond_daylight_buttons(&self, player: usize) -> Vec<Button> {
         let v = self.vagabond(player);
@@ -621,6 +632,9 @@ impl GameState {
         }
         if !self.completable_quests(player).is_empty() {
             buttons.push(Button::Quest);
+        }
+        if !self.craftable(player).is_empty() {
+            buttons.push(Button::Craft);
         }
         buttons
     }
@@ -1460,5 +1474,66 @@ mod tests {
         let mut g = daylight(g, 4);
         press(&mut g, Button::Quest);
         assert_eq!(g.vagabond(2).item_count(Item::Boot, EXHAUSTED), 2);
+    }
+
+    #[test]
+    fn crafting_exhausts_one_hammer_per_icon_of_the_clearing_suit() {
+        // Law 9.5.8, 9.2.1 (Autunno: 5 è volpe). Incudine: una volpe, un martello, 2 punti
+        let mut g = set_up(Character::Tinker);
+        clear_hand(&mut g, 2);
+        let anvil = give(&mut g, 2, "fox_anvil");
+        give(&mut g, 2, "fox_foxfolksteel");
+        give(&mut g, 2, "fox_travelgear");
+        let mut g = daylight(g, 5);
+        let vp = g.vp(2);
+        press(&mut g, Button::Craft);
+        // Acciaio volpino vuole due martelli, Equipaggiamento una radura coniglio
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Card {
+                    cards: vec![anvil],
+                    optional: false
+                }
+            }
+        );
+        g.apply(Action::Card(anvil)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Hammer, EXHAUSTED), 1);
+        // l'oggetto fabbricato va subito nella Satchel, scoperto (niente Crafted Items box)
+        assert_eq!(v.item_count(Item::Hammer, READY), 1);
+        assert!(g.items(2).is_empty());
+        assert_eq!(g.item_supply()[Item::Hammer as usize], 0);
+        assert_eq!(g.vp(2), vp + 2);
+        // senza il limite di una volta per turno (4.1.1): con due martelli scoperti si fabbrica
+        // ancora
+        set(&mut g, Item::Hammer, READY, 2);
+        g.refresh();
+        assert!(buttons(&g).contains(&Button::Craft));
+        press(&mut g, Button::Craft);
+        g.apply(Action::Card(crate::testutil::card(&g, "fox_foxfolksteel")))
+            .unwrap();
+        assert_eq!(g.vagabond(2).item_count(Item::Sword, READY), 1);
+    }
+
+    #[test]
+    fn crafting_needs_a_clearing() {
+        // Law 4.1.1: il seme del pezzo di crafting è quello della sua radura; nella foresta
+        // la pedina non ne ha, nemmeno per i costi di seme qualsiasi
+        let mut g = set_up(Character::Tinker);
+        clear_hand(&mut g, 2);
+        give(&mut g, 2, "bird_royalclaim");
+        set(&mut g, Item::Hammer, READY, 4);
+        let g = daylight(g, MAX_CLEARINGS + 3);
+        assert!(!buttons(&g).contains(&Button::Craft));
+        let mut g = set_up(Character::Tinker);
+        clear_hand(&mut g, 2);
+        let claim = give(&mut g, 2, "bird_royalclaim");
+        set(&mut g, Item::Hammer, READY, 4);
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Craft);
+        g.apply(Action::Card(claim)).unwrap();
+        assert_eq!(g.vagabond(2).item_count(Item::Hammer, EXHAUSTED), 4);
     }
 }
