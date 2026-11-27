@@ -9,7 +9,7 @@ use crate::board::{MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::FactionState;
 use crate::map::Suit;
-use crate::state::GameState;
+use crate::state::{Button, GameState};
 
 /// I nove personaggi del gioco digitale (Appendice V.1–V.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +82,8 @@ pub(crate) const ITEMS: [Item; Item::COUNT] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relationship {
     Track(u8),
+    /// Law 9.2.9.III
+    Hostile,
 }
 
 /// Stato di un oggetto sulla plancia (Law 9.2.5): scoperto o esausto (coperto), danneggiato o no.
@@ -228,6 +230,31 @@ impl VagabondState {
         ITEM_LIMIT + 2 * usize::from(self.on_track(Item::Sack))
     }
 
+    /// Law 9.2.5: esaurisce un oggetto scoperto e integro (dal tracciato passa nella Satchel).
+    pub(crate) fn exhaust(&mut self, item: Item) {
+        self.items[item as usize][ItemState::READY.index()] -= 1;
+        self.items[item as usize][ItemState::STATES[1].index()] += 1;
+    }
+
+    pub(crate) fn ready(&self, item: Item) -> u8 {
+        self.item_count(item, ItemState::READY)
+    }
+
+    /// Law 9.5.7: oggetti nel Damaged box.
+    pub(crate) fn damaged_slots(&self) -> Vec<(Item, ItemState, u8)> {
+        self.slots(|i, s| if s.damaged { self.item_count(i, s) } else { 0 })
+    }
+
+    /// Law 9.5.7: l'oggetto torna nella Satchel dallo stesso lato.
+    pub(crate) fn repair(&mut self, item: Item, state: ItemState) {
+        self.items[item as usize][state.index()] -= 1;
+        let repaired = ItemState {
+            damaged: false,
+            ..state
+        };
+        self.items[item as usize][repaired.index()] += 1;
+    }
+
     /// Scopre un oggetto esausto (resta danneggiato se lo era).
     pub(crate) fn flip_up(&mut self, item: Item, state: ItemState) {
         self.items[item as usize][state.index()] -= 1;
@@ -300,17 +327,24 @@ impl GameState {
         }
     }
 
-    /// Law 9.4.2, 2.4.1: radure e foreste adiacenti alla pedina.
-    pub(crate) fn slip_options(&self, player: usize) -> Vec<usize> {
+    pub(crate) fn pawn(&self, player: usize) -> usize {
         let Some(node) = self.vagabond(player).pawn else {
-            unreachable!("Slip prima del setup del Vagabondo");
+            unreachable!("pedina del Vagabondo prima del setup");
         };
+        node
+    }
+
+    /// Law 9.4.2, 2.4.1: radure e foreste adiacenti alla pedina; dalla radura del Traghetto
+    /// anche le altre radure costiere (Law M.3.5: lo Slip è un movimento).
+    pub(crate) fn slip_options(&self, player: usize) -> Vec<usize> {
+        let node = self.pawn(player);
         let forests = &self.map.forests;
         let mut options: Vec<usize> = if node < MAX_CLEARINGS {
             let touching = (0..forests.len()).filter(|&f| forests[f].clearings.contains(&node));
             self.map.adjacent[node]
                 .iter()
                 .copied()
+                .chain(self.ferry_destinations(node))
                 .chain(touching.map(|f| MAX_CLEARINGS + f))
                 .collect()
         } else {
@@ -320,6 +354,86 @@ impl GameState {
         };
         options.sort_unstable();
         options
+    }
+
+    /// Muove la pedina; fra due radure non adiacenti il movimento è col Traghetto (Law M.3.5).
+    pub(crate) fn move_pawn(&mut self, player: usize, to: usize) {
+        let from = self.pawn(player);
+        self.vagabond_mut(player).pawn = Some(to);
+        if from < MAX_CLEARINGS && to < MAX_CLEARINGS && !self.map.adjacent[from].contains(&to) {
+            self.use_ferry(player, to);
+        }
+    }
+
+    /// Law 9.5.1, 9.2.9.IIIb: un M, più uno se ci sono guerrieri di una fazione Ostile.
+    pub(crate) fn boots_to_enter(&self, player: usize, clearing: usize) -> u8 {
+        let v = self.vagabond(player);
+        let hostile = (0..self.players.len()).any(|p| {
+            v.relationships[p] == Relationship::Hostile && self.board[clearing].warriors[p] > 0
+        });
+        1 + u8::from(hostile)
+    }
+
+    /// Law 9.5.1, 9.2.4 (Nimble, anche col Traghetto): mai verso una foresta; dalla foresta
+    /// verso le radure adiacenti.
+    pub(crate) fn vagabond_moves(&self, player: usize) -> Vec<usize> {
+        let node = self.pawn(player);
+        let boots = self.vagabond(player).ready(Item::Boot);
+        let to: Vec<usize> = if node < MAX_CLEARINGS {
+            self.map.adjacent[node]
+                .iter()
+                .copied()
+                .chain(self.ferry_destinations(node))
+                .collect()
+        } else {
+            self.map.forests[node - MAX_CLEARINGS].clearings.clone()
+        };
+        let mut to: Vec<usize> = to
+            .into_iter()
+            .filter(|&c| self.boots_to_enter(player, c) <= boots)
+            .collect();
+        to.sort_unstable();
+        to
+    }
+
+    /// Law 9.5.3: la pedina è in una radura con una rovina e ha una F scoperta.
+    fn can_explore(&self, player: usize) -> bool {
+        let node = self.pawn(player);
+        node < MAX_CLEARINGS
+            && !self.board[node].ruin_items.is_empty()
+            && self.vagabond(player).ready(Item::Torch) > 0
+    }
+
+    /// Law 9.5.3: esaurisce una F, prende l'oggetto della rovina e segna un punto; l'ultimo
+    /// oggetto toglie la rovina.
+    pub(crate) fn explore(&mut self, player: usize) {
+        let c = self.pawn(player);
+        let Some(item) = self.board[c].ruin_items.pop() else {
+            unreachable!("Esplorazione senza rovina");
+        };
+        let v = self.vagabond_mut(player);
+        v.exhaust(Item::Torch);
+        v.add_item(item, ItemState::READY);
+        self.score(player, 1);
+        if self.board[c].ruin_items.is_empty() {
+            self.board[c].ruin = false;
+        }
+    }
+
+    /// Azioni del Giorno del Vagabondo disponibili (Law 9.5).
+    pub(crate) fn vagabond_daylight_buttons(&self, player: usize) -> Vec<Button> {
+        let v = self.vagabond(player);
+        let mut buttons = Vec::new();
+        if !self.vagabond_moves(player).is_empty() {
+            buttons.push(Button::Move);
+        }
+        if self.can_explore(player) {
+            buttons.push(Button::Explore);
+        }
+        if v.ready(Item::Hammer) > 0 && !v.damaged_slots().is_empty() {
+            buttons.push(Button::Repair);
+        }
+        buttons
     }
 
     pub(crate) fn ruins(&self) -> usize {
@@ -342,7 +456,10 @@ mod tests {
     use crate::factions::eyrie::Leader;
     use crate::factions::Faction;
     use crate::map::Map;
-    use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step};
+    use crate::state::{
+        Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
+    };
+    use crate::testutil::give;
 
     const READY: ItemState = ItemState::READY;
     const EXHAUSTED: ItemState = ItemState {
@@ -360,6 +477,39 @@ mod tests {
 
     fn set(g: &mut GameState, item: Item, state: ItemState, n: u8) {
         g.vagabond_mut(2).items[item as usize][state.index()] = n;
+    }
+
+    /// Il Giorno del Vagabondo, con la pedina nel nodo `pawn`.
+    fn daylight(mut g: GameState, pawn: usize) -> GameState {
+        g.vagabond_mut(2).pawn = Some(pawn);
+        g.current = 2;
+        g.start(Step::Daylight);
+        g
+    }
+
+    fn buttons(g: &GameState) -> Vec<Button> {
+        match g.pending() {
+            Pending::Decision {
+                player: 2,
+                question: Question::Buttons(b),
+            } => b.clone(),
+            other => panic!("non è il menu del Giorno del Vagabondo: {other:?}"),
+        }
+    }
+
+    fn press(g: &mut GameState, button: Button) {
+        let i = buttons(g).iter().position(|&b| b == button).unwrap();
+        g.apply(Action::Button(i)).unwrap();
+    }
+
+    fn clearing_options(g: &GameState) -> Vec<usize> {
+        match g.pending() {
+            Pending::Decision {
+                question: Question::Clearing(c) | Question::OptionalClearing(c),
+                ..
+            } => c.clone(),
+            other => panic!("non si sceglie una radura: {other:?}"),
+        }
     }
 
     /// Marquise, Eyrie e Vagabondo sull'Autunno, mazzo mescolato: si prepara la Marquise.
@@ -741,5 +891,136 @@ mod tests {
         ));
         // tolto dal gioco, non torna nella riserva
         assert_eq!(g.item_supply(), &crate::cards::ITEM_SUPPLY);
+    }
+
+    #[test]
+    fn move_exhausts_a_boot_and_never_enters_a_forest() {
+        // Law 9.5.1: dalla foresta 3 solo verso le radure adiacenti (4, 5, 11)
+        let mut g = daylight(set_up(Character::Thief), MAX_CLEARINGS + 3);
+        assert_eq!(buttons(&g), vec![Button::EndDaylight, Button::Move]);
+        press(&mut g, Button::Move);
+        assert_eq!(clearing_options(&g), vec![4, 5, 11]);
+        g.apply(Action::Clearing(5)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.pawn, Some(5));
+        assert_eq!(v.item_count(Item::Boot, EXHAUSTED), 1);
+        // senza stivali scoperti non si muove più
+        assert!(!buttons(&g).contains(&Button::Move));
+        // Law 9.2.4 Nimble: si muove anche se nessuno dei due governa; mai verso le foreste
+        set(&mut g, Item::Boot, READY, 1);
+        g.board[4].warriors[0] = 3;
+        g.refresh();
+        press(&mut g, Button::Move);
+        assert_eq!(clearing_options(&g), vec![3, 4, 6, 9, 11]);
+    }
+
+    #[test]
+    fn moving_into_hostile_warriors_costs_an_extra_boot() {
+        // Law 9.2.9.IIIb: un M in più verso guerrieri di una fazione Ostile (l'Eyrie, che ha
+        // guerrieri solo nel suo angolo 0; la Marquise ne ha quasi ovunque)
+        let mut g = set_up(Character::Thief);
+        g.vagabond_mut(2).relationships[1] = Relationship::Hostile;
+        g.board[4].warriors[1] = 1;
+        let mut g = daylight(g, MAX_CLEARINGS + 3);
+        press(&mut g, Button::Move);
+        assert_eq!(clearing_options(&g), vec![5, 11]);
+        let mut g = set_up(Character::Ronin);
+        g.vagabond_mut(2).relationships[1] = Relationship::Hostile;
+        g.board[4].warriors[1] = 1;
+        let mut g = daylight(g, MAX_CLEARINGS + 3);
+        press(&mut g, Button::Move);
+        assert_eq!(clearing_options(&g), vec![4, 5, 11]);
+        g.apply(Action::Clearing(4)).unwrap();
+        assert_eq!(g.vagabond(2).item_count(Item::Boot, EXHAUSTED), 2);
+    }
+
+    #[test]
+    fn the_ferry_carries_the_vagabond_in_move_and_slip() {
+        // Law M.3.5 con Nimble (9.2.4): anche senza governare; il Vagabondo pesca una carta.
+        // Traghetto finto sull'Autunno: in 5, radure costiere 0, 5, 10
+        let mut g = set_up(Character::Ronin);
+        let map = std::sync::Arc::make_mut(&mut g.map);
+        map.ferry = Some(5);
+        map.coastal = vec![0, 5, 10];
+        g.board[5].warriors[0] = 3;
+        let mut g = daylight(g, 5);
+        let hand = g.hand(2).len();
+        press(&mut g, Button::Move);
+        assert_eq!(clearing_options(&g), vec![0, 3, 4, 6, 9, 10, 11]);
+        g.apply(Action::Clearing(10)).unwrap();
+        assert_eq!(g.vagabond(2).pawn, Some(10));
+        assert_eq!(g.map().ferry, Some(10));
+        assert_eq!(g.hand(2).len(), hand + 1);
+        // una volta per turno
+        press(&mut g, Button::Move);
+        assert!(!clearing_options(&g).contains(&0));
+        // lo Slip è un movimento: anche lui può prendere il Traghetto (turno nuovo)
+        let mut g = set_up(Character::Thief);
+        let map = std::sync::Arc::make_mut(&mut g.map);
+        map.ferry = Some(5);
+        map.coastal = vec![0, 5, 10];
+        g.vagabond_mut(2).pawn = Some(5);
+        g.current = 2;
+        g.start(Step::VagabondSlip { player: 2 });
+        assert!(clearing_options(&g).contains(&0));
+        g.apply(Action::Clearing(0)).unwrap();
+        assert_eq!(g.map().ferry, Some(0));
+        assert_eq!(g.hand(2).len(), hand + 1);
+    }
+
+    #[test]
+    fn explore_takes_the_ruin_item_and_scores() {
+        // Law 9.5.3 (Autunno, rovine in 3, 5, 6, 7): sotto la rovina in 3 c'è la spada
+        let mut g = daylight(set_up(Character::Thief), 3);
+        assert_eq!(g.board()[3].ruin_items, vec![Item::Sword]);
+        let vp = g.vp(2);
+        press(&mut g, Button::Explore);
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Torch, EXHAUSTED), 1);
+        assert_eq!(v.item_count(Item::Sword, READY), 2);
+        assert_eq!(g.vp(2), vp + 1);
+        // l'ultimo oggetto toglie la rovina
+        assert!(!g.board()[3].ruin);
+        assert!(g.board()[3].ruin_items.is_empty());
+        assert!(!buttons(&g).contains(&Button::Explore));
+    }
+
+    #[test]
+    fn repair_moves_a_damaged_item_back_keeping_its_side() {
+        // Law 9.5.7: un H esaurito, l'oggetto torna nella Satchel dallo stesso lato
+        let mut g = set_up(Character::Tinker);
+        set(&mut g, Item::Sword, DAMAGED_EXHAUSTED, 1);
+        set(&mut g, Item::Boot, READY, 0);
+        set(&mut g, Item::Boot, DAMAGED, 1);
+        let mut g = daylight(g, MAX_CLEARINGS + 3);
+        press(&mut g, Button::Repair);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Item(vec![
+                    (Item::Boot, DAMAGED),
+                    (Item::Sword, DAMAGED_EXHAUSTED)
+                ])
+            }
+        );
+        g.apply(Action::Item(Item::Sword, DAMAGED_EXHAUSTED))
+            .unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Sword, EXHAUSTED), 1);
+        assert_eq!(v.item_count(Item::Hammer, EXHAUSTED), 1);
+        assert_eq!(v.item_count(Item::Boot, DAMAGED), 1);
+        // senza H scoperti non si ripara più
+        assert!(!buttons(&g).contains(&Button::Repair));
+    }
+
+    #[test]
+    fn the_vagabond_cannot_activate_dominance() {
+        // Law 9.2.8: niente vittoria per Dominio (la coalizione è solo con 4 o più giocatori)
+        let mut g = set_up(Character::Thief);
+        g.players[2].vp = 12;
+        give(&mut g, 2, "fox_dominance");
+        let g = daylight(g, MAX_CLEARINGS + 3);
+        assert!(!buttons(&g).contains(&Button::ActivateDominance));
     }
 }

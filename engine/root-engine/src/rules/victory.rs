@@ -100,7 +100,9 @@ impl GameState {
             Button::EndDaylight
         }];
         // Law 3.3.1: almeno 10 punti, e il Dominio attivato non si sostituisce (3.3.2)
+        // Law 9.2.8: il Vagabondo non attiva il Dominio per vincere (coalizioni con 4+ giocatori)
         if p.dominance.is_none()
+            && p.faction != Faction::Vagabond
             && p.vp >= DOMINANCE_MIN_VP
             && !self.dominance_in_hand(player).is_empty()
         {
@@ -114,6 +116,9 @@ impl GameState {
         }
         if p.faction == Faction::Alliance {
             buttons.extend(self.alliance_daylight_buttons(player));
+        }
+        if p.faction == Faction::Vagabond {
+            buttons.extend(self.vagabond_daylight_buttons(player));
         }
         if self.tax_collector_usable(player) {
             buttons.push(Button::TaxCollector);

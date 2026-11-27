@@ -130,11 +130,15 @@ pub enum Button {
     Move,
     /// Law 8.6.1.IV: Organizzare.
     Organize,
+    /// Law 9.5.3: Esplorazione del Vagabondo.
+    Explore,
+    /// Law 9.5.7: Riparazione del Vagabondo.
+    Repair,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 22] = [
+    pub const ALL: [Button; 24] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -157,6 +161,8 @@ impl Button {
         Button::EndOperations,
         Button::Move,
         Button::Organize,
+        Button::Explore,
+        Button::Repair,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -457,6 +463,14 @@ pub(crate) enum Step {
     VagabondCapacity {
         player: usize,
     },
+    /// Law 9.5.1: radura di arrivo.
+    VagabondMove {
+        player: usize,
+    },
+    /// Law 9.5.7: oggetto danneggiato da riparare.
+    VagabondRepair {
+        player: usize,
+    },
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -573,7 +587,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 78;
+    pub(crate) const KINDS: usize = 80;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -658,6 +672,8 @@ impl Step {
             Step::VagabondRefresh { .. } => (75, [None, None]),
             Step::VagabondSlip { .. } => (76, [None, None]),
             Step::VagabondCapacity { .. } => (77, [None, None]),
+            Step::VagabondMove { .. } => (78, [None, None]),
+            Step::VagabondRepair { .. } => (79, [None, None]),
         }
     }
 }
@@ -985,7 +1001,13 @@ impl GameState {
                     Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
                         unreachable!("bottone dell'Alba nel menu del Giorno")
                     }
-                    Button::EndOperations | Button::Move | Button::Organize => {
+                    Button::Move => self.stack.push(Step::VagabondMove { player }),
+                    Button::Explore => self.explore(player),
+                    Button::Repair => {
+                        self.vagabond_mut(player).exhaust(Item::Hammer);
+                        self.stack.push(Step::VagabondRepair { player });
+                    }
+                    Button::EndOperations | Button::Organize => {
                         unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
                     }
                     Button::ActivateDominance => {
@@ -1241,7 +1263,16 @@ impl GameState {
                 });
             }
             (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
-                self.vagabond_mut(player).pawn = Some(node);
+                self.move_pawn(player, node);
+            }
+            (Some(Step::VagabondMove { player }), Action::Clearing(to)) => {
+                for _ in 0..self.boots_to_enter(player, to) {
+                    self.vagabond_mut(player).exhaust(Item::Boot);
+                }
+                self.move_pawn(player, to);
+            }
+            (Some(Step::VagabondRepair { player }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).repair(item, state);
             }
             (Some(Step::VagabondSlip { .. }), Action::Pass) => {}
             (Some(Step::VagabondCapacity { player }), Action::Item(item, state)) => {
@@ -1917,6 +1948,26 @@ impl GameState {
                             }
                             left -= n.min(left);
                         }
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondMove { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.vagabond_moves(player)),
+                    };
+                }
+                Step::VagabondRepair { player } => {
+                    let options = self.vagabond(player).damaged_slots();
+                    if let [(item, state, _)] = options[..] {
+                        self.stack.pop();
+                        self.vagabond_mut(player).repair(item, state);
                     } else {
                         return Pending::Decision {
                             player,

@@ -128,6 +128,54 @@ fn three_factions_with_the_alliance_finish_cleanly() {
     );
 }
 
+#[test]
+fn three_factions_with_the_vagabond_finish_cleanly() {
+    // Marquise, Eyrie e Vagabondo (Law 9) in ordine di turno casuale, sulle 4 mappe
+    let cards = Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap());
+    let (mut finished, mut explored, mut games) = (0, 0, 0);
+    for name in ["fall", "winter", "lake", "mountain"] {
+        let map = Arc::new(Map::from_json(&data(&format!("maps/{name}.json"))).unwrap());
+        for seed in 0..50 {
+            let mut factions = vec![Faction::Marquise, Faction::Eyrie, Faction::Vagabond];
+            factions.rotate_left(seed as usize % 3);
+            let config = Config {
+                factions,
+                seed,
+                random_suits: seed % 2 == 1,
+            };
+            let mut g = GameState::new(map.clone(), cards.clone(), config).unwrap();
+            let mut pick = Rng::new(seed ^ 0x7a6a);
+            games += 1;
+            for _ in 0..30_000 {
+                match g.pending() {
+                    Pending::GameOver { .. } => {
+                        finished += 1;
+                        break;
+                    }
+                    Pending::Chance(_) => {
+                        let outcome = g.sample_chance().unwrap();
+                        g.resolve_chance(outcome).unwrap();
+                    }
+                    Pending::Decision { .. } => {
+                        let actions = g.legal_actions();
+                        assert!(!actions.is_empty(), "{name} seed {seed}: {:?}", g.pending());
+                        let a = actions[pick.below(actions.len() as u64) as usize];
+                        g.apply(a).unwrap();
+                    }
+                }
+            }
+            // Law 9.5.3: le rovine esplorate fino in fondo spariscono
+            explored += g.board().iter().filter(|c| !c.ruin).count()
+                - map.clearings.iter().filter(|c| !c.ruin).count();
+        }
+    }
+    assert!(
+        finished > games / 2,
+        "finite solo {finished} partite su {games}"
+    );
+    assert!(explored > 0, "nessuna rovina esplorata");
+}
+
 /// Bottone del menu e poi subito Pass: due giri devono portare in stati diversi, se no l'agente
 /// può ripetere la coppia all'infinito senza far avanzare la partita.
 #[test]
