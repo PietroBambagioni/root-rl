@@ -68,6 +68,9 @@ class Config:
     fixed_share: float = 0.25  # quota delle partite di league riservata a Random e Greedy
     record_games: int = 2  # partite di valutazione salvate per fazione, da rivedere nel viewer
     save_every: int = 50  # iterazioni tra due checkpoint tenuti (itNNNNN.pt), per la curva Elo
+    # esperimenti contro l'interferenza fra fazioni (tronco condiviso in entrambi i casi)
+    faction_heads: bool = False  # teste di azioni, radure e valore separate per fazione
+    faction_adv_norm: bool = False  # vantaggi normalizzati per fazione dentro ogni minibatch
 
 
 def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False, first: int = 0) -> root_rs.Game:
@@ -87,8 +90,28 @@ def faction_of(player: int, first: int) -> int:
     return (player + first) % len(FACTIONS)
 
 
+def viewer_faction(global_: torch.Tensor) -> torch.Tensor:
+    """Fazione di chi osserva, letta dall'osservazione: `observe` in encoding.rs mette per primo il
+    blocco di chi guarda, con il one-hot della fazione subito dopo il flag di presenza."""
+    return global_[:, 1:1 + len(FACTIONS)].argmax(-1)
+
+
+def normalize_advantages(adv: torch.Tensor, faction: torch.Tensor, by_faction: bool) -> torch.Tensor:
+    if not by_faction:
+        return (adv - adv.mean()) / (adv.std() + 1e-8)
+    out = adv.clone()
+    for f in range(len(FACTIONS)):
+        sel = faction == f
+        if sel.sum() > 1:  # con un solo campione la deviazione standard non è definita
+            out[sel] = (adv[sel] - adv[sel].mean()) / (adv[sel].std() + 1e-8)
+    return out
+
+
 class Policy(nn.Module):
-    def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int, rounds: int = 2):
+    """Con `heads > 1`, una testa per fazione (scelta da `viewer_faction`) sopra un tronco condiviso."""
+
+    def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int, rounds: int = 2,
+                 heads: int = 1):
         super().__init__()
         # un canale per tipo di arco (sentieri, foreste): media dei vicini in ciascuno
         adj = torch.as_tensor(adjacency, dtype=torch.float32)
@@ -102,26 +125,37 @@ class Policy(nn.Module):
         self.trunk = nn.Sequential(
             nn.Linear(4 * hidden, 2 * hidden), nn.ReLU(), nn.Linear(2 * hidden, 2 * hidden), nn.ReLU()
         )
-        self.logits = nn.Linear(2 * hidden, n_actions)
+        self.logits = nn.ModuleList(nn.Linear(2 * hidden, n_actions) for _ in range(heads))
         # non lineare: con uno strato lineare il contributo del tronco è uguale per tutte le radure
         # e si cancella nel softmax, quindi la scelta della radura non dipenderebbe dalla domanda
-        self.clearing_logit = nn.Sequential(nn.Linear(3 * hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
-        self.value = nn.Linear(2 * hidden, 1)
+        self.clearing_logit = nn.ModuleList(
+            nn.Sequential(nn.Linear(3 * hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1)) for _ in range(heads)
+        )
+        self.value = nn.ModuleList(nn.Linear(2 * hidden, 1) for _ in range(heads))
 
     def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
         h = torch.relu(self.embed(clearings))
         for own, near in zip(self.own, self.near):
             h = torch.relu(own(h) + sum(lin(a @ h) for lin, a in zip(near, self.adj)))
         z = self.trunk(torch.cat([h.mean(1), h.amax(1), self.glob(global_)], -1))
-        per_clearing = self.clearing_logit(torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1))
+        hz = torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1)
+        # tutte le teste su tutto il batch, poi per ogni riga quella della sua fazione
+        rows = torch.arange(len(z))
+        head = viewer_faction(global_) if len(self.value) > 1 else torch.zeros_like(rows)
+        per_clearing = torch.stack([m(hz).squeeze(-1) for m in self.clearing_logit], 1)[rows, head]
+        logits = torch.stack([m(z) for m in self.logits], 1)[rows, head]
+        value = torch.stack([m(z).squeeze(-1) for m in self.value], 1)[rows, head]
         c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
-        logits = self.logits(z)
-        logits = torch.cat([logits[:, :c], per_clearing.squeeze(-1), logits[:, c + n:]], -1)
-        return logits.masked_fill(~mask, -1e9), self.value(z).squeeze(-1)
+        logits = torch.cat([logits[:, :c], per_clearing, logits[:, c + n:]], -1)
+        return logits.masked_fill(~mask, -1e9), value
 
 
-def make_policy(game: root_rs.Game, hidden: int) -> Policy:
-    return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden)
+def make_policy(game: root_rs.Game, hidden: int, heads: int = 1) -> Policy:
+    return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden, heads=heads)
+
+
+def policy_heads(cfg: Config) -> int:
+    return len(FACTIONS) if cfg.faction_heads else 1
 
 
 def potential(game: root_rs.Game, player: int, coef: float) -> float:
@@ -328,8 +362,7 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
             dist = Categorical(logits=logits)
             log_ratio = dist.log_prob(t["action"][idx]) - t["logp"][idx]
             ratio = log_ratio.exp()
-            adv = t["adv"][idx]
-            adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+            adv = normalize_advantages(t["adv"][idx], viewer_faction(t["global"][idx]), cfg.faction_adv_norm)
             pg = torch.max(-adv * ratio, -adv * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)).mean()
             vf = 0.5 * ((value - t["ret"][idx]) ** 2).mean()
             entropy = dist.entropy().mean()
@@ -398,7 +431,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
 def train(cfg: Config, out: Path) -> Policy:
     torch.manual_seed(cfg.seed)
     play = SelfPlay(cfg)
-    model = make_policy(play.games[0], cfg.hidden)
+    model = make_policy(play.games[0], cfg.hidden, policy_heads(cfg))
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
     out.mkdir(parents=True, exist_ok=True)
     (out / "games").mkdir(exist_ok=True)
@@ -460,7 +493,7 @@ def train(cfg: Config, out: Path) -> Policy:
 def load(path: Path) -> tuple[Policy, Config]:
     ckpt = torch.load(path, weights_only=True)
     cfg = Config(**ckpt["config"])
-    model = make_policy(SelfPlay(Config(**{**ckpt["config"], "envs": 1})).games[0], cfg.hidden)
+    model = make_policy(SelfPlay(Config(**{**ckpt["config"], "envs": 1})).games[0], cfg.hidden, policy_heads(cfg))
     model.load_state_dict(ckpt["model"])
     return model, cfg
 

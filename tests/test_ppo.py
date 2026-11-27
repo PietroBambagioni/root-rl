@@ -7,8 +7,8 @@ import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import (Config, SelfPlay, evaluate, faction_of, gae, load, make_policy, new_game, player_of,
-                    train, update)
+from rl.ppo import (FACTIONS, Config, SelfPlay, evaluate, faction_of, gae, load, make_policy, new_game,
+                    normalize_advantages, player_of, train, update, viewer_faction)
 
 
 def test_gae_follows_each_player_chain():
@@ -192,3 +192,55 @@ def test_update_returns_finite_losses():
     model = make_policy(play.games[0], cfg.hidden)
     stats = update(model, torch.optim.Adam(model.parameters()), play.collect(model), cfg)
     assert all(np.isfinite(v) for v in stats.values())
+
+
+def test_viewer_faction_is_read_from_the_observation():
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    for first in range(len(FACTIONS)):
+        g = new_game(map_json, cards_json, 0, first=first)
+        for viewer in range(g.num_players):
+            _, global_ = g.observe(viewer)
+            assert int(viewer_faction(torch.as_tensor(global_)[None])) == faction_of(viewer, first)
+
+
+def test_faction_heads_are_separate():
+    # cambiare la testa dell'Eyrie non tocca le uscite della Marquise, e viceversa
+    torch.manual_seed(0)
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    g = new_game(map_json, cards_json, 0)
+    model = make_policy(g, hidden=16, heads=len(FACTIONS))
+    obs = [g.observe(player_of(f, 0)) for f in range(len(FACTIONS))]
+    clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
+    global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
+    mask = torch.ones(len(obs), g.action_space_size, dtype=torch.bool)
+    before = model(clearings, global_, mask)
+    with torch.no_grad():
+        for head in (model.logits[1], model.clearing_logit[1], model.value[1]):
+            for param in head.parameters():
+                param.add_(1.0)
+    after = model(clearings, global_, mask)
+    for out_before, out_after in zip(before, after):
+        assert torch.equal(out_before[0], out_after[0])
+        assert not torch.allclose(out_before[1], out_after[1])
+
+
+def test_advantages_normalized_per_faction():
+    adv = torch.tensor([1.0, 3.0, 100.0, 300.0, 200.0])
+    faction = torch.tensor([0, 0, 1, 1, 1])
+    out = normalize_advantages(adv, faction, by_faction=True)
+    for f in range(len(FACTIONS)):
+        assert abs(float(out[faction == f].mean())) < 1e-6
+        assert abs(float(out[faction == f].std()) - 1.0) < 1e-5
+    # senza il flag: una sola media e deviazione su tutto il minibatch, come prima
+    pooled = normalize_advantages(adv, faction, by_faction=False)
+    assert torch.allclose(pooled, (adv - adv.mean()) / (adv.std() + 1e-8))
+
+
+def test_faction_experiments_train_and_reload(tmp_path):
+    cfg = Config(envs=2, steps=8, iterations=1, minibatches=2, epochs=1, hidden=16, eval_every=1, eval_games=1,
+                 max_decisions=50, faction_heads=True, faction_adv_norm=True)
+    train(cfg, tmp_path)
+    model, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg.faction_heads and len(model.value) == len(FACTIONS)
