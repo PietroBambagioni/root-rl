@@ -466,6 +466,36 @@ mod tests {
     }
 
     #[test]
+    fn birdsong_cards_come_before_adding_to_the_decree() {
+        // Stand and Deliver vale "in Alba"; l'ordine lo sceglie chi è di turno (Law 1.1.3) e il
+        // gioco la offre prima del Decreto (oracolo 99bea7e8): la carta rubata si può aggiungere
+        let mut g = eyrie_birdsong(Leader::Charismatic);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        give(&mut g, 1, "fox_anvil");
+        let deliver = give(&mut g, 1, "fox_standanddeliver");
+        g.players[1].hand.retain(|&c| c != deliver);
+        g.players[1].crafted.push(deliver);
+        let sword = give(&mut g, 0, "mouse_sword");
+        g.stack.clear();
+        g.start(Step::Birdsong);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Buttons(vec![Button::EndBirdsong, Button::StandAndDeliver])
+            }
+        );
+        g.apply(Action::Button(1)).unwrap();
+        g.resolve_chance(ChanceOutcome::Index(0)).unwrap();
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision { player: 1, question: Question::Card { cards, .. } }
+                if cards.contains(&sword)
+        ));
+    }
+
+    #[test]
     fn birdsong_adds_one_or_two_cards_with_at_most_one_bird() {
         // Law 7.4.2
         let mut g = eyrie_birdsong(Leader::Charismatic);

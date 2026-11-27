@@ -2242,7 +2242,7 @@ impl GameState {
                         self.winner = Some(self.current);
                     }
                     let player = self.current;
-                    // le abilità dell'Alba si offrono dopo i passi di fazione
+                    // le abilità dell'Alba si offrono anche dopo i passi di fazione
                     self.stack.push(Step::BirdsongCards { player });
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.4: un legno per segheria
@@ -2269,6 +2269,9 @@ impl GameState {
                             self.stack.push(Step::Draw { player, n: 1 });
                         }
                     }
+                    // le carte "in Alba" si usano quando si vuole (Law 1.1.3: sceglie chi è di
+                    // turno): anche prima dei passi di fazione, come nel gioco
+                    self.stack.push(Step::BirdsongCards { player });
                 }
                 Step::Evening => {
                     self.stack.pop();
