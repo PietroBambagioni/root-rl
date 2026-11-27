@@ -242,9 +242,10 @@ Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quin
 | [ ] T6.2 | Dialogo per eventi e informazioni non visibili dalla plancia: propria mano (se non inquadrata), conteggio carte avversarie ed eventuali carte viste (`known_cards` da `Decifratori`/`Imboscata ai viandanti`/`Oltraggio` — le mani altrui restano ignote anche all'utente, Law 1.2.1), esiti di dadi e pescate (iniettati nei nodi di caso del motore), conferme e undo | Partita fisica completa giocata dall'inizio alla fine con l'assistente | ⚠️ |
 | [ ] T6.3 | (Opzionale) App iOS nativa collegata al Mac | — | ⚠️ |
 
-**Ordine di lavoro:**
-1. **Fetta verticale MVP (2 giocatori, Marchesa vs Aquile su Autunno + semi casuali)**: M1 → M2 → M3 (`T3.1–T3.5`) → `T4.1–T4.3` (Autunno, semi casuali, ordine di turno alternato) → validare subito `T5.1–T5.5` e `T6.1–T6.2` sulle sole 8 classi di pezzi Marchesa/Aquile e mazzo base su una partita fisica reale.
-2. **Espansione a tutto Root**: `T3.6` (mappe complete nel motore + `Codebreakers`/`known_cards`) → `T4.4` passo 1 (4 mappe con adiacenza dinamica multi-canale), mentre `T3.7–T3.12` (8 fazioni rimanenti, Exiles, Landmarks, Hirelings, ADSET), `T4.4` passi 2–3 / `T4.5` (ponte IA ufficiali, 3–5 giocatori, IS-MCTS) e il completamento del dataset visione (`T5.2–T5.6`) procedono in parallelo.
+**Ordine di lavoro** (decisione del 27/11/2026: prima tutto il motore, poi la prova su una partita fisica):
+1. ✅ **MVP di addestramento (2 giocatori, Marchesa vs Aquile su Autunno + semi casuali)**: M1 → M2 → M3 (`T3.1–T3.5`) → `T4.1–T4.3`.
+2. **Motore completo**: `T3.6` (mappe complete + `Codebreakers`/`known_cards`) → `T3.7–T3.12` (8 fazioni rimanenti, Exiles, Landmarks, Hirelings, ADSET), ognuna con test della Law e replay contro l'oracolo; `T4.4` (4 mappe con adiacenza dinamica, ponte IA ufficiali, 3–5 giocatori) segue man mano.
+3. **Al tavolo**: `T5.1–T5.6` e `T6.1–T6.2` su una partita fisica reale, poi `T4.5` (livelli e IS-MCTS). Il dataset di visione (`T5.2`) può avanzare in parallelo.
 
 ---
 
