@@ -52,7 +52,11 @@ public class Plugin : BasePlugin
             harmony.PatchAll(typeof(MatchInitDump));
             harmony.PatchAll(typeof(DecisionLogger));
         }
-        if (Autoplay.Value) harmony.PatchAll(typeof(AutoplayPatch));
+        if (Autoplay.Value)
+        {
+            harmony.PatchAll(typeof(AutoplayPatch));
+            harmony.PatchAll(typeof(DecreeMovePatch));
+        }
         if (SkipIntro.Value) harmony.PatchAll(typeof(SkipIntroPatch));
         if (AutoStart.Value)
         {
