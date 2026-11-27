@@ -50,6 +50,8 @@ const STARTING_BUILDINGS: usize = 3;
 const STEP_FLAGS: usize = 5;
 /// Modificatori di battaglia: tattiche brutali, genieri, armerie di attaccante e difensore.
 const BATTLE_MODS: usize = 4;
+/// Alleanza: numero di sostenitori e ufficiali.
+const ALLIANCE: usize = 2;
 
 // Spazio delle azioni: segmenti uno dopo l'altro; le carte per ultime (dipendono dal mazzo).
 const PASS: usize = 0;
@@ -155,9 +157,10 @@ impl GameState {
 
     pub fn global_features(&self) -> usize {
         let k = self.cards.kinds;
-        let per_player = 1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS;
+        let per_player =
+            1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS + ALLIANCE;
         MAX_PLAYERS * per_player
-            + 2 * k
+            + 3 * k
             + 1
             + Item::COUNT
             + SUITS
@@ -247,7 +250,16 @@ impl GameState {
         let mut f = Features(&mut global, 0);
         for rel in 0..MAX_PLAYERS {
             if rel >= n {
-                f.skip(1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS);
+                f.skip(
+                    1 + FACTIONS
+                        + 2
+                        + Item::COUNT
+                        + 1
+                        + 2 * k
+                        + LEADERS * 2
+                        + COLUMNS * SUITS
+                        + ALLIANCE,
+                );
                 continue;
             }
             let p = &self.players[seat(rel)];
@@ -279,12 +291,17 @@ impl GameState {
                 }
                 None => f.skip(LEADERS * 2 + COLUMNS * SUITS),
             }
+            // Law 8.2.3: i Sostenitori sono coperti, se ne vede solo il numero
+            f.push(self.supporters(seat(rel)).len() as f32 / 10.0);
+            f.push(f32::from(self.officers(seat(rel))) / 5.0);
         }
         // la propria mano; gli scarti sono pubblici
         f.counts(
             k,
             self.players[viewer].hand.iter().map(|&c| self.kind_of(c)),
         );
+        // i propri Sostenitori (Law 8.2.3: l'Alleanza può guardarli)
+        f.counts(k, self.supporters(viewer).iter().map(|&c| self.kind_of(c)));
         f.counts(k, self.discard.iter().map(|&c| self.kind_of(c)));
         f.push(self.deck.len() as f32 / 54.0);
         for &left in &self.item_supply {
@@ -474,8 +491,13 @@ mod tests {
     fn new_game_on(name: &str, seed: u64) -> GameState {
         let map = Arc::new(Map::from_json(&data(&format!("maps/{name}.json"))).unwrap());
         let cards = Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap());
+        // seed dispari: anche l'Alleanza
+        let mut factions = vec![Faction::Marquise, Faction::Eyrie];
+        if seed % 2 == 1 {
+            factions.push(Faction::Alliance);
+        }
         let config = Config {
-            factions: vec![Faction::Marquise, Faction::Eyrie],
+            factions,
             seed,
             random_suits: false,
         };
@@ -528,14 +550,16 @@ mod tests {
 
     #[test]
     fn observations_have_a_fixed_shape() {
-        play(0, |g| {
-            for viewer in 0..2 {
-                let o = g.observe(viewer);
-                assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
-                assert_eq!(o.global.len(), g.global_features());
-                assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
-            }
-        });
+        for seed in 0..2 {
+            play(seed, |g| {
+                for viewer in 0..g.num_players() {
+                    let o = g.observe(viewer);
+                    assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
+                    assert_eq!(o.global.len(), g.global_features());
+                    assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
+                }
+            });
+        }
     }
 
     /// Il passo in cima alla pila, con le carte sostituite dalla prima carta dello stesso tipo:

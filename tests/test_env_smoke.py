@@ -72,3 +72,14 @@ def test_random_suits_change_the_observed_clearings():
     assert (suits(1, True).sum(axis=0) == 4).all()
     assert not np.array_equal(suits(1, True), suits(2, True))
     assert np.array_equal(suits(1, False), suits(2, False))
+
+
+def test_three_factions_with_the_alliance():
+    # T3.7: l'env accetta l'Alleanza (Law 8) come terza fazione
+    env = RootEnv(factions=("marquise", "eyrie", "alliance"))
+    api_test(env, num_cycles=1_000)
+    finished = 0
+    for seed in range(20):
+        play_random_game(env, seed)
+        finished += env.game.winner is not None
+    assert finished > 10

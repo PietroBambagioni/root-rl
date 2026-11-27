@@ -978,6 +978,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn supporters_are_hidden_from_the_other_players() {
+        // Law 8.2.3: coperti; gli altri ne vedono solo il numero
+        let g = bare();
+        let mut h = g.clone();
+        let a = support(&mut h, "fox_anvil");
+        let mut k = g.clone();
+        let b = support(&mut k, "mouse_sword");
+        assert_ne!(a, b);
+        assert_eq!(h.observe(0), k.observe(0));
+        assert_ne!(h.observe(2), k.observe(2));
+    }
+
+    #[test]
     fn evening_draws_one_plus_one_per_base() {
         // Law 8.6.2
         let mut g = set_up();
