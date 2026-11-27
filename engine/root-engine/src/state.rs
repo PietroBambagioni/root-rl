@@ -704,6 +704,11 @@ impl GameState {
         if !(2..=MAX_PLAYERS).contains(&n) || map.clearings.len() > MAX_CLEARINGS {
             return Err(EngineError::InvalidConfig);
         }
+        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test)
+        let f = &config.factions;
+        if (0..n).any(|i| f[i] != Faction::Generic && f[..i].contains(&f[i])) {
+            return Err(EngineError::InvalidConfig);
+        }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
         let random_suits = config.random_suits || map.clearings.iter().any(|c| c.suit.is_none());
         if random_suits && map.clearings.len() != SUIT_MARKERS.len() {
