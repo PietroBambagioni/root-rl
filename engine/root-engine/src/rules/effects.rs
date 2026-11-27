@@ -150,6 +150,7 @@ impl GameState {
             if w > 0 {
                 self.warriors_removed(enemy, c, w);
             }
+            self.full_removal(enemy, c);
         }
     }
 

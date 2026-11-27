@@ -194,6 +194,7 @@ impl GameState {
             for piece in pieces {
                 self.remove_piece(player, enemy, clearing, piece);
             }
+            self.full_removal(enemy, clearing);
         }
         self.place_building(player, base, clearing);
         let suit = self.map.clearings[clearing].suit;

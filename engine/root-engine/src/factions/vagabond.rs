@@ -63,6 +63,8 @@ const FACE_UP_QUESTS: usize = 3;
 const TRACK_SIZE: u8 = 3;
 /// Law 9.4.1: oggetti scoperti dal Refresh oltre ai due per T.
 const REFRESH: u8 = 3;
+/// Law 9.2.3: oggetti danneggiati da un effetto che toglie tutti i pezzi nemici.
+const FULL_REMOVAL_DAMAGE: u8 = 3;
 /// Law 9.6.4: limite degli oggetti senza B.
 const ITEM_LIMIT: usize = 6;
 /// Tipi di oggetto nell'ordine di `Item`.
@@ -598,6 +600,17 @@ impl GameState {
         }
     }
 
+    /// Law 9.2.3: un effetto che toglie tutti i pezzi nemici dalla radura del Vagabondo gli fa
+    /// danneggiare tre oggetti (la pedina resta, 9.2.2).
+    pub(crate) fn full_removal(&mut self, enemy: usize, clearing: usize) {
+        if self.pawn_in(enemy, clearing) {
+            self.stack.push(Step::VagabondDamage {
+                player: enemy,
+                left: FULL_REMOVAL_DAMAGE,
+            });
+        }
+    }
+
     /// Law 9.2.9.III: togliere un guerriero di una fazione la rende Ostile.
     pub(crate) fn warrior_removed_by_vagabond(&mut self, player: usize, target: usize) {
         self.vagabond_mut(player).relationships[target] = Relationship::Hostile;
@@ -780,10 +793,14 @@ mod tests {
 
     /// Marquise, Eyrie e Vagabondo sull'Autunno, mazzo mescolato: si prepara la Marquise.
     fn three_factions() -> GameState {
+        with_factions(vec![Faction::Marquise, Faction::Eyrie, Faction::Vagabond])
+    }
+
+    fn with_factions(factions: Vec<Faction>) -> GameState {
         let map = Map::from_json(include_str!("../../../../data/maps/fall.json")).unwrap();
         let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
         let config = Config {
-            factions: vec![Faction::Marquise, Faction::Eyrie, Faction::Vagabond],
+            factions,
             seed: 1,
             random_suits: false,
         };
@@ -1734,5 +1751,69 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Marquise, Eyrie, Alleanza (setup senza domande) e Ladro (giocatore 3) nella foresta 3.
+    fn with_the_alliance() -> GameState {
+        let mut g = with_factions(vec![
+            Faction::Marquise,
+            Faction::Eyrie,
+            Faction::Alliance,
+            Faction::Vagabond,
+        ]);
+        for c in [11, 11, 5, 4] {
+            g.apply(Action::Clearing(c)).unwrap();
+        }
+        g.apply(Action::Leader(Leader::Despot)).unwrap();
+        g.apply(Action::Character(Character::Thief)).unwrap();
+        g.apply(Action::Clearing(MAX_CLEARINGS + 3)).unwrap();
+        g.resolve_chance(ChanceOutcome::Permutation((0..quests().len()).collect()))
+            .unwrap();
+        g.resolve_chance(ChanceOutcome::Permutation(vec![3, 2, 1, 0]))
+            .unwrap();
+        g
+    }
+
+    /// Il Ladro (giocatore 3) danneggia tre dei suoi quattro oggetti.
+    fn damages_three_items(g: &mut GameState) {
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 3,
+                question: Question::Item(vec![
+                    (Item::Boot, READY),
+                    (Item::Sword, READY),
+                    (Item::Teapot, READY),
+                    (Item::Torch, READY),
+                ])
+            }
+        );
+        for item in [Item::Boot, Item::Sword, Item::Torch] {
+            g.apply(Action::Item(item, READY)).unwrap();
+        }
+        assert_eq!(g.vagabond(3).item_count(Item::Teapot, READY), 1);
+    }
+
+    #[test]
+    fn a_favor_in_the_vagabond_clearing_damages_three_items() {
+        // Law 9.2.3 con 4.1.2 (Autunno: 3 è coniglio)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).pawn = Some(3);
+        let favor = crate::testutil::card(&g, "bunny_favoroftherabbits");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        damages_three_items(&mut g);
+    }
+
+    #[test]
+    fn a_revolt_in_the_vagabond_clearing_damages_three_items() {
+        // Law 9.2.3 con 8.4.1.III (Autunno: 4 è topo)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).pawn = Some(4);
+        g.revolt(2, 4);
+        g.refresh();
+        damages_three_items(&mut g);
+        // la pedina resta (9.2.2)
+        assert_eq!(g.vagabond(3).pawn, Some(4));
     }
 }
