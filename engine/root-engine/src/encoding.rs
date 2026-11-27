@@ -141,7 +141,7 @@ impl GameState {
 
     pub fn global_features(&self) -> usize {
         let k = self.cards.kinds;
-        let per_player = 1 + FACTIONS + 2 + Item::COUNT + 1 + k + LEADERS * 2 + COLUMNS * SUITS;
+        let per_player = 1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS;
         MAX_PLAYERS * per_player
             + 2 * k
             + 1
@@ -238,7 +238,7 @@ impl GameState {
         let mut f = Features(&mut global, 0);
         for rel in 0..MAX_PLAYERS {
             if rel >= n {
-                f.skip(1 + FACTIONS + 2 + Item::COUNT + 1 + k + LEADERS * 2 + COLUMNS * SUITS);
+                f.skip(1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS);
                 continue;
             }
             let p = &self.players[seat(rel)];
@@ -251,6 +251,13 @@ impl GameState {
             }
             f.push(f32::from(u8::from(p.dominance.is_some())));
             f.counts(k, p.crafted.iter().map(|&c| self.kind_of(c)));
+            // carte note (`knowledge.rs`): degli altri, quelle che chi osserva ha visto; di sé,
+            // quelle che ha visto qualcun altro
+            let known = p.known.iter().filter(|(_, mask)| match rel {
+                0 => *mask != 0,
+                _ => mask & (1 << viewer) != 0,
+            });
+            f.counts(k, known.map(|&(c, _)| self.kind_of(c)));
             match &p.eyrie {
                 Some(e) => {
                     f.one_hot(LEADERS, e.leader.map(|l| l as usize));

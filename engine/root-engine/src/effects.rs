@@ -12,6 +12,7 @@ pub(crate) const SAPPERS: &str = "bird_sappers";
 pub(crate) const BRUTAL_TACTICS: &str = "bird_brutaltactics";
 pub(crate) const SCOUTING_PARTY: &str = "mouse_scoutingparty";
 pub(crate) const TAX_COLLECTOR: &str = "fox_taxcollector";
+pub(crate) const CODEBREAKERS: &str = "mouse_codebreakers";
 pub(crate) const BETTER_BURROW_BANK: &str = "bunny_betterburrowbank";
 pub(crate) const COMMAND_WARREN: &str = "bunny_commandwarren";
 pub(crate) const COBBLER: &str = "bunny_cobbler";
@@ -239,6 +240,8 @@ impl GameState {
     pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize) {
         let card = self.players[from].hand.remove(index);
         self.players[player].hand.push(card);
+        // la vittima sa quale carta ha perso
+        self.reveal(player, &[card], 1 << from);
         self.score(from, 1);
     }
 
@@ -246,6 +249,13 @@ impl GameState {
         (0..self.board.len())
             .filter(|&c| self.board[c].warriors[player] > 0)
             .collect()
+    }
+
+    /// Decifratori: una volta nel Giorno.
+    pub(crate) fn codebreakers_usable(&self, player: usize) -> bool {
+        !self.turn_state.codebroken
+            && self.current == player
+            && self.crafted_card(player, CODEBREAKERS).is_some()
     }
 
     /// Esattore: una volta nel Giorno, con almeno un guerriero sulla mappa.
@@ -287,6 +297,9 @@ impl GameState {
         }
         if self.open_path_usable(player) {
             menu.push(Button::OpenPath);
+        }
+        if self.codebreakers_usable(player) {
+            menu.push(Button::Codebreakers);
         }
         menu
     }

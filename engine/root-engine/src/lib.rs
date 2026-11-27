@@ -9,6 +9,7 @@ mod effects;
 mod encoding;
 mod eyrie;
 mod faction;
+mod knowledge;
 mod map;
 mod map_rules;
 mod marquise;

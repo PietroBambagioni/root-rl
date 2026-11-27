@@ -113,11 +113,13 @@ pub enum Button {
     SpendBird,
     /// Law M.4.3: spendi una carta per togliere un sentiero chiuso (+1 punto).
     OpenPath,
+    /// Decifratori: una volta nel Giorno guarda la mano di un altro giocatore.
+    Codebreakers,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 16] = [
+    pub const ALL: [Button; 17] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -134,6 +136,7 @@ impl Button {
         Button::Overwork,
         Button::SpendBird,
         Button::OpenPath,
+        Button::Codebreakers,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -393,6 +396,10 @@ pub(crate) enum Step {
         from: usize,
         to: usize,
     },
+    /// Decifratori: giocatore di cui guardare la mano.
+    Codebreakers {
+        player: usize,
+    },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
         player: usize,
@@ -439,7 +446,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 55;
+    pub(crate) const KINDS: usize = 56;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -501,6 +508,7 @@ impl Step {
             Step::OpenPathFrom { .. } => (52, [None, None]),
             Step::OpenPathTo { from, .. } => (53, [Some(*from), None]),
             Step::OpenPathCard { from, to, .. } => (54, [Some(*from), Some(*to)]),
+            Step::Codebreakers { .. } => (55, [None, None]),
         }
     }
 }
@@ -525,12 +533,17 @@ pub(crate) struct TurnState {
     pub(crate) opened_path: bool,
     /// Law M.3.5: Traghetto già usato in questo turno.
     pub(crate) ferry_used: bool,
+    /// Decifratori già usati in questo Giorno.
+    pub(crate) codebroken: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Player {
     pub(crate) faction: Faction,
     pub(crate) hand: Vec<CardId>,
+    /// Carte della mano viste da altri, con la maschera dei seggi che le conoscono
+    /// (`knowledge.rs`); solo carte ancora in mano.
+    pub(crate) known: Vec<(CardId, u8)>,
     pub(crate) vp: u32,
     /// Law 4.1.3: carte con effetto permanente fabbricate (area di gioco).
     pub(crate) crafted: Vec<CardId>,
@@ -570,6 +583,7 @@ impl Player {
         Self {
             faction,
             hand: Vec::new(),
+            known: Vec::new(),
             vp: 0,
             crafted: Vec::new(),
             items: Vec::new(),
@@ -811,6 +825,7 @@ impl GameState {
                     }
                     Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
                     Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
+                    Button::Codebreakers => self.stack.push(Step::Codebreakers { player }),
                     Button::Craft => {
                         self.turn_state.crafted = true;
                         self.stack.push(Step::Craft {
@@ -852,6 +867,8 @@ impl GameState {
                 self.play_card(player, card);
                 self.available_dominance.retain(|&c| c != target);
                 self.players[player].hand.push(target);
+                // Law 3.3.4: la carta era scoperta, la conoscono tutti
+                self.reveal(player, &[target], u8::MAX);
             }
             (Some(Step::MoveOrigin { .. }), Action::Pass) => {}
             (
@@ -1102,6 +1119,15 @@ impl GameState {
                     },
                     Step::OpenPathFrom { player },
                 ]),
+                Button::Codebreakers => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::Codebreakers { player },
+                ]),
                 // fine del Giorno
                 _ => {}
             },
@@ -1136,6 +1162,11 @@ impl GameState {
             }
             (Some(Step::OpenPathCard { player, from, to }), Action::Card(card)) => {
                 self.open_path(player, from, to, card);
+            }
+            (Some(Step::Codebreakers { player }), Action::Player(other)) => {
+                self.turn_state.codebroken = true;
+                let hand = self.players[other].hand.clone();
+                self.reveal(other, &hand, 1 << player);
             }
             (
                 Some(Step::DecreeResolve {
@@ -1234,6 +1265,7 @@ impl GameState {
             _ => unreachable!("decisione in attesa senza il passo che l'ha chiesta"),
         }
         self.pending = self.advance();
+        self.forget_lost_cards();
         Ok(())
     }
 
@@ -1303,6 +1335,7 @@ impl GameState {
             _ => return Err(EngineError::InvalidOutcome),
         }
         self.pending = self.advance();
+        self.forget_lost_cards();
         Ok(())
     }
 
@@ -1685,6 +1718,12 @@ impl GameState {
                     return Pending::Decision {
                         player,
                         question: Question::Clearing(self.closed_path_ends(player, Some(from))),
+                    };
+                }
+                Step::Codebreakers { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.others(player)),
                     };
                 }
                 Step::OpenPathCard { player, .. } => {
