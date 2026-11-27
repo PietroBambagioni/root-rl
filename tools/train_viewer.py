@@ -50,7 +50,7 @@ _PAYLOAD_END = "<!-- VIEWER_DATA_END -->"
 
 
 def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
-    """Decodifica lo stato pubblico delle 12 radure da `game.observe(0)[0]` (`CLEARING_FEATURES = 50`).
+    """Decodifica lo stato pubblico delle 12 radure da `game.observe(0)[0]` (`CLEARING_FEATURES = 53`).
 
     Layout di ogni riga in `engine/root-engine/src/encoding.rs`:
     - `0..3`: one-hot del seme (`fox`, `rabbit`, `mouse`)
@@ -66,6 +66,9 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
       - `base + 2..6`: conteggio edifici (`Sawmill`, `Workshop`, `Recruiter`, `Roost`)
       - `base + 6..8`: conteggio segnalini (`Keep`, `Wood`)
     - `49`: pezzi già piazzati nella radura nel passo corrente (`placed[c] / 3.0`)
+    - `50`: Torre nella radura (0 o 1, Law M.4.4)
+    - `51`: Traghetto nella radura (0 o 1, Law M.3.5)
+    - `52`: sentieri chiusi che toccano la radura / 2 (`closed_count / 2.0`, Law M.4.2)
     """
     clearings_arr, _ = game.observe(0)
     n_players = game.num_players
@@ -111,6 +114,10 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
                     t_map[t_name] = cnt
             tokens.append(t_map)
 
+        tower = bool(float(row[50]) > 0.5)
+        ferry = bool(float(row[51]) > 0.5)
+        closed_count = int(round(float(row[52]) * 2.0))
+
         out.append({
             "id": cid,
             "suit": suit,
@@ -119,6 +126,9 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
             "ruin": ruin,
             "corner": corner,
             "highlighted": highlighted,
+            "tower": tower,
+            "ferry": ferry,
+            "closed_count": closed_count,
             "ruler": ruler,
             "warriors": warriors,
             "buildings": buildings,
@@ -127,21 +137,70 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
     return out
 
 
-def _extract_paths_from_adjacency(adj: np.ndarray) -> list[list[int]]:
-    """Converte la matrice di adiacenza `(12, 12)` in lista di archi `[u, v]` con `u < v`."""
-    paths: list[list[int]] = []
-    n = adj.shape[0]
-    for i in range(n):
-        for j in range(i + 1, n):
-            if float(adj[i, j]) > 0.5:
-                paths.append([i, j])
-    return paths
+def resolve_closed_paths(
+    initial_closed_paths: list[list[int]],
+    clearings: list[dict[str, Any]],
+    prev_closed_paths: list[list[int]] | None = None,
+) -> tuple[list[list[int]], list[list[int]]]:
+    """Ricava i sentieri ancora chiusi e quelli aperti confrontando `closed_paths` col calo della colonna 52."""
+    if not initial_closed_paths:
+        return [], []
+
+    target_deg = [0] * root_rs.Game.MAX_CLEARINGS
+    for c in clearings:
+        target_deg[int(c["id"])] = int(c.get("closed_count", 0))
+
+    active = [list(p) for p in (prev_closed_paths if prev_closed_paths is not None else initial_closed_paths)]
+    cur_deg = [0] * root_rs.Game.MAX_CLEARINGS
+    for u, v in active:
+        cur_deg[u] += 1
+        cur_deg[v] += 1
+
+    # Rimuove i sentieri i cui due estremi mostrano un calo nella colonna 52
+    changed = True
+    while changed and cur_deg != target_deg:
+        changed = False
+        candidates = [p for p in active if cur_deg[p[0]] > target_deg[p[0]] and cur_deg[p[1]] > target_deg[p[1]]]
+        if len(candidates) == 1:
+            u, v = candidates[0]
+            active.remove([u, v])
+            cur_deg[u] -= 1
+            cur_deg[v] -= 1
+            changed = True
+        elif len(candidates) > 1:
+            # Se più sentieri sono stati aperti insieme, cerca il sottoinsieme compatibile coi gradi della colonna 52
+            for mask in range(1 << len(active)):
+                deg = [0] * root_rs.Game.MAX_CLEARINGS
+                sub: list[list[int]] = []
+                for idx, (u, v) in enumerate(active):
+                    if mask & (1 << idx):
+                        sub.append([u, v])
+                        deg[u] += 1
+                        deg[v] += 1
+                if deg == target_deg:
+                    active = sub
+                    cur_deg = deg
+                    break
+            break
+
+    active_set = {tuple(p) for p in active}
+    closed_now = [list(p) for p in initial_closed_paths if tuple(p) in active_set]
+    opened_now = [list(p) for p in initial_closed_paths if tuple(p) not in active_set]
+    return closed_now, opened_now
 
 
 def _pack_clearing_row(c: dict[str, Any], n_players: int) -> list[int]:
     """Codifica una radura come vettore di interi `[id, suit, slots, free_slots, flags, ruler, ...]`."""
     suit_idx = SUIT_NAMES.index(c["suit"]) if c["suit"] in SUIT_NAMES else -1
-    flags = (1 if c["ruin"] else 0) | (2 if c["corner"] else 0) | (4 if c["highlighted"] else 0)
+    closed_cnt = int(c.get("closed_count", 0)) & 7
+    flags = (
+        (1 if c["ruin"] else 0)
+        | (2 if c["corner"] else 0)
+        | (4 if c["highlighted"] else 0)
+        | (8 if c.get("tower", False) else 0)
+        | (16 if c.get("ferry", False) else 0)
+        | (closed_cnt << 5)
+    )
     ruler_val = int(c["ruler"]) if c["ruler"] is not None else -1
     row = [int(c["id"]), suit_idx, int(c["slots"]), int(c["free_slots"]), flags, ruler_val]
     for p in range(n_players):
@@ -185,6 +244,9 @@ def _unpack_clearing_row(row: list[int], n_players: int) -> dict[str, Any]:
         "ruin": bool(flags & 1),
         "corner": bool(flags & 2),
         "highlighted": bool(flags & 4),
+        "tower": bool(flags & 8),
+        "ferry": bool(flags & 16),
+        "closed_count": int((flags >> 5) & 7),
         "ruler": int(ruler_val) if ruler_val >= 0 else None,
         "warriors": warriors,
         "buildings": buildings,
@@ -245,6 +307,8 @@ def _pack_game(game: dict[str, Any]) -> dict[str, Any]:
         "vp": game["vp"],
         "clearing_coords": game["clearing_coords"],
         "paths": game["paths"],
+        "closed_paths": game.get("closed_paths", []),
+        "rivers": game.get("rivers", []),
         "strings": strings,
         "cframes": cframes,
     }
@@ -258,6 +322,8 @@ def _unpack_game(packed: dict[str, Any]) -> dict[str, Any]:
     n_players = len(packed["factions"])
     strings: list[str] = packed["strings"]
     cframes: list[list[Any]] = packed["cframes"]
+    initial_closed: list[list[int]] = [list(p) for p in packed.get("closed_paths", [])]
+    active_closed: list[list[int]] | None = None
     cur_clearings: list[dict[str, Any] | None] = [None] * root_rs.Game.MAX_CLEARINGS
     frames: list[dict[str, Any]] = []
     raw_steps: list[dict[str, Any]] = []
@@ -267,6 +333,10 @@ def _unpack_game(packed: dict[str, Any]) -> dict[str, Any]:
         for crow in deltas:
             cur_clearings[int(crow[0])] = _unpack_clearing_row(crow, n_players)
         clearings = [c for c in cur_clearings if c is not None]
+        closed_now, opened_now = resolve_closed_paths(initial_closed, clearings, active_closed)
+        active_closed = closed_now
+        tower_cid = next((int(c["id"]) for c in clearings if c.get("tower")), None)
+        ferry_cid = next((int(c["id"]) for c in clearings if c.get("ferry")), None)
         is_learner = bool(lrn_v)
         top = [[int(act_id), strings[int(l_idx)], float(prob)] for act_id, l_idx, prob in top_packed]
         action = None if int(act_v) < 0 else int(act_v)
@@ -284,6 +354,10 @@ def _unpack_game(packed: dict[str, Any]) -> dict[str, Any]:
             "value": val,
             "top": top,
             "clearings": clearings,
+            "closed_paths": closed_now,
+            "opened_paths": opened_now,
+            "tower": tower_cid,
+            "ferry": ferry_cid,
         })
 
         if step_idx + 1 < len(cframes) and action is not None:
@@ -306,29 +380,41 @@ def _unpack_game(packed: dict[str, Any]) -> dict[str, Any]:
 def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -> dict[str, Any]:
     """Rigioca una partita registrata da `rl.ppo.evaluate` e pre-calcola lo stato di ogni passo."""
     map_name = game_data["map_name"]
-    map_json = (DATA / "maps" / f"{map_name}.json").read_text()
+    map_file = "fall" if map_name == "autumn" else map_name
+    map_json = (DATA / "maps" / f"{map_file}.json").read_text()
+    map_info = json.loads(map_json)
     cards_json = (DATA / "cards" / "base.json").read_text()
     seed = int(game_data["seed"])
     random_suits = bool(game_data.get("random_suits", False))
 
     g = new_game(map_json, cards_json, seed, random_suits, int(game_data.get("first", 0)))
+    action_names = g.action_names
     coords = get_clearing_coords(map_name).round(4).tolist()
-    paths = _extract_paths_from_adjacency(g.adjacency())
+    paths = [list(p) for p in map_info.get("paths", [])]
+    initial_closed_paths = [list(p) for p in map_info.get("closed_paths", [])]
+    rivers = [list(r) for r in map_info.get("rivers", [])]
 
     raw_steps: list[dict[str, Any]] = game_data["steps"]
     frames: list[dict[str, Any]] = []
+    active_closed: list[list[int]] | None = None
 
     for step_idx, s in enumerate(raw_steps):
-        legal_map = dict(g.describe_legal())
         act = int(s["action"])
-        act_text = legal_map.get(act, f"Action({act})")
+        act_text = action_names[act] if 0 <= act < len(action_names) else f"Action({act})"
         is_learner = bool(s.get("learner", False))
         val = s.get("value") if is_learner else None
         top_list: list[list[Any]] = []
         if is_learner and "top" in s:
             for top_act, top_prob in s["top"]:
                 t_id = int(top_act)
-                top_list.append([t_id, legal_map.get(t_id, f"Action({t_id})"), float(top_prob)])
+                t_lbl = action_names[t_id] if 0 <= t_id < len(action_names) else f"Action({t_id})"
+                top_list.append([t_id, t_lbl, float(top_prob)])
+
+        clearings = decode_clearings_from_obs(g)
+        closed_now, opened_now = resolve_closed_paths(initial_closed_paths, clearings, active_closed)
+        active_closed = closed_now
+        tower_cid = next((int(c["id"]) for c in clearings if c.get("tower")), None)
+        ferry_cid = next((int(c["id"]) for c in clearings if c.get("ferry")), None)
 
         frames.append({
             "step": step_idx,
@@ -342,12 +428,18 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
             "learner": is_learner,
             "value": val,
             "top": top_list,
-            "clearings": decode_clearings_from_obs(g),
+            "clearings": clearings,
+            "closed_paths": closed_now,
+            "opened_paths": opened_now,
+            "tower": tower_cid,
+            "ferry": ferry_cid,
         })
         g.step(act)
         g.resolve_chances()
 
     # Stato finale al termine della partita
+    final_clearings = decode_clearings_from_obs(g)
+    closed_final, opened_final = resolve_closed_paths(initial_closed_paths, final_clearings, active_closed)
     frames.append({
         "step": len(raw_steps),
         "turn": int(g.turn),
@@ -360,7 +452,11 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
         "learner": False,
         "value": None,
         "top": [],
-        "clearings": decode_clearings_from_obs(g),
+        "clearings": final_clearings,
+        "closed_paths": closed_final,
+        "opened_paths": opened_final,
+        "tower": next((int(c["id"]) for c in final_clearings if c.get("tower")), None),
+        "ferry": next((int(c["id"]) for c in final_clearings if c.get("ferry")), None),
     })
 
     return {
@@ -377,6 +473,8 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
         "vp": [int(g.vp(p)) for p in range(g.num_players)],
         "clearing_coords": coords,
         "paths": paths,
+        "closed_paths": initial_closed_paths,
+        "rivers": rivers,
         "raw_steps": raw_steps,
         "frames": frames,
     }
@@ -707,6 +805,9 @@ __VIEWER_PAYLOAD__
       ruin: Boolean(flags & 1),
       corner: Boolean(flags & 2),
       highlighted: Boolean(flags & 4),
+      tower: Boolean(flags & 8),
+      ferry: Boolean(flags & 16),
+      closed_count: (flags >> 5) & 7,
       ruler: rulerVal >= 0 ? rulerVal : null,
       warriors: warriors,
       buildings: buildings,
@@ -714,14 +815,59 @@ __VIEWER_PAYLOAD__
     };
   }
 
+  function resolveClosedPaths(initialClosed, clearings, prevClosed) {
+    if (!initialClosed || !initialClosed.length) return { closed: [], opened: [] };
+    const targetDeg = new Array(12).fill(0);
+    clearings.forEach(c => { targetDeg[c.id] = c.closed_count || 0; });
+    let active = (prevClosed || initialClosed).map(p => [p[0], p[1]]);
+    const curDeg = new Array(12).fill(0);
+    active.forEach(([u, v]) => { curDeg[u]++; curDeg[v]++; });
+
+    let changed = true;
+    const degMismatch = () => curDeg.some((d, i) => d !== targetDeg[i]);
+    while (changed && degMismatch()) {
+      changed = false;
+      const cands = active.filter(([u, v]) => curDeg[u] > targetDeg[u] && curDeg[v] > targetDeg[v]);
+      if (cands.length === 1) {
+        const [u, v] = cands[0];
+        active = active.filter(p => !(p[0] === u && p[1] === v));
+        curDeg[u]--; curDeg[v]--;
+        changed = true;
+      } else if (cands.length > 1) {
+        for (let mask = 0; mask < (1 << active.length); mask++) {
+          const deg = new Array(12).fill(0);
+          const sub = [];
+          active.forEach(([u, v], idx) => {
+            if (mask & (1 << idx)) { sub.push([u, v]); deg[u]++; deg[v]++; }
+          });
+          if (deg.every((d, i) => d === targetDeg[i])) { active = sub; break; }
+        }
+        break;
+      }
+    }
+    const key = ([u, v]) => `${u}-${v}`;
+    const activeSet = new Set(active.map(key));
+    return {
+      closed: initialClosed.filter(p => activeSet.has(key(p))),
+      opened: initialClosed.filter(p => !activeSet.has(key(p)))
+    };
+  }
+
   function ensureFrames(game) {
     if (game.frames) return game;
     const nPlayers = game.factions.length;
     const strings = game.strings || [];
+    const initialClosed = game.closed_paths || [];
+    let prevClosed = null;
     const cur = new Array(12).fill(null);
     game.frames = (game.cframes || []).map((cf, stepIdx) => {
       const [turn, decV, winV, vp, pIdx, actV, aIdx, lrnV, val, topPacked, deltas] = cf;
       deltas.forEach(crow => { cur[crow[0]] = unpackClearingRow(crow, nPlayers); });
+      const clearings = cur.filter(c => c !== null);
+      const { closed, opened } = resolveClosedPaths(initialClosed, clearings, prevClosed);
+      prevClosed = closed;
+      const towerClearing = clearings.find(c => c.tower);
+      const ferryClearing = clearings.find(c => c.ferry);
       return {
         step: stepIdx,
         turn: turn,
@@ -734,7 +880,11 @@ __VIEWER_PAYLOAD__
         learner: Boolean(lrnV),
         value: val,
         top: topPacked.map(([id, lIdx, pr]) => [id, strings[lIdx], pr]),
-        clearings: cur.filter(c => c !== null)
+        clearings: clearings,
+        closed_paths: closed,
+        opened_paths: opened,
+        tower: towerClearing ? towerClearing.id : null,
+        ferry: ferryClearing ? ferryClearing.id : null
       };
     });
     return game;
@@ -1135,7 +1285,7 @@ __VIEWER_PAYLOAD__
       topDiv.innerHTML = `<div style="color:var(--muted);font-size:12px;">(Mossa dell'avversario o fine partita)</div>`;
     }
 
-    // Disegna la mappa SVG
+    // Disegna la mappa SVG (fiumi/lago, sentieri aperti, sentieri chiusi/riaperti, Torre e Traghetto)
     const svg = document.getElementById("board-svg");
     const W = 640, H = 580;
     const px = u => 35 + u * (W - 70);
@@ -1143,10 +1293,43 @@ __VIEWER_PAYLOAD__
     const coords = game.clearing_coords;
     let parts = [];
 
+    // Fiumi o connessioni del Lago (rivers)
+    const rivers = game.rivers || [];
+    if (game.map_name === "lake" && rivers.length) {
+      const coastal = Array.from(new Set(rivers.flatMap(r => r)));
+      const lx = coastal.reduce((acc, id) => acc + px(coords[id][0]), 0) / coastal.length;
+      const ly = coastal.reduce((acc, id) => acc + py(coords[id][1]), 0) / coastal.length;
+      parts.push(`<ellipse cx="${lx}" cy="${ly}" rx="74" ry="54" fill="rgba(56, 189, 248, 0.10)" stroke="rgba(56, 189, 248, 0.35)" stroke-width="1.5" stroke-dasharray="4,4"/>`);
+      parts.push(`<text x="${lx}" y="${ly+4}" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="600" opacity="0.8">LAGO</text>`);
+    }
+    rivers.forEach(([a, b]) => {
+      const x1 = px(coords[a][0]), y1 = py(coords[a][1]);
+      const x2 = px(coords[b][0]), y2 = py(coords[b][1]);
+      parts.push(`<line class="river-edge" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#38bdf8" stroke-width="5.5" stroke-opacity="0.38" stroke-linecap="round"/>`);
+    });
+
+    // Sentieri stampati aperti
     game.paths.forEach(([a, b]) => {
       const x1 = px(coords[a][0]), y1 = py(coords[a][1]);
       const x2 = px(coords[b][0]), y2 = py(coords[b][1]);
-      parts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#445063" stroke-width="3.5" stroke-dasharray="6,4"/>`);
+      parts.push(`<line class="open-path" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#445063" stroke-width="3.5" stroke-dasharray="6,4"/>`);
+    });
+
+    // Sentieri originariamente chiusi e poi riaperti (ricavati dal calo della colonna 52)
+    (frame.opened_paths || []).forEach(([a, b]) => {
+      const x1 = px(coords[a][0]), y1 = py(coords[a][1]);
+      const x2 = px(coords[b][0]), y2 = py(coords[b][1]);
+      parts.push(`<line class="opened-path" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#4ac26b" stroke-width="3.5" stroke-dasharray="6,4"/>`);
+    });
+
+    // Sentieri chiusi attivi (closed_paths)
+    (frame.closed_paths || []).forEach(([a, b]) => {
+      const x1 = px(coords[a][0]), y1 = py(coords[a][1]);
+      const x2 = px(coords[b][0]), y2 = py(coords[b][1]);
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      parts.push(`<line class="closed-path" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#d97706" stroke-width="3.5" stroke-dasharray="2,6"/>`);
+      parts.push(`<circle cx="${mx}" cy="${my}" r="8" fill="#2a1c08" stroke="#d97706" stroke-width="1.5"/>`);
+      parts.push(`<text x="${mx}" y="${my+3.5}" text-anchor="middle" fill="#fbbf24" font-size="10" font-weight="700">✖</text>`);
     });
 
     frame.clearings.forEach(c => {
@@ -1178,6 +1361,16 @@ __VIEWER_PAYLOAD__
       });
       const btText = bTokens.length ? bTokens.join(" ") : "-";
       parts.push(`<text x="${cx}" y="${cy+20}" text-anchor="middle" fill="#c9d1d9" font-size="10">${btText}</text>`);
+
+      // Torre (colonna 50) e Traghetto (colonna 51)
+      if (c.tower) {
+        parts.push(`<rect class="tower-marker" x="${cx-26}" y="${cy+25}" width="52" height="14" rx="3" fill="#7c3aed" stroke="#c4b5fd" stroke-width="1"/>`);
+        parts.push(`<text x="${cx}" y="${cy+35}" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700">TORRE</text>`);
+      }
+      if (c.ferry) {
+        parts.push(`<rect class="ferry-marker" x="${cx-30}" y="${cy+25}" width="60" height="14" rx="3" fill="#0284c7" stroke="#7dd3fc" stroke-width="1"/>`);
+        parts.push(`<text x="${cx}" y="${cy+35}" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700">TRAGHETTO</text>`);
+      }
     });
 
     svg.innerHTML = parts.join("");

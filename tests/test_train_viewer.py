@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import torch
+
 from rl.baselines import random_bot
 from rl.env import DATA
 from rl.ppo import Config, evaluate, make_policy, new_game, train
@@ -13,23 +15,34 @@ from tools.train_viewer import (
     decode_clearings_from_obs,
     extract_embedded_payload,
     main as viewer_main,
+    resolve_closed_paths,
 )
 
 
 def _assert_exact_game_replay(recorded_game: dict) -> None:
     """Verifica che ogni passo della partita nel viewer coincida esattamente col motore Rust."""
     cards_json = (DATA / "cards" / "base.json").read_text()
-    map_json = (DATA / "maps" / f"{recorded_game['map_name']}.json").read_text()
+    map_file = "fall" if recorded_game["map_name"] == "autumn" else recorded_game["map_name"]
+    map_json = (DATA / "maps" / f"{map_file}.json").read_text()
+    map_info = json.loads(map_json)
     g = new_game(map_json, cards_json, recorded_game["seed"], recorded_game["random_suits"],
                  recorded_game["first"])
+    action_names = g.action_names
 
     assert len(recorded_game["clearing_coords"]) == 12
-    assert len(recorded_game["paths"]) >= 15
+    assert recorded_game["paths"] == map_info["paths"]
+    assert recorded_game["closed_paths"] == map_info["closed_paths"]
+    assert recorded_game["rivers"] == map_info["rivers"]
     assert len(recorded_game["frames"]) == len(recorded_game["raw_steps"]) + 1
 
+    active_closed: list[list[int]] | None = None
     for step_idx, raw_step in enumerate(recorded_game["raw_steps"]):
         frame = recorded_game["frames"][step_idx]
-        legal_dict = dict(g.describe_legal())
+        expected_clearings = decode_clearings_from_obs(g)
+        expected_closed, expected_opened = resolve_closed_paths(
+            map_info["closed_paths"], expected_clearings, active_closed
+        )
+        active_closed = expected_closed
 
         assert frame["step"] == step_idx
         assert frame["decider"] == g.decider
@@ -37,25 +50,37 @@ def _assert_exact_game_replay(recorded_game: dict) -> None:
         assert frame["vp"] == [g.vp(p) for p in range(g.num_players)]
         assert frame["pending"] == g.describe_pending()
         assert frame["action"] == raw_step["action"]
-        assert frame["action_text"] == legal_dict[raw_step["action"]]
+        assert frame["action_text"] == action_names[raw_step["action"]]
         assert frame["learner"] == raw_step["learner"]
-        assert frame["clearings"] == decode_clearings_from_obs(g)
+        assert frame["clearings"] == expected_clearings
+        assert frame["closed_paths"] == expected_closed
+        assert frame["opened_paths"] == expected_opened
+        assert frame["tower"] == next((c["id"] for c in expected_clearings if c["tower"]), None)
+        assert frame["ferry"] == next((c["id"] for c in expected_clearings if c["ferry"]), None)
 
         if raw_step["learner"]:
             assert frame["value"] == raw_step["value"]
             assert len(frame["top"]) == len(raw_step["top"])
             for (act_id, act_label, prob), (raw_id, raw_prob) in zip(frame["top"], raw_step["top"]):
                 assert act_id == raw_id
-                assert act_label == legal_dict[raw_id]
+                assert act_label == action_names[raw_id]
                 assert prob == raw_prob
 
         g.step(raw_step["action"])
         g.resolve_chances()
 
     final_frame = recorded_game["frames"][-1]
+    final_clearings = decode_clearings_from_obs(g)
+    final_closed, final_opened = resolve_closed_paths(
+        map_info["closed_paths"], final_clearings, active_closed
+    )
     assert final_frame["vp"] == [g.vp(p) for p in range(g.num_players)]
     assert final_frame["winner"] == g.winner
-    assert final_frame["clearings"] == decode_clearings_from_obs(g)
+    assert final_frame["clearings"] == final_clearings
+    assert final_frame["closed_paths"] == final_closed
+    assert final_frame["opened_paths"] == final_opened
+    assert final_frame["tower"] == next((c["id"] for c in final_clearings if c["tower"]), None)
+    assert final_frame["ferry"] == next((c["id"] for c in final_clearings if c["ferry"]), None)
 
 
 def test_train_viewer_end_to_end_curves_and_exact_step_replay(tmp_path: Path) -> None:
@@ -236,4 +261,80 @@ def test_train_viewer_league_by_seat_with_nulls(tmp_path: Path) -> None:
     assert metrics[2]["league_by_seat"] == [0.68, None]
     assert metrics[3]["league_by_seat"] == [0.75, 0.53]
     assert "league_by_seat" not in metrics[4]
+
+
+def test_train_viewer_mountain_and_lake_exact_replay(tmp_path: Path) -> None:
+    """Verifica il replay esatto di partite registrate su mountain (sentieri chiusi/aperti, Torre,
+    fiumi) e su lake (lago/rivers, Traghetto in movimento) generate con rl.ppo.evaluate."""
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    run_dirs: list[Path] = []
+
+    for map_name in ("mountain", "lake"):
+        run_dir = tmp_path / f"run_{map_name}"
+        (run_dir / "games").mkdir(parents=True)
+        map_json = (DATA / "maps" / f"{map_name}.json").read_text()
+        torch.manual_seed(0)
+        model = make_policy(new_game(map_json, cards_json, 0), 16)
+        cfg = Config(
+            map_name=map_name,
+            hidden=16,
+            eval_games=1,
+            record_games=1,
+            max_decisions=260,
+            seed=0,
+        )
+        recorded: list[dict] = []
+        rates = evaluate(model, cfg, opponent=random_bot, games=1, seed=42, record=recorded)
+        (run_dir / "metrics.jsonl").write_text(
+            json.dumps({"iteration": 1, "vs_greedy": rates}) + "\n",
+            encoding="utf-8",
+        )
+        for k, game in enumerate(recorded):
+            (run_dir / "games" / f"it00001_{k}.json").write_text(json.dumps(game), encoding="utf-8")
+        run_dirs.append(run_dir)
+
+    out_html = tmp_path / "maps_viewer.html"
+    viewer_main([str(d) for d in run_dirs] + ["-o", str(out_html)])
+    html_text = out_html.read_text(encoding="utf-8")
+    assert "closed-path" in html_text
+    assert "opened-path" in html_text
+    assert "river-edge" in html_text
+    assert "TORRE" in html_text
+    assert "TRAGHETTO" in html_text
+
+    payload = extract_embedded_payload(html_text)
+    assert [r["name"] for r in payload["runs"]] == ["run_mountain", "run_lake"]
+
+    mountain_games = payload["runs"][0]["games"]
+    lake_games = payload["runs"][1]["games"]
+    assert len(mountain_games) == 2
+    assert len(lake_games) == 2
+
+    opened_any = False
+    saw_open_button = False
+    for g_rec in mountain_games:
+        assert g_rec["map_name"] == "mountain"
+        assert len(g_rec["closed_paths"]) == 6
+        assert len(g_rec["rivers"]) == 2
+        _assert_exact_game_replay(g_rec)
+        assert g_rec["frames"][0]["tower"] == 3
+        assert len(g_rec["frames"][0]["closed_paths"]) == 6
+        if g_rec["frames"][-1]["opened_paths"]:
+            opened_any = True
+        if any(f["action_text"] == "button:OpenPath" for f in g_rec["frames"][:-1]):
+            saw_open_button = True
+    assert opened_any, "Almeno un sentiero chiuso deve risultare aperto su Mountain"
+    assert saw_open_button, "L'etichetta button:OpenPath da game.action_names deve comparire"
+
+    ferry_positions: set[int | None] = set()
+    for g_rec in lake_games:
+        assert g_rec["map_name"] == "lake"
+        assert g_rec["closed_paths"] == []
+        assert len(g_rec["rivers"]) == 6
+        _assert_exact_game_replay(g_rec)
+        assert g_rec["frames"][0]["ferry"] == 11
+        assert g_rec["frames"][0]["tower"] is None
+        ferry_positions.update(f["ferry"] for f in g_rec["frames"])
+    assert len(ferry_positions - {None}) >= 2, "Il Traghetto deve essersi spostato su Lake"
+
 
