@@ -1,0 +1,182 @@
+[
+ {
+  "id": "fox_quest_errand",
+  "suit": "fox",
+  "items": [
+   "teapot",
+   "boot"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "fox_quest_fundraising",
+  "suit": "fox",
+  "items": [
+   "teapot",
+   "goldstack"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "fox_quest_giveaspeech",
+  "suit": "fox",
+  "items": [
+   "torch",
+   "teapot"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "fox_quest_logisticshelp",
+  "suit": "fox",
+  "items": [
+   "boot",
+   "sack"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "fox_quest_repairashed",
+  "suit": "fox",
+  "items": [
+   "torch",
+   "hammer"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "mouse_quest_escort",
+  "suit": "mouse",
+  "items": [
+   "boot",
+   "boot"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "mouse_quest_expelbandits",
+  "suit": "mouse",
+  "items": [
+   "sword",
+   "sword"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "mouse_quest_fendoffabear",
+  "suit": "mouse",
+  "items": [
+   "torch",
+   "crossbow"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "mouse_quest_guardduty",
+  "suit": "mouse",
+  "items": [
+   "torch",
+   "sword"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "mouse_quest_logisticshelp",
+  "suit": "mouse",
+  "items": [
+   "boot",
+   "sack"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "bunny_quest_errand",
+  "suit": "rabbit",
+  "items": [
+   "teapot",
+   "boot"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "bunny_quest_expelbandits",
+  "suit": "rabbit",
+  "items": [
+   "sword",
+   "sword"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "bunny_quest_fendoffabear",
+  "suit": "rabbit",
+  "items": [
+   "torch",
+   "crossbow"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "bunny_quest_giveaspeech",
+  "suit": "rabbit",
+  "items": [
+   "torch",
+   "teapot"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ },
+ {
+  "id": "bunny_quest_guardduty",
+  "suit": "rabbit",
+  "items": [
+   "torch",
+   "sword"
+  ],
+  "rewards": {
+   "draw_cards": 2,
+   "vp_per_completed_in_suit": 1
+  }
+ }
+]
