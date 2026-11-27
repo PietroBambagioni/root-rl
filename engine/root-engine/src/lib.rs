@@ -18,7 +18,9 @@ pub use board::{
     Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_CLEARINGS, MAX_PLAYERS,
 };
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
-pub use encoding::{Observation, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_NUMBER};
+pub use encoding::{
+    clearing_feature_names, Observation, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_NUMBER,
+};
 pub use factions::eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};
 pub use factions::Faction;
 pub use map::{Clearing, Forest, Map, Suit};

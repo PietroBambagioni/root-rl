@@ -71,6 +71,33 @@ pub const CLEARING_ACTIONS: usize = CLEARING;
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
 pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 3;
 
+/// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
+/// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
+/// e non gli offset. Stesso ordine di `GameState::observe`.
+pub fn clearing_feature_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "suit:fox",
+        "suit:rabbit",
+        "suit:mouse",
+        "slots",
+        "free_slots",
+        "ruin",
+        "corner",
+        "focus:0",
+        "focus:1",
+    ]
+    .map(String::from)
+    .to_vec();
+    for rel in 0..MAX_PLAYERS {
+        names.push(format!("p{rel}:warriors"));
+        names.push(format!("p{rel}:ruler"));
+        names.extend(BUILDING_KINDS.map(|k| format!("p{rel}:building:{k:?}")));
+        names.extend(TOKEN_KINDS.map(|k| format!("p{rel}:token:{k:?}")));
+    }
+    names.extend(["placed", "tower", "ferry", "closed_paths"].map(String::from));
+    names
+}
+
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
 /// vettore globale.
 #[derive(Clone, Debug, PartialEq)]
@@ -483,12 +510,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::CLEARING_FEATURES;
-    use crate::board::MAX_CLEARINGS;
+    use crate::board::{BuildingKind, Token, TokenKind, MAX_CLEARINGS};
     use crate::cards::CardDb;
     use crate::factions::Faction;
-    use crate::map::Map;
+    use crate::map::{Map, Suit};
     use crate::rng::Rng;
     use crate::state::{Action, Config, GameState, Pending, Question, Step};
+    use crate::testutil::place_buildings;
 
     fn data(path: &str) -> String {
         let full = format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR"));
@@ -685,6 +713,35 @@ mod tests {
             });
         }
         assert!(checked > 1000);
+    }
+
+    #[test]
+    fn every_clearing_feature_has_the_name_of_what_it_encodes() {
+        let names = super::clearing_feature_names();
+        assert_eq!(names.len(), CLEARING_FEATURES);
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+        let index = |name: &str| names.iter().position(|n| n == name).unwrap();
+        // seed dispari: Marquise, Eyrie e Alleanza
+        let g = new_game(1);
+        let row = |o: &super::Observation| {
+            o.clearings[4 * CLEARING_FEATURES..5 * CLEARING_FEATURES].to_vec()
+        };
+        let changed = |h: &GameState| -> Vec<usize> {
+            let (a, b) = (row(&g.observe(0)), row(&h.observe(0)));
+            (0..CLEARING_FEATURES).filter(|&i| a[i] != b[i]).collect()
+        };
+        let mut h = g.clone();
+        h.board[4].warriors[1] += 1;
+        assert!(changed(&h).contains(&index("p1:warriors")));
+        let mut h = g.clone();
+        h.board[4].tokens.push(Token {
+            owner: 2,
+            kind: TokenKind::Sympathy,
+        });
+        assert_eq!(changed(&h), vec![index("p2:token:Sympathy")]);
+        let mut h = g.clone();
+        place_buildings(&mut h, 4, 2, BuildingKind::Base(Suit::Mouse), 1);
+        assert!(changed(&h).contains(&index("p2:building:Base(Mouse)")));
     }
 
     #[test]
