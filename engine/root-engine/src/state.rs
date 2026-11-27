@@ -111,11 +111,13 @@ pub enum Button {
     Overwork,
     /// Law 6.5: spendi un uccello per un'azione in più.
     SpendBird,
+    /// Law M.4.3: spendi una carta per togliere un sentiero chiuso (+1 punto).
+    OpenPath,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 15] = [
+    pub const ALL: [Button; 16] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -131,6 +133,7 @@ impl Button {
         Button::Build,
         Button::Overwork,
         Button::SpendBird,
+        Button::OpenPath,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -375,6 +378,21 @@ pub(crate) enum Step {
     TaxCollector {
         player: usize,
     },
+    /// Law M.4.3: una radura del sentiero chiuso da togliere...
+    OpenPathFrom {
+        player: usize,
+    },
+    /// ...l'altra radura...
+    OpenPathTo {
+        player: usize,
+        from: usize,
+    },
+    /// ...e la carta da spendere.
+    OpenPathCard {
+        player: usize,
+        from: usize,
+        to: usize,
+    },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
         player: usize,
@@ -421,7 +439,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 52;
+    pub(crate) const KINDS: usize = 55;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -480,6 +498,9 @@ impl Step {
             Step::Daylight => (48, [None, None]),
             Step::Evening => (49, [None, None]),
             Step::EndTurn => (50, [None, None]),
+            Step::OpenPathFrom { .. } => (52, [None, None]),
+            Step::OpenPathTo { from, .. } => (53, [Some(*from), None]),
+            Step::OpenPathCard { from, to, .. } => (54, [Some(*from), Some(*to)]),
         }
     }
 }
@@ -500,6 +521,8 @@ pub(crate) struct TurnState {
     pub(crate) tax_collected: bool,
     /// Imboscata ai viandanti già usata in questa Alba.
     pub(crate) stood_and_delivered: bool,
+    /// Law M.4.3: sentiero chiuso già tolto in questo turno.
+    pub(crate) opened_path: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -785,6 +808,7 @@ impl GameState {
                         self.stack.push(Step::ActivateDominance { player });
                     }
                     Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
+                    Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
                     Button::Craft => {
                         self.turn_state.crafted = true;
                         self.stack.push(Step::Craft {
@@ -1067,6 +1091,15 @@ impl GameState {
                     },
                     Step::TaxCollector { player },
                 ]),
+                Button::OpenPath => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::OpenPathFrom { player },
+                ]),
                 // fine del Giorno
                 _ => {}
             },
@@ -1092,6 +1125,15 @@ impl GameState {
             }
             (Some(Step::TaxCollector { player }), Action::Clearing(c)) => {
                 self.tax_collector(player, c);
+            }
+            (Some(Step::OpenPathFrom { player }), Action::Clearing(from)) => {
+                self.stack.push(Step::OpenPathTo { player, from });
+            }
+            (Some(Step::OpenPathTo { player, from }), Action::Clearing(to)) => {
+                self.stack.push(Step::OpenPathCard { player, from, to });
+            }
+            (Some(Step::OpenPathCard { player, from, to }), Action::Card(card)) => {
+                self.open_path(player, from, to, card);
             }
             (
                 Some(Step::DecreeResolve {
@@ -1602,7 +1644,7 @@ impl GameState {
                             used: [0; 4],
                             offered,
                         });
-                    } else if !offered && self.tax_collector_usable(player) {
+                    } else if !offered && self.decree_menu(player, column, used).len() > 1 {
                         // il gioco offre le abilità del Giorno prima di ogni carta, prima del
                         // Tumulto e a Decreto finito
                         return Pending::Decision {
@@ -1629,6 +1671,27 @@ impl GameState {
                     return Pending::Decision {
                         player,
                         question: Question::Clearing(self.own_warrior_clearings(player)),
+                    };
+                }
+                Step::OpenPathFrom { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.closed_path_ends(player, None)),
+                    };
+                }
+                Step::OpenPathTo { player, from } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.closed_path_ends(player, Some(from))),
+                    };
+                }
+                Step::OpenPathCard { player, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.players[player].hand.clone(),
+                            optional: false,
+                        },
                     };
                 }
                 Step::DecreeTarget {
@@ -1853,6 +1916,7 @@ impl GameState {
                 }
                 Step::EndTurn => {
                     self.stack.pop();
+                    self.pass_point(self.current);
                     self.current = (self.current + 1) % self.players.len();
                     if self.current == 0 {
                         self.turn += 1;

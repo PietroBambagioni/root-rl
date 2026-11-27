@@ -53,7 +53,7 @@ const CARD: usize = PIECE + PIECES.len();
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1;
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 2;
 
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
 /// vettore globale.
@@ -148,7 +148,7 @@ impl GameState {
             + Item::COUNT
             + SUITS
             + MAX_PLAYERS
-            + 3
+            + 4
             + QUESTIONS
             + Step::KINDS
             + Self::step_features(k)
@@ -225,6 +225,10 @@ impl GameState {
             }
             // pezzi già piazzati qui nel passo corrente (Law 6.4, 6.5.3: uno per edificio)
             f.push(placed.map_or(0.0, |placed| f32::from(placed[c]) / 3.0));
+            // Law M.4.4: il Passo; Law M.4.2: sentieri chiusi che toccano la radura
+            f.push(f32::from(u8::from(self.map.tower == Some(c))));
+            let closed = self.map.closed_paths.iter().filter(|p| p.contains(&c));
+            f.push(closed.count() as f32 / 2.0);
         }
 
         let k = self.cards.kinds;
@@ -277,6 +281,7 @@ impl GameState {
         f.push(f32::from(self.turn_state.actions) / 3.0);
         f.push(self.turn() as f32 / 100.0);
         f.push(f32::from(u8::from(self.turn_state.crafted)));
+        f.push(f32::from(u8::from(self.turn_state.opened_path)));
         let question = match self.pending() {
             Pending::Decision { question, .. } => Some(match question {
                 Question::Buttons(_) => 0,
@@ -442,7 +447,11 @@ mod tests {
     }
 
     fn new_game(seed: u64) -> GameState {
-        let map = Arc::new(Map::from_json(&data("maps/fall.json")).unwrap());
+        new_game_on("fall", seed)
+    }
+
+    fn new_game_on(name: &str, seed: u64) -> GameState {
+        let map = Arc::new(Map::from_json(&data(&format!("maps/{name}.json"))).unwrap());
         let cards = Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap());
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Eyrie],
@@ -453,8 +462,12 @@ mod tests {
     }
 
     /// Gioca a caso scegliendo dalla maschera; `check` vede ogni stato con una decisione.
-    fn play(seed: u64, mut check: impl FnMut(&GameState)) {
-        let mut g = new_game(seed);
+    fn play(seed: u64, check: impl FnMut(&GameState)) {
+        play_on("fall", seed, check);
+    }
+
+    fn play_on(name: &str, seed: u64, mut check: impl FnMut(&GameState)) {
+        let mut g = new_game_on(name, seed);
         let mut pick = Rng::new(seed);
         for _ in 0..3_000 {
             match g.pending() {
@@ -528,8 +541,11 @@ mod tests {
         // dopo azioni diverse dalla stessa decisione, se chi decide vede la stessa cosa allora il
         // passo in cui si trova è lo stesso (es. la carta scelta prima della colonna del Decreto)
         let mut checked = 0;
-        for seed in 0..20 {
-            play(seed, |g| {
+        for (map, seed) in ["fall", "mountain"]
+            .into_iter()
+            .flat_map(|m| (0..20).map(move |s| (m, s)))
+        {
+            play_on(map, seed, |g| {
                 let Pending::Decision { player, .. } = g.pending() else {
                     return;
                 };
@@ -554,6 +570,22 @@ mod tests {
             });
         }
         assert!(checked > 0);
+    }
+
+    #[test]
+    fn map_pieces_and_closed_paths_are_observed() {
+        let mut g = new_game_on("mountain", 0);
+        let row = |o: &super::Observation, c: usize| {
+            o.clearings[c * CLEARING_FEATURES..(c + 1) * CLEARING_FEATURES].to_vec()
+        };
+        let before = g.observe(0);
+        // Law M.4.4: la Torre (radura 3) è visibile; Law M.4.3: aprire un sentiero cambia le radure
+        assert_ne!(row(&before, 3), row(&new_game_on("fall", 0).observe(0), 3));
+        std::sync::Arc::make_mut(&mut g.map).open_path(0); // [1, 2]
+        let after = g.observe(0);
+        assert_ne!(row(&before, 1), row(&after, 1));
+        assert_ne!(row(&before, 2), row(&after, 2));
+        assert_eq!(row(&before, 3), row(&after, 3));
     }
 
     #[test]

@@ -285,6 +285,9 @@ impl GameState {
         if self.tax_collector_usable(player) {
             menu.push(Button::TaxCollector);
         }
+        if self.open_path_usable(player) {
+            menu.push(Button::OpenPath);
+        }
         menu
     }
 

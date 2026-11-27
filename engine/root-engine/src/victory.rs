@@ -115,6 +115,9 @@ impl GameState {
         if self.tax_collector_usable(player) {
             buttons.push(Button::TaxCollector);
         }
+        if self.open_path_usable(player) {
+            buttons.push(Button::OpenPath);
+        }
         // Law 7.5.1: l'Eyrie fabbrica prima di risolvere il Decreto, anche in più volte (come
         // nel gioco, fra un'abilità e l'altra); ogni posatoio una volta sola (4.1.1)
         if p.faction == Faction::Eyrie && !self.craftable(player).is_empty() {

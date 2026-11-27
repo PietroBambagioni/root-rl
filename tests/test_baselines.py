@@ -31,9 +31,12 @@ def test_greedy_priority_from_action_names_matches_the_old_indices() -> None:
            + [66, 64, 63, 65] + [4, 1, 3, 6, 7, 8, 11, 10]
            + list(range(16, 59)) + list(range(67, 71)) + list(range(77, 119)))
     game = _make_game()
-    expected = np.empty(game.action_space_size, dtype=np.int32)
+    # le azioni aggiunte dopo T4.1 non cambiano l'ordine fra quelle di allora
+    kept = [i for i, n in enumerate(game.action_names) if n not in {"button:OpenPath"}]
+    assert len(kept) == len(old) == 119
+    expected = np.empty(len(old), dtype=np.int32)
     expected[old] = np.arange(len(old))
-    assert np.array_equal(_action_rank(game), expected)
+    assert np.array_equal(np.argsort(_action_rank(game)[kept]), np.argsort(expected))
 
 
 def test_random_and_greedy_return_legal_actions_without_mutating_game() -> None:

@@ -10,7 +10,13 @@ use crate::state::{Config, GameState, Step};
 
 /// Partita sulla mappa Autunno, mazzo mescolato, in attesa della fine del Giorno del giocatore 0.
 pub(crate) fn game(players: usize) -> GameState {
-    let map = Map::from_json(include_str!("../../../data/maps/fall.json")).unwrap();
+    game_on("fall", players)
+}
+
+/// Come `game`, sulla mappa `data/maps/<name>.json`.
+pub(crate) fn game_on(name: &str, players: usize) -> GameState {
+    let path = format!("{}/../../data/maps/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let map = Map::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
     let mut g = GameState::new(
         Arc::new(map),

@@ -10,6 +10,7 @@ mod encoding;
 mod eyrie;
 mod faction;
 mod map;
+mod map_rules;
 mod marquise;
 mod movement;
 #[cfg(test)]
