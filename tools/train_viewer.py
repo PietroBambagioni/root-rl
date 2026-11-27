@@ -465,12 +465,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <title>Root PPO Training Viewer</title>
 <style>
+  /* Palette scura della skill dataviz: piano, superficie, inchiostri, griglia */
   :root {
-    --bg: #14171c;
-    --panel: #1e232b;
-    --border: #2f3744;
-    --text: #e6edf3;
-    --muted: #9da7b3;
+    color-scheme: dark;
+    --bg: #0b0b0b;
+    --panel: #191919;
+    --border: rgba(255, 255, 255, 0.10);
+    --text: #efefef;
+    --muted: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
     --marquise: #e46c24;
     --eyrie: #3478d6;
     --fox: #d9534f;
@@ -492,8 +499,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   h2 { font-size: 16px; margin-top: 20px; }
   .charts-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+    gap: 16px;
     margin-bottom: 22px;
   }
   .card {
@@ -509,6 +516,31 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     display: flex;
     justify-content: space-between;
   }
+  .section-note { color: var(--muted); font-size: 13px; margin: -4px 0 12px 0; }
+  .chart-toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center;
+    margin: 8px 0 16px 0; font-size: 13px; color: var(--muted);
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+  .line-key { width: 16px; height: 2px; border-radius: 1px; display: inline-block; }
+  .smooth-ctl { display: inline-flex; align-items: center; gap: 8px; }
+  .smooth-ctl input[type="range"] { flex: none; width: 140px; min-width: 0; }
+  .chart-card { position: relative; padding: 14px 16px 10px 16px; }
+  .chart-name { font-size: 14px; font-weight: 600; color: var(--text); }
+  .chart-sub { font-size: 12px; color: var(--muted); margin: 2px 0 8px 0; }
+  .chart-card svg { display: block; overflow: visible; }
+  .chart-card svg text { font-variant-numeric: tabular-nums; }
+  .tooltip {
+    position: absolute; pointer-events: none; display: none; z-index: 5;
+    background: #262626; border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  }
+  .tooltip .tt-head { color: var(--muted); margin-bottom: 4px; }
+  .tooltip .tt-row { display: flex; align-items: center; gap: 8px; line-height: 1.6; }
+  .tooltip .tt-val { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; min-width: 52px; }
+  .tooltip .tt-raw { color: var(--muted); font-variant-numeric: tabular-nums; }
   .replay-layout {
     display: grid;
     grid-template-columns: minmax(440px, 1.35fr) minmax(340px, 1fr);
@@ -584,10 +616,23 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <body>
   <h1>Root RL — Visualizzatore Addestramento PPO (Locale)</h1>
 
-  <h2>1. Curve per iterazione</h2>
-  <div id="charts-container" class="charts-grid"></div>
+  <div class="chart-toolbar">
+    <div id="run-legend" class="legend"></div>
+    <label class="smooth-ctl">Smussamento EMA
+      <input id="smooth-slider" type="range" min="0" max="0.99" step="0.01" value="0.9">
+      <span id="smooth-value" class="mono">0.90</span>
+    </label>
+  </div>
 
-  <h2>2. Replay delle partite di valutazione</h2>
+  <h2>1. Valutazione</h2>
+  <p class="section-note">Win-rate del learner (0–100%). Linea piena = media mobile esponenziale, traccia tenue = valore grezzo, tratteggio = soglia.</p>
+  <div id="charts-eval" class="charts-grid"></div>
+
+  <h2>2. Ottimizzazione PPO</h2>
+  <p class="section-note">Statistiche dell'update. Asse y ritagliato al 1°–99° percentile: i picchi isolati escono dal riquadro.</p>
+  <div id="charts-ppo" class="charts-grid"></div>
+
+  <h2>3. Replay delle partite di valutazione</h2>
   <div class="controls-bar">
     <label>Run: <select id="sel-run"></select></label>
     <label>Partita: <select id="sel-game"></select></label>
@@ -632,7 +677,8 @@ __VIEWER_PAYLOAD__
     .replace("<!-- VIEWER_DATA_START -->", "")
     .replace("<!-- VIEWER_DATA_END -->", "");
   const DATA = JSON.parse(rawText);
-  const RUN_COLORS = ["#58a6ff", "#f0883e", "#3fb950", "#d2a8ff", "#ff7b72", "#e3b341"];
+  // Ordine categorico fisso (skill dataviz, modo scuro); le prime 3 passano la validazione CVD tra tutte le coppie
+  const RUN_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
   const SUITS = ["fox", "rabbit", "mouse"];
   const BUILDINGS = ["Sawmill", "Workshop", "Recruiter", "Roost"];
   const TOKENS = ["Keep", "Wood"];
@@ -694,89 +740,289 @@ __VIEWER_PAYLOAD__
     return game;
   }
 
+  // group: sezione della pagina; pct: asse in percentuale; threshold: linea di riferimento
   const CHARTS = [
-    { key: "vs_greedy_0", title: "vs_greedy — Marquise (seggio 0)", getter: r => r.vs_greedy ? r.vs_greedy[0] : null, threshold: 0.60, yMin: 0, yMax: 1 },
-    { key: "vs_greedy_1", title: "vs_greedy — Eyrie (seggio 1)", getter: r => r.vs_greedy ? r.vs_greedy[1] : null, threshold: 0.60, yMin: 0, yMax: 1 },
-    { key: "selfplay_marquise", title: "selfplay_marquise (win-rate seggio 0)", getter: r => r.selfplay_marquise, threshold: 0.50, yMin: 0, yMax: 1 },
-    { key: "learner_vs_league", title: "learner_vs_league (win-rate)", getter: r => r.learner_vs_league, threshold: 0.50, yMin: 0, yMax: 1 },
-    { key: "league_by_seat_0", title: "league_by_seat — Marquise (seggio 0)", getter: r => Array.isArray(r.league_by_seat) ? r.league_by_seat[0] : null, threshold: 0.50, yMin: 0, yMax: 1 },
-    { key: "league_by_seat_1", title: "league_by_seat — Eyrie (seggio 1)", getter: r => Array.isArray(r.league_by_seat) ? r.league_by_seat[1] : null, threshold: 0.50, yMin: 0, yMax: 1 },
-    { key: "length", title: "length (decisioni / partita)", getter: r => r.length },
-    { key: "entropy", title: "entropy", getter: r => r.entropy },
-    { key: "kl", title: "kl", getter: r => r.kl },
-    { key: "clipfrac", title: "clipfrac", getter: r => r.clipfrac },
-    { key: "vf", title: "vf (value loss)", getter: r => r.vf }
+    { key: "vs_greedy_0", group: "eval", pct: true, title: "Contro Greedy — learner Marquise", sub: "vs_greedy · seggio 0", getter: r => r.vs_greedy ? r.vs_greedy[0] : null, threshold: 0.60, yMin: 0, yMax: 1 },
+    { key: "vs_greedy_1", group: "eval", pct: true, title: "Contro Greedy — learner Eyrie", sub: "vs_greedy · seggio 1", getter: r => r.vs_greedy ? r.vs_greedy[1] : null, threshold: 0.60, yMin: 0, yMax: 1 },
+    { key: "selfplay_marquise", group: "eval", pct: true, title: "Self-play — vittorie Marquise", sub: "selfplay_marquise · win-rate del seggio 0", getter: r => r.selfplay_marquise, threshold: 0.50, yMin: 0, yMax: 1 },
+    { key: "learner_vs_league", group: "eval", pct: true, title: "Learner contro la league", sub: "learner_vs_league · win-rate complessivo", getter: r => r.learner_vs_league, threshold: 0.50, yMin: 0, yMax: 1 },
+    { key: "league_by_seat_0", group: "eval", pct: true, title: "League — learner Marquise", sub: "league_by_seat · seggio 0", getter: r => Array.isArray(r.league_by_seat) ? r.league_by_seat[0] : null, threshold: 0.50, yMin: 0, yMax: 1 },
+    { key: "league_by_seat_1", group: "eval", pct: true, title: "League — learner Eyrie", sub: "league_by_seat · seggio 1", getter: r => Array.isArray(r.league_by_seat) ? r.league_by_seat[1] : null, threshold: 0.50, yMin: 0, yMax: 1 },
+    { key: "length", group: "ppo", title: "Lunghezza delle partite", sub: "length · decisioni per partita", getter: r => r.length },
+    { key: "entropy", group: "ppo", title: "Entropia della policy", sub: "entropy", getter: r => r.entropy },
+    { key: "kl", group: "ppo", title: "KL tra policy vecchia e nuova", sub: "kl · approssimata", getter: r => r.kl },
+    { key: "clipfrac", group: "ppo", title: "Frazione di ratio clippati", sub: "clipfrac", getter: r => r.clipfrac },
+    { key: "vf", group: "ppo", title: "Value loss", sub: "vf", getter: r => r.vf }
   ];
 
-  function renderCharts() {
-    const container = document.getElementById("charts-container");
-    container.innerHTML = "";
-    const W = 320, H = 150, PAD_L = 38, PAD_R = 12, PAD_T = 12, PAD_B = 24;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const CHART_H = 210, PAD_L = 46, PAD_R = 14, PAD_T = 10, PAD_B = 24;
+  const runColor = i => RUN_COLORS[i % RUN_COLORS.length];
+  let smoothing = 0.9;
+  const chartStates = [];
 
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    return el;
+  }
+
+  // EMA con correzione del bias iniziale (come TensorBoard): alpha=0 restituisce i dati grezzi
+  function ema(ys, alpha) {
+    let acc = 0, w = 0;
+    return ys.map(y => { acc = alpha * acc + (1 - alpha) * y; w = alpha * w + (1 - alpha); return acc / w; });
+  }
+
+  function niceStep(span, n) {
+    const raw = span / Math.max(1, n);
+    const p = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / p;
+    return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
+  }
+
+  function tickValues(lo, hi, step) {
+    const out = [];
+    for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toFixed(12));
+    return out;
+  }
+
+  function quantile(sorted, q) {
+    return sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
+  }
+
+  function fmtTick(v, step, pct) {
+    if (pct) return `${Math.round(v * 100)}%`;
+    return v.toFixed(Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
+  }
+
+  function fmtValue(v, pct) {
+    if (pct) return `${(v * 100).toFixed(1)}%`;
+    return Math.abs(v) >= 100 ? v.toFixed(0) : v.toPrecision(3);
+  }
+
+  function nearestIndex(xs, x) {
+    let lo = 0, hi = xs.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (xs[mid] <= x) lo = mid; else hi = mid; }
+    return Math.abs(xs[hi] - x) < Math.abs(xs[lo] - x) ? hi : lo;
+  }
+
+  function collectSeries(cfg) {
+    return DATA.runs.map(run => {
+      const xs = [], ys = [];
+      run.metrics.forEach(m => {
+        const v = cfg.getter(m);
+        if (v !== null && v !== undefined && !Number.isNaN(v)) { xs.push(m.iteration); ys.push(v); }
+      });
+      return { xs, ys };
+    });
+  }
+
+  function renderLegend() {
+    const legend = document.getElementById("run-legend");
+    legend.innerHTML = "";
+    DATA.runs.forEach((run, i) => {
+      const item = document.createElement("span");
+      item.className = "legend-item";
+      const key = document.createElement("span");
+      key.className = "line-key";
+      key.style.background = runColor(i);
+      item.appendChild(key);
+      item.appendChild(document.createTextNode(run.name));
+      legend.appendChild(item);
+    });
+  }
+
+  function drawChart(state) {
+    const { cfg, holder, tooltip, series } = state;
+    holder.innerHTML = "";
+    const W = Math.max(240, holder.clientWidth);
+    const H = CHART_H;
+    const plotW = W - PAD_L - PAD_R, plotH = H - PAD_T - PAD_B;
+
+    const allX = series.flatMap(s => s.xs);
+    if (!allX.length) {
+      holder.style.height = `${H}px`;
+      holder.style.display = "grid";
+      holder.style.placeItems = "center";
+      holder.style.color = "var(--muted)";
+      holder.textContent = "Nessun dato registrato";
+      return;
+    }
+    const smoothed = series.map(s => ema(s.ys, smoothing));
+
+    // Dominio x: iterazioni; dominio y: fisso per i win-rate, altrimenti 1°–99° percentile dei grezzi
+    const xMin = Math.min(...allX), xMax = Math.max(xMin + 1, ...allX);
+    let yLo, yHi, yStep;
+    if (cfg.yMin !== undefined) {
+      yLo = cfg.yMin; yHi = cfg.yMax; yStep = cfg.pct ? 0.25 : niceStep(yHi - yLo, 4);
+    } else {
+      const sorted = series.flatMap(s => s.ys).sort((a, b) => a - b);
+      let lo = quantile(sorted, 0.01), hi = quantile(sorted, 0.99);
+      if (hi - lo < 1e-12) { lo -= 0.5; hi += 0.5; }
+      yStep = niceStep(hi - lo, 4);
+      yLo = Math.floor(lo / yStep) * yStep; yHi = Math.ceil(hi / yStep) * yStep;
+      if (lo >= 0 && yLo < 0) yLo = 0;
+    }
+    const sx = x => PAD_L + ((x - xMin) / (xMax - xMin)) * plotW;
+    const sy = y => PAD_T + plotH - ((y - yLo) / (yHi - yLo)) * plotH;
+
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+    const clipId = `clip-${cfg.key}`;
+    const defs = svgEl("defs", {});
+    const clip = svgEl("clipPath", { id: clipId });
+    clip.appendChild(svgEl("rect", { x: PAD_L, y: PAD_T - 2, width: plotW, height: plotH + 4 }));
+    defs.appendChild(clip);
+    svg.appendChild(defs);
+
+    // Griglia orizzontale a filo, etichette y a destra-allineate
+    tickValues(yLo, yHi, yStep).forEach(v => {
+      const y = sy(v);
+      svg.appendChild(svgEl("line", { x1: PAD_L, x2: W - PAD_R, y1: y, y2: y, stroke: v === yLo ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }));
+      const t = svgEl("text", { x: PAD_L - 8, y: y + 4, "text-anchor": "end", fill: "var(--muted)", "font-size": 11 });
+      t.textContent = fmtTick(v, yStep, cfg.pct);
+      svg.appendChild(t);
+    });
+
+    // Etichette x sulle iterazioni "tonde"
+    const xStep = niceStep(xMax - xMin, Math.max(2, Math.floor(plotW / 90)));
+    tickValues(xMin, xMax, xStep).forEach(v => {
+      const t = svgEl("text", { x: sx(v), y: H - 6, "text-anchor": "middle", fill: "var(--muted)", "font-size": 11 });
+      t.textContent = v;
+      svg.appendChild(t);
+    });
+
+    if (cfg.threshold !== undefined) {
+      const ty = sy(cfg.threshold);
+      svg.appendChild(svgEl("line", { x1: PAD_L, x2: W - PAD_R, y1: ty, y2: ty, stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "4 4", opacity: 0.7 }));
+      const t = svgEl("text", { x: PAD_L + 6, y: ty - 5, fill: "var(--muted)", "font-size": 11, stroke: "var(--panel)", "stroke-width": 3, "paint-order": "stroke" });
+      t.textContent = `soglia ${fmtTick(cfg.threshold, 0.01, cfg.pct)}`;
+      svg.appendChild(t);
+    }
+
+    const data = svgEl("g", { "clip-path": `url(#${clipId})` });
+    const toPoints = (xs, ys) => xs.map((x, i) => `${sx(x).toFixed(1)},${sy(ys[i]).toFixed(1)}`).join(" ");
+    // Prima tutte le tracce grezze (sotto), poi le EMA (sopra)
+    series.forEach((s, i) => {
+      if (s.xs.length > 1 && smoothing > 0) {
+        data.appendChild(svgEl("polyline", { points: toPoints(s.xs, s.ys), fill: "none", stroke: runColor(i), "stroke-width": 1, opacity: 0.22 }));
+      }
+    });
+    series.forEach((s, i) => {
+      if (s.xs.length > 1) {
+        data.appendChild(svgEl("polyline", { points: toPoints(s.xs, smoothed[i]), fill: "none", stroke: runColor(i), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+      }
+    });
+    svg.appendChild(data);
+
+    // Punto finale di ogni run con anello del colore della superficie
+    series.forEach((s, i) => {
+      if (!s.xs.length) return;
+      const n = s.xs.length - 1;
+      svg.appendChild(svgEl("circle", { cx: sx(s.xs[n]), cy: Math.min(PAD_T + plotH, Math.max(PAD_T, sy(smoothed[i][n]))), r: 4, fill: runColor(i), stroke: "var(--panel)", "stroke-width": 2 }));
+    });
+
+    // Livello di hover: mirino verticale + punti + tooltip con tutte le run
+    const cross = svgEl("line", { y1: PAD_T, y2: PAD_T + plotH, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
+    svg.appendChild(cross);
+    const hoverDots = series.map((s, i) => {
+      const c = svgEl("circle", { r: 4, fill: runColor(i), stroke: "var(--panel)", "stroke-width": 2, visibility: "hidden" });
+      svg.appendChild(c);
+      return c;
+    });
+    const hit = svgEl("rect", { x: PAD_L, y: 0, width: plotW, height: H - PAD_B, fill: "transparent" });
+    svg.appendChild(hit);
+
+    hit.addEventListener("pointermove", ev => {
+      const box = svg.getBoundingClientRect();
+      const px = ev.clientX - box.left;
+      const target = xMin + ((px - PAD_L) / plotW) * (xMax - xMin);
+      let snapX = null;
+      const rows = [];
+      series.forEach((s, i) => {
+        if (!s.xs.length) { hoverDots[i].setAttribute("visibility", "hidden"); return; }
+        const k = nearestIndex(s.xs, target);
+        if (snapX === null || Math.abs(s.xs[k] - target) < Math.abs(snapX - target)) snapX = s.xs[k];
+        hoverDots[i].setAttribute("cx", sx(s.xs[k]));
+        hoverDots[i].setAttribute("cy", sy(smoothed[i][k]));
+        hoverDots[i].setAttribute("visibility", "visible");
+        rows.push({ i, it: s.xs[k], sm: smoothed[i][k], raw: s.ys[k] });
+      });
+      cross.setAttribute("x1", sx(snapX));
+      cross.setAttribute("x2", sx(snapX));
+      cross.setAttribute("visibility", "visible");
+
+      tooltip.innerHTML = "";
+      const head = document.createElement("div");
+      head.className = "tt-head";
+      head.textContent = `Iterazione ${snapX}`;
+      tooltip.appendChild(head);
+      rows.sort((a, b) => b.sm - a.sm).forEach(r => {
+        const row = document.createElement("div");
+        row.className = "tt-row";
+        const key = document.createElement("span");
+        key.className = "line-key";
+        key.style.background = runColor(r.i);
+        const val = document.createElement("span");
+        val.className = "tt-val";
+        val.textContent = fmtValue(r.sm, cfg.pct);
+        const name = document.createElement("span");
+        name.textContent = DATA.runs[r.i].name;
+        const raw = document.createElement("span");
+        raw.className = "tt-raw";
+        raw.textContent = smoothing > 0 ? `grezzo ${fmtValue(r.raw, cfg.pct)}` : "";
+        if (r.it !== snapX) raw.textContent += ` (it ${r.it})`;
+        row.append(key, val, name, raw);
+        tooltip.appendChild(row);
+      });
+      tooltip.style.display = "block";
+      const card = holder.parentElement;
+      const cardBox = card.getBoundingClientRect();
+      let left = ev.clientX - cardBox.left + 14;
+      if (left + tooltip.offsetWidth > card.clientWidth - 4) left = ev.clientX - cardBox.left - tooltip.offsetWidth - 14;
+      tooltip.style.left = `${Math.max(4, left)}px`;
+      tooltip.style.top = `${holder.offsetTop + 8}px`;
+    });
+    hit.addEventListener("pointerleave", () => {
+      cross.setAttribute("visibility", "hidden");
+      hoverDots.forEach(c => c.setAttribute("visibility", "hidden"));
+      tooltip.style.display = "none";
+    });
+
+    holder.appendChild(svg);
+  }
+
+  function renderCharts() {
+    renderLegend();
+    const containers = { eval: document.getElementById("charts-eval"), ppo: document.getElementById("charts-ppo") };
     CHARTS.forEach(cfg => {
       const card = document.createElement("div");
-      card.className = "card";
-      const title = document.createElement("div");
-      title.className = "card-title";
-      title.innerHTML = `<span>${cfg.title}</span>`;
-      card.appendChild(title);
+      card.className = "card chart-card";
+      const name = document.createElement("div");
+      name.className = "chart-name";
+      name.textContent = cfg.title;
+      const sub = document.createElement("div");
+      sub.className = "chart-sub mono";
+      sub.textContent = cfg.sub;
+      const holder = document.createElement("div");
+      const tooltip = document.createElement("div");
+      tooltip.className = "tooltip";
+      card.append(name, sub, holder, tooltip);
+      containers[cfg.group].appendChild(card);
+      chartStates.push({ cfg, holder, tooltip, series: collectSeries(cfg) });
+    });
+    chartStates.forEach(drawChart);
 
-      let xs = [], ys = [];
-      DATA.runs.forEach(run => {
-        run.metrics.forEach(m => {
-          const val = cfg.getter(m);
-          if (val !== null && val !== undefined && !Number.isNaN(val)) {
-            xs.push(m.iteration);
-            ys.push(val);
-          }
-        });
-      });
-
-      if (cfg.threshold !== undefined) ys.push(cfg.threshold);
-      const xMin = xs.length ? Math.min(...xs) : 1;
-      const xMax = xs.length ? Math.max(...xs, xMin + 1) : 2;
-      let yMin = cfg.yMin !== undefined ? cfg.yMin : (ys.length ? Math.min(...ys) : 0);
-      let yMax = cfg.yMax !== undefined ? cfg.yMax : (ys.length ? Math.max(...ys) : 1);
-      if (Math.abs(yMax - yMin) < 1e-6) { yMax = yMin + 1; }
-
-      const sx = x => PAD_L + ((x - xMin) / (xMax - xMin)) * (W - PAD_L - PAD_R);
-      const sy = y => H - PAD_B - ((y - yMin) / (yMax - yMin)) * (H - PAD_T - PAD_B);
-
-      let svgParts = [`<svg viewBox="0 0 ${W} ${H}" width="100%">`];
-      svgParts.push(`<line x1="${PAD_L}" y1="${PAD_T}" x2="${PAD_L}" y2="${H-PAD_B}" stroke="#3b4352"/>`);
-      svgParts.push(`<line x1="${PAD_L}" y1="${H-PAD_B}" x2="${W-PAD_R}" y2="${H-PAD_B}" stroke="#3b4352"/>`);
-      svgParts.push(`<text x="4" y="${PAD_T+8}" fill="#9da7b3" font-size="10">${yMax.toFixed(2)}</text>`);
-      svgParts.push(`<text x="4" y="${H-PAD_B}" fill="#9da7b3" font-size="10">${yMin.toFixed(2)}</text>`);
-      svgParts.push(`<text x="${PAD_L}" y="${H-6}" fill="#9da7b3" font-size="10">it ${xMin}</text>`);
-      svgParts.push(`<text x="${W-PAD_R-32}" y="${H-6}" fill="#9da7b3" font-size="10">it ${xMax}</text>`);
-
-      if (cfg.threshold !== undefined) {
-        const ty = sy(cfg.threshold);
-        svgParts.push(`<line x1="${PAD_L}" y1="${ty}" x2="${W-PAD_R}" y2="${ty}" stroke="#4ac26b" stroke-dasharray="4,3"/>`);
-        svgParts.push(`<text x="${W-PAD_R-28}" y="${ty-4}" fill="#4ac26b" font-size="9.5">${cfg.threshold.toFixed(2)}</text>`);
-      }
-
-      DATA.runs.forEach((run, rIdx) => {
-        const color = RUN_COLORS[rIdx % RUN_COLORS.length];
-        const pts = [];
-        run.metrics.forEach(m => {
-          const v = cfg.getter(m);
-          if (v !== null && v !== undefined && !Number.isNaN(v)) {
-            pts.push([sx(m.iteration), sy(v)]);
-          }
-        });
-        if (pts.length > 1) {
-          const poly = pts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
-          svgParts.push(`<polyline fill="none" stroke="${color}" stroke-width="2" points="${poly}"/>`);
-        }
-        pts.forEach(p => {
-          svgParts.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.8" fill="${color}"/>`);
-        });
-      });
-
-      svgParts.push(`</svg>`);
-      card.innerHTML += svgParts.join("");
-      container.appendChild(card);
+    const slider = document.getElementById("smooth-slider");
+    slider.addEventListener("input", () => {
+      smoothing = Number(slider.value);
+      document.getElementById("smooth-value").textContent = smoothing.toFixed(2);
+      chartStates.forEach(drawChart);
+    });
+    let pending = false;
+    window.addEventListener("resize", () => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => { pending = false; chartStates.forEach(drawChart); });
     });
   }
 
