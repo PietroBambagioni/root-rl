@@ -457,6 +457,10 @@ fn search(
             found.truncate(MAX_CANDIDATES);
             return Ok(found);
         }
+        // il limite si controlla qui, dopo aver guardato l'ultimo livello generato
+        if explored > MAX_NODES {
+            break;
+        }
         let mut next_level = Vec::new();
         for (_, n) in &level {
             for next in successors(n, shuffles) {
@@ -473,7 +477,7 @@ fn search(
             }
         }
         explored += next_level.len();
-        if next_level.is_empty() || explored > MAX_NODES {
+        if next_level.is_empty() {
             break;
         }
         level = next_level;
