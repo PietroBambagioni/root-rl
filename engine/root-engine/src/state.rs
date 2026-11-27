@@ -85,6 +85,8 @@ pub enum Question {
     Item(Vec<(Item, ItemState)>),
     /// Come `Item`, ma si può anche passare.
     OptionalItem(Vec<(Item, ItemState)>),
+    /// Scegli una missione scoperta (Law 9.5.5).
+    Quest(Vec<QuestId>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,11 +142,17 @@ pub enum Button {
     Strike,
     /// Law 9.5.4: Aiuto del Vagabondo.
     Aid,
+    /// Law 9.5.5: Missione del Vagabondo...
+    Quest,
+    /// ...con un punto per missione completata del seme...
+    QuestScore,
+    /// ...o due carte.
+    QuestDraw,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 26] = [
+    pub const ALL: [Button; 29] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -171,6 +179,9 @@ impl Button {
         Button::Repair,
         Button::Strike,
         Button::Aid,
+        Button::Quest,
+        Button::QuestScore,
+        Button::QuestDraw,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -191,6 +202,7 @@ pub enum Action {
     Card(CardId),
     Character(Character),
     Item(Item, ItemState),
+    Quest(QuestId),
     /// Rinuncia a una scelta facoltativa.
     Pass,
 }
@@ -507,6 +519,15 @@ pub(crate) enum Step {
         player: usize,
         target: usize,
     },
+    /// Law 9.5.5: missione da completare...
+    VagabondQuest {
+        player: usize,
+    },
+    /// ...e ricompensa.
+    VagabondQuestReward {
+        player: usize,
+        quest: QuestId,
+    },
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -623,7 +644,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 86;
+    pub(crate) const KINDS: usize = 88;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -716,6 +737,8 @@ impl Step {
             Step::VagabondAidCard { .. } => (83, [None, None]),
             Step::VagabondAidExhaust { .. } => (84, [None, None]),
             Step::VagabondAidTake { .. } => (85, [None, None]),
+            Step::VagabondQuest { .. } => (86, [None, None]),
+            Step::VagabondQuestReward { .. } => (87, [None, None]),
         }
     }
 }
@@ -1002,6 +1025,10 @@ impl GameState {
                 ..
             } => items.iter().map(|&(i, s)| Action::Item(i, s)).collect(),
             Pending::Decision {
+                question: Question::Quest(q),
+                ..
+            } => q.iter().copied().map(Action::Quest).collect(),
+            Pending::Decision {
                 question: Question::OptionalItem(items),
                 ..
             } => items
@@ -1057,6 +1084,10 @@ impl GameState {
                     Button::Explore => self.explore(player),
                     Button::Strike => self.stack.push(Step::VagabondStrike { player }),
                     Button::Aid => self.stack.push(Step::VagabondAid { player }),
+                    Button::Quest => self.stack.push(Step::VagabondQuest { player }),
+                    Button::QuestScore | Button::QuestDraw => {
+                        unreachable!("ricompensa della Missione nel menu del Giorno")
+                    }
                     Button::Repair => {
                         self.vagabond_mut(player).exhaust(Item::Hammer);
                         self.stack.push(Step::VagabondRepair { player });
@@ -1324,6 +1355,13 @@ impl GameState {
                     self.vagabond_mut(player).exhaust(Item::Boot);
                 }
                 self.move_pawn(player, to);
+            }
+            (Some(Step::VagabondQuest { player }), Action::Quest(quest)) => {
+                self.complete_quest(player, quest);
+                self.stack.push(Step::VagabondQuestReward { player, quest });
+            }
+            (Some(Step::VagabondQuestReward { player, quest }), Action::Button(i)) => {
+                self.quest_reward(player, quest, i == 0);
             }
             (Some(Step::VagabondAid { player }), Action::Player(target)) => {
                 self.stack.push(Step::VagabondAidCard { player, target });
@@ -2051,6 +2089,25 @@ impl GameState {
                             question: Question::Player(targets),
                         };
                     }
+                }
+                Step::VagabondQuest { player } => {
+                    let options = self.completable_quests(player);
+                    if let [quest] = options[..] {
+                        self.stack.pop();
+                        self.complete_quest(player, quest);
+                        self.stack.push(Step::VagabondQuestReward { player, quest });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Quest(options),
+                        };
+                    }
+                }
+                Step::VagabondQuestReward { player, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Buttons(vec![Button::QuestScore, Button::QuestDraw]),
+                    };
                 }
                 Step::VagabondAid { player } => {
                     let targets = self.factions_here(player);

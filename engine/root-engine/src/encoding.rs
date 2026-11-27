@@ -8,7 +8,7 @@
 use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
-use crate::factions::vagabond::{ItemState, CHARACTERS, ITEMS};
+use crate::factions::vagabond::{ItemState, CHARACTERS, ITEMS, QUEST_CARDS};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -43,7 +43,7 @@ const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 const FACTIONS: usize = 5;
-const QUESTIONS: usize = 13;
+const QUESTIONS: usize = 14;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
@@ -66,7 +66,8 @@ const SUIT: usize = COLUMN + COLUMNS;
 const PIECE: usize = SUIT + SUITS;
 const CHARACTER: usize = PIECE + PIECES.len();
 const ITEM: usize = CHARACTER + CHARACTERS.len();
-const CARD: usize = ITEM + Item::COUNT * ItemState::STATES.len();
+const QUEST: usize = ITEM + Item::COUNT * ItemState::STATES.len();
+const CARD: usize = QUEST + QUEST_CARDS;
 
 /// Primo indice delle azioni "radura" (una per nodo: radure, poi foreste), per i logit per nodo.
 pub const CLEARING_ACTIONS: usize = CLEARING;
@@ -136,6 +137,7 @@ impl GameState {
             Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
             Action::Character(c) => CHARACTER + c as usize,
             Action::Item(i, s) => ITEM + i as usize * ItemState::STATES.len() + s.index(),
+            Action::Quest(q) => QUEST + usize::from(q),
         })
     }
 
@@ -168,6 +170,7 @@ impl GameState {
                     .map(|s| format!("item:{item:?}:{s}")),
             );
         }
+        names.extend((0..QUEST_CARDS).map(|q| format!("quest:{q}")));
         let mut kinds = vec![String::new(); self.cards.kinds];
         for card in &self.cards.cards {
             kinds[card.kind_index] = format!("card:{}", card.kind);
@@ -376,6 +379,7 @@ impl GameState {
                 Question::Character(_) => 10,
                 Question::Item(_) => 11,
                 Question::OptionalItem(_) => 12,
+                Question::Quest(_) => 13,
             }),
             _ => None,
         };

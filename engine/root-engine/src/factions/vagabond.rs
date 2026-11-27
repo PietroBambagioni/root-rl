@@ -131,16 +131,19 @@ impl ItemState {
     }
 }
 
-/// Missione (Law 9.5.5): seme e i due oggetti da esaurire (`data/cards/quests.json`). I campi
-/// servono all'azione Missione.
+/// Missione (Law 9.5.5): seme e i due oggetti da esaurire (`data/cards/quests.json`).
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Quest {
     pub(crate) suit: Suit,
     pub(crate) items: [Item; 2],
 }
 
 pub type QuestId = u8;
+
+/// Law 9.5.5: carte missione (5 per seme), per lo spazio delle azioni.
+pub const QUEST_CARDS: usize = 15;
+/// Law 9.5.5: carte pescate al posto dei punti.
+const QUEST_DRAW: u8 = 2;
 
 /// Il mazzo delle missioni (le stesse 15 carte in ogni partita).
 pub(crate) fn quests() -> &'static [Quest] {
@@ -541,6 +544,62 @@ impl GameState {
         self.vagabond_mut(player).relationships[target] = Relationship::Hostile;
     }
 
+    /// Law 9.5.5: missioni scoperte del seme della radura con gli oggetti scoperti necessari.
+    pub(crate) fn completable_quests(&self, player: usize) -> Vec<QuestId> {
+        let c = self.pawn(player);
+        if c >= MAX_CLEARINGS {
+            return Vec::new();
+        }
+        let v = self.vagabond(player);
+        self.quests
+            .iter()
+            .copied()
+            .filter(|&q| {
+                let quest = &quests()[usize::from(q)];
+                let need = |i: Item| quest.items.iter().filter(|&&x| x == i).count();
+                self.map.clearings[c].suit == Some(quest.suit)
+                    && quest
+                        .items
+                        .iter()
+                        .all(|&i| usize::from(v.ready(i)) >= need(i))
+            })
+            .collect()
+    }
+
+    /// Law 9.5.5: esaurisce i due oggetti e mette la missione fra le completate.
+    pub(crate) fn complete_quest(&mut self, player: usize, quest: QuestId) {
+        let v = self.vagabond_mut(player);
+        for item in quests()[usize::from(quest)].items {
+            v.exhaust(item);
+        }
+        v.completed.push(quest);
+        self.quests.retain(|&q| q != quest);
+    }
+
+    /// Law 9.5.5: un punto per missione completata del seme (compresa questa) o due carte,
+    /// poi una nuova missione scoperta.
+    pub(crate) fn quest_reward(&mut self, player: usize, quest: QuestId, score: bool) {
+        if score {
+            let suit = quests()[usize::from(quest)].suit;
+            let v = self.vagabond(player);
+            let n = v
+                .completed
+                .iter()
+                .filter(|&&q| quests()[usize::from(q)].suit == suit)
+                .count();
+            self.score(player, n as u32);
+        } else {
+            self.stack.push(Step::Draw {
+                player,
+                n: QUEST_DRAW,
+            });
+        }
+        if !self.quest_deck.is_empty() {
+            let next = self.quest_deck.remove(0);
+            self.quests.push(next);
+        }
+    }
+
     /// Azioni del Giorno del Vagabondo disponibili (Law 9.5).
     pub(crate) fn vagabond_daylight_buttons(&self, player: usize) -> Vec<Button> {
         let v = self.vagabond(player);
@@ -559,6 +618,9 @@ impl GameState {
         }
         if self.can_aid(player) {
             buttons.push(Button::Aid);
+        }
+        if !self.completable_quests(player).is_empty() {
+            buttons.push(Button::Quest);
         }
         buttons
     }
@@ -1332,5 +1394,71 @@ mod tests {
         aid(&mut g, "fox_anvil");
         assert_eq!(g.vagabond(2).relationships[0], Relationship::Hostile);
         assert_eq!(g.vp(2), vp);
+    }
+
+    #[test]
+    fn quest_exhausts_its_items_and_scores_per_completed_quest_of_the_suit() {
+        // Law 9.5.5 (Autunno: 5 è volpe). Scoperte 0 (T, M), 1 (T, X), 2 (F, T): il Ladro non ha X
+        let mut g = set_up(Character::Thief);
+        g.vagabond_mut(2).completed = vec![3, 10];
+        let mut g = daylight(g, 5);
+        let vp = g.vp(2);
+        press(&mut g, Button::Quest);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Quest(vec![0, 2])
+            }
+        );
+        g.apply(Action::Quest(0)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Teapot, EXHAUSTED), 1);
+        assert_eq!(v.item_count(Item::Boot, EXHAUSTED), 1);
+        assert_eq!(v.completed, vec![3, 10, 0]);
+        // un punto per missione volpe completata (3 e questa), non per quella coniglio (10)
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Buttons(vec![Button::QuestScore, Button::QuestDraw])
+            }
+        );
+        g.apply(Action::Button(0)).unwrap();
+        assert_eq!(g.vp(2), vp + 2);
+        // la prima del mazzo prende il posto di quella completata
+        assert_eq!(g.face_up_quests(), &[1, 2, 3]);
+        assert_eq!(g.quest_deck.len(), 11);
+        // il tè è esaurito: nessuna missione possibile
+        assert!(!buttons(&g).contains(&Button::Quest));
+    }
+
+    #[test]
+    fn quest_can_draw_two_cards_instead() {
+        let mut g = daylight(set_up(Character::Thief), 5);
+        let hand = g.hand(2).len();
+        let vp = g.vp(2);
+        press(&mut g, Button::Quest);
+        g.apply(Action::Quest(2)).unwrap();
+        g.apply(Action::Button(1)).unwrap();
+        assert_eq!(g.hand(2).len(), hand + 2);
+        assert_eq!(g.vp(2), vp);
+        // in una radura coniglio le missioni volpe non si fanno
+        let g = daylight(set_up(Character::Thief), 3);
+        assert!(!buttons(&g).contains(&Button::Quest));
+    }
+
+    #[test]
+    fn a_quest_may_need_two_items_of_the_same_kind() {
+        // missione 5 (topo, due M): il Ladro ne ha una, il Ronin due (4 è topo)
+        let mut g = set_up(Character::Thief);
+        g.quests = vec![5, 6, 7];
+        let g = daylight(g, 4);
+        assert!(!buttons(&g).contains(&Button::Quest));
+        let mut g = set_up(Character::Ronin);
+        g.quests = vec![5, 6, 7];
+        let mut g = daylight(g, 4);
+        press(&mut g, Button::Quest);
+        assert_eq!(g.vagabond(2).item_count(Item::Boot, EXHAUSTED), 2);
     }
 }
