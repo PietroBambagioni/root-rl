@@ -14,6 +14,7 @@ from vision.board import assign_points_to_clearings
 from vision.dataset import (
     CLASS_TO_ID,
     PIECE_CLASSES,
+    REPO_ROOT,
     build_sprite_bank,
     generate_vision_dataset,
     load_piece_3d_meshes,
@@ -22,7 +23,21 @@ from vision.dataset import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-MAIN_REPO = Path("/Users/pietrobambagioni/VSCode Projects/project/root agent")
+
+
+def test_no_hardcoded_absolute_paths_in_vision_code() -> None:
+    """Verifica che non ci siano percorsi utente assoluti hardcoded nel codice visione."""
+    targets = [
+        ROOT / "vision" / "dataset.py",
+        ROOT / "vision" / "board.py",
+        ROOT / "tools" / "build_vision_dataset.py",
+        ROOT / "tests" / "test_vision_dataset.py",
+    ]
+    forbidden_prefixes = ("/" + "Users/", "/" + "home/", "C:\\" + "Users")
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        for bad in forbidden_prefixes:
+            assert bad not in text, f"Percorso assoluto {bad!r} trovato in {path.name}"
 
 
 def test_piece_classes_and_3d_mesh_rendering() -> None:
@@ -99,7 +114,7 @@ def test_full_2k_dataset_exists_and_meets_criteria() -> None:
     """Verifica che il dataset completo generato per T5.2 contenga >= 2.000 immagini reali + sintetiche."""
     candidates = [
         ROOT / "extracted" / "vision_dataset",
-        MAIN_REPO / "extracted" / "vision_dataset",
+        REPO_ROOT / "extracted" / "vision_dataset",
     ]
     ds_dir = next((p for p in candidates if (p / "manifest.json").is_file()), None)
     assert ds_dir is not None, "Dataset T5.2 non trovato in extracted/vision_dataset"

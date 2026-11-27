@@ -23,7 +23,22 @@ from vision.board import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-MAIN_REPO = Path("/Users/pietrobambagioni/VSCode Projects/project/root agent")
+
+
+def resolve_repo_root(start: Path | None = None) -> Path:
+    """Ricava la radice del repository dalla posizione del file (seguendo `.git` nei worktree)."""
+    root = (start or Path(__file__)).resolve().parent.parent
+    git_entry = root / ".git"
+    if git_entry.is_file():
+        text = git_entry.read_text(encoding="utf-8").strip()
+        if text.startswith("gitdir:"):
+            gitdir = (root / text.split(":", 1)[1].strip()).resolve()
+            if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                return gitdir.parent.parent.parent
+    return root
+
+
+REPO_ROOT = resolve_repo_root()
 
 # Classi di pezzi per YOLO (T5.2 / T5.3): guerrieri, edifici e segnalini per fazione + elementi mappa
 PIECE_CLASSES: list[str] = [
@@ -361,39 +376,47 @@ def _make_procedural_mesh(cls_name: str) -> tuple[np.ndarray, np.ndarray]:
     return verts, tris
 
 
-_CACHED_MESHES: dict[str, Mesh3D] | None = None
+_CACHED_MESHES: dict[Path | None, dict[str, Mesh3D]] = {}
 
 
-def load_piece_3d_meshes() -> dict[str, Mesh3D]:
+def _find_bundle_dir(game_dir: Path | None = None) -> Path | None:
+    """Individua la cartella `StandaloneWindows64` dei bundle Unity da `game_dir` o dal repo."""
+    rel = Path("Root") / "Root_Data" / "StreamingAssets" / "aa" / "StandaloneWindows64"
+    candidates: list[Path] = []
+    if game_dir is not None:
+        gd = Path(game_dir)
+        candidates.extend([gd, gd / rel, gd / "game" / rel])
+    else:
+        candidates.extend([ROOT / "game" / rel, REPO_ROOT / "game" / rel])
+    return next((d.resolve() for d in candidates if d.is_dir()), None)
+
+
+def load_piece_3d_meshes(game_dir: Path | None = None) -> dict[str, Mesh3D]:
     """Carica le mesh 3D di tutte le classi di pezzi dai bundle Unity di `game/Root`
     (con fallback procedurale se i bundle non sono presenti in locale)."""
-    global _CACHED_MESHES
-    if _CACHED_MESHES is not None:
-        return _CACHED_MESHES
-
-    bundle_dirs = [
-        ROOT / "game" / "Root" / "Root_Data" / "StreamingAssets" / "aa" / "StandaloneWindows64",
-        MAIN_REPO / "game" / "Root" / "Root_Data" / "StreamingAssets" / "aa" / "StandaloneWindows64",
-    ]
-    bdir = next((d for d in bundle_dirs if d.is_dir()), None)
+    bdir = _find_bundle_dir(game_dir)
+    if bdir in _CACHED_MESHES:
+        return _CACHED_MESHES[bdir]
 
     out: dict[str, Mesh3D] = {}
     for cls_name in PIECE_CLASSES:
         color = PIECE_COLORS[cls_name]
-        bname, mname = UNITY_MESH_SOURCES[cls_name]
+        source = UNITY_MESH_SOURCES[cls_name]
         loaded = False
-        if bdir is not None and (bdir / bname).is_file():
-            try:
-                verts, tris = _extract_unity_mesh(bdir / bname, mname)
-                out[cls_name] = Mesh3D(cls_name, verts, tris, color, True)
-                loaded = True
-            except Exception:
-                loaded = False
+        if source is not None and bdir is not None:
+            bname, mname = source
+            if (bdir / bname).is_file():
+                try:
+                    verts, tris = _extract_unity_mesh(bdir / bname, mname)
+                    out[cls_name] = Mesh3D(cls_name, verts, tris, color, True)
+                    loaded = True
+                except Exception:
+                    loaded = False
         if not loaded:
             verts, tris = _make_procedural_mesh(cls_name)
             out[cls_name] = Mesh3D(cls_name, verts, tris, color, False)
 
-    _CACHED_MESHES = out
+    _CACHED_MESHES[bdir] = out
     return out
 
 
@@ -526,9 +549,12 @@ def render_tabletop_token_rgba(cls_name: str, size: int = 38, angle: float = 0.0
     return img
 
 
-def build_sprite_bank(views_per_class: int = 6) -> dict[str, dict[str, list[np.ndarray]]]:
+def build_sprite_bank(
+    views_per_class: int = 6,
+    game_dir: Path | None = None,
+) -> dict[str, dict[str, list[np.ndarray]]]:
     """Pre-renderizza una banca di sprite RGBA 3D (dai modelli Unity) e fisici (da tavolo) per ogni classe."""
-    meshes = load_piece_3d_meshes()
+    meshes = load_piece_3d_meshes(game_dir=game_dir)
     bank: dict[str, dict[str, list[np.ndarray]]] = {"synthetic_3d": {}, "real_tabletop": {}}
     yaws = np.linspace(0.15, 2.0 * np.pi - 0.35, views_per_class)
     pitches = np.linspace(0.50, 0.88, views_per_class)
@@ -620,6 +646,7 @@ def generate_vision_dataset(
     height: int = 288,
     val_ratio: float = 0.15,
     seed: int = 2026,
+    game_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Genera il dataset ibrido (modelli 3D Unity + plancia/pezzi fisici da tavolo) con annotazioni
     YOLO e conteggi per radura in `out_dir`."""
@@ -629,7 +656,7 @@ def generate_vision_dataset(
         (out_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (out_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    sprite_bank = build_sprite_bank(views_per_class=6)
+    sprite_bank = build_sprite_bank(views_per_class=6, game_dir=game_dir)
     boards = _load_real_or_synthetic_boards(width=width, height=height)
     maps = ("fall", "winter", "lake", "mountain")
 
@@ -746,7 +773,7 @@ def generate_vision_dataset(
     ] + [f"  {i}: {name}" for i, name in enumerate(PIECE_CLASSES)]
     (out_dir / "dataset.yaml").write_text("\n".join(yaml_lines) + "\n")
 
-    meshes = load_piece_3d_meshes()
+    meshes = load_piece_3d_meshes(game_dir=game_dir)
     manifest = {
         "total_images": total,
         "num_synthetic_3d": num_synthetic_3d,
