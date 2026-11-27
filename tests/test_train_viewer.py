@@ -202,3 +202,37 @@ def test_train_viewer_multiple_runs_overlay(tmp_path: Path) -> None:
     assert [r["name"] for r in payload["runs"]] == ["seed_0", "seed_1"]
     assert payload["runs"][0]["metrics"][0]["vs_greedy"] == [0.5, 0.6]
     assert payload["runs"][1]["metrics"][0]["vs_greedy"] == [0.6, 0.6]
+
+
+def test_train_viewer_league_by_seat_with_nulls(tmp_path: Path) -> None:
+    """Verifica la curva league_by_seat ([Marquise, Eyrie]) con valori null parziali o assenti."""
+    assert "league_by_seat" in CURVE_METRICS
+
+    run_dir = tmp_path / "pfsp_run"
+    run_dir.mkdir()
+    rows = [
+        {"iteration": 1, "league_by_seat": None, "learner_vs_league": None},
+        {"iteration": 2, "league_by_seat": [None, 0.42], "learner_vs_league": 0.42},
+        {"iteration": 3, "league_by_seat": [0.68, None], "learner_vs_league": 0.68},
+        {"iteration": 4, "league_by_seat": [0.75, 0.53], "learner_vs_league": 0.64},
+        {"iteration": 5, "learner_vs_league": 0.60},  # campo assente (vecchie run)
+    ]
+    (run_dir / "metrics.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    out_html = tmp_path / "league_seat.html"
+    build_viewer([run_dir], out_html)
+    html_text = out_html.read_text(encoding="utf-8")
+    assert "league_by_seat_0" in html_text
+    assert "league_by_seat_1" in html_text
+
+    payload = extract_embedded_payload(html_text)
+    metrics = payload["runs"][0]["metrics"]
+    assert metrics[0]["league_by_seat"] is None
+    assert metrics[1]["league_by_seat"] == [None, 0.42]
+    assert metrics[2]["league_by_seat"] == [0.68, None]
+    assert metrics[3]["league_by_seat"] == [0.75, 0.53]
+    assert "league_by_seat" not in metrics[4]
+
