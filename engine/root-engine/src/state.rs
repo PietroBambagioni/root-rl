@@ -519,6 +519,11 @@ pub(crate) enum Step {
         player: usize,
         target: usize,
     },
+    /// Law 9.2.7: colpi ancora da subire danneggiando oggetti integri.
+    VagabondDamage {
+        player: usize,
+        left: u8,
+    },
     /// Law 9.5.5: missione da completare...
     VagabondQuest {
         player: usize,
@@ -644,7 +649,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 88;
+    pub(crate) const KINDS: usize = 89;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -739,6 +744,7 @@ impl Step {
             Step::VagabondAidTake { .. } => (85, [None, None]),
             Step::VagabondQuest { .. } => (86, [None, None]),
             Step::VagabondQuestReward { .. } => (87, [None, None]),
+            Step::VagabondDamage { .. } => (88, [None, None]),
         }
     }
 }
@@ -1057,7 +1063,10 @@ impl GameState {
                     // finita l'azione si torna al menu del Giorno
                     self.stack.push(Step::Daylight);
                 }
-                if matches!(
+                // Law 9.5.2: il Vagabondo esaurisce una S invece di spendere un'azione
+                if button == Button::Battle && self.players[player].faction == Faction::Vagabond {
+                    self.vagabond_mut(player).exhaust(Item::Sword);
+                } else if matches!(
                     button,
                     Button::Battle
                         | Button::March
@@ -1356,6 +1365,15 @@ impl GameState {
                 }
                 self.move_pawn(player, to);
             }
+            (Some(Step::VagabondDamage { player, left }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).damage(item, state);
+                if left > 1 {
+                    self.stack.push(Step::VagabondDamage {
+                        player,
+                        left: left - 1,
+                    });
+                }
+            }
             (Some(Step::VagabondQuest { player }), Action::Quest(quest)) => {
                 self.complete_quest(player, quest);
                 self.stack.push(Step::VagabondQuestReward { player, quest });
@@ -1577,6 +1595,7 @@ impl GameState {
                 Action::Piece(piece),
             ) => {
                 self.remove_piece(dealer, taker, clearing, piece);
+                self.infamy(dealer, taker, 1);
                 if left > 1 {
                     self.stack.push(Step::RemovePieces {
                         dealer,
@@ -2087,6 +2106,29 @@ impl GameState {
                         return Pending::Decision {
                             player,
                             question: Question::Player(targets),
+                        };
+                    }
+                }
+                Step::VagabondDamage { player, left } => {
+                    let options = self.vagabond(player).undamaged_slots();
+                    let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
+                    if total <= left || options.len() == 1 {
+                        // nessuna scelta; oltre gli oggetti integri i colpi si ignorano (9.2.7)
+                        self.stack.pop();
+                        let v = self.vagabond_mut(player);
+                        let mut left = left;
+                        for (item, state, n) in options {
+                            for _ in 0..n.min(left) {
+                                v.damage(item, state);
+                            }
+                            left -= n.min(left);
+                        }
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
                         };
                     }
                 }

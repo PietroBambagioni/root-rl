@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::board::{Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardId, Item};
-use crate::factions::FactionState;
+use crate::factions::{Faction, FactionState};
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
@@ -262,6 +262,27 @@ impl VagabondState {
                 0
             }
         })
+    }
+
+    /// Law 9.2.7: oggetti integri, scoperti o no.
+    pub(crate) fn undamaged_slots(&self) -> Vec<(Item, ItemState, u8)> {
+        self.slots(|i, s| if s.damaged { 0 } else { self.item_count(i, s) })
+    }
+
+    /// Law 9.2.7: l'oggetto va nel Damaged box, dallo stesso lato.
+    pub(crate) fn damage(&mut self, item: Item, state: ItemState) {
+        self.items[item as usize][state.index()] -= 1;
+        let damaged = ItemState {
+            damaged: true,
+            ..state
+        };
+        self.items[item as usize][damaged.index()] += 1;
+    }
+
+    /// Law 9.2.6: S integre, scoperte o no.
+    pub(crate) fn undamaged_swords(&self) -> u8 {
+        self.item_count(Item::Sword, ItemState::READY)
+            + self.item_count(Item::Sword, ItemState::STATES[1])
     }
 
     /// Law 9.5.7: oggetti nel Damaged box.
@@ -539,6 +560,44 @@ impl GameState {
         self.vagabond_mut(player).add_item(item, ItemState::READY);
     }
 
+    /// La pedina del giocatore (se è un Vagabondo) è nella radura.
+    pub(crate) fn pawn_in(&self, player: usize, clearing: usize) -> bool {
+        self.players[player]
+            .state
+            .vagabond()
+            .is_some_and(|v| v.pawn == Some(clearing))
+    }
+
+    /// Law 4.3.3.I, 9.2.6: guerrieri nella radura, o S integre per il Vagabondo.
+    pub(crate) fn battle_warriors(&self, player: usize, clearing: usize) -> u8 {
+        match self.players[player].state.vagabond() {
+            Some(v) => v.undamaged_swords(),
+            None => self.board[clearing].warriors[player],
+        }
+    }
+
+    /// Law 9.2.9.III–IIIa: guerrieri tolti dal Vagabondo in battaglia. Il primo rende Ostile
+    /// la fazione; gli altri, nel turno del Vagabondo, valgono l'Infamia.
+    pub(crate) fn vagabond_removed_in_battle(&mut self, dealer: usize, taker: usize, warriors: u8) {
+        if warriors == 0 || self.players[dealer].faction != Faction::Vagabond {
+            return;
+        }
+        let hostile = self.vagabond(dealer).relationships[taker] == Relationship::Hostile;
+        self.warrior_removed_by_vagabond(dealer, taker);
+        self.infamy(dealer, taker, u32::from(warriors) - u32::from(!hostile));
+    }
+
+    /// Law 9.2.9.IIIa: un punto per pezzo di una fazione Ostile tolto in battaglia nel proprio
+    /// turno (oltre ai punti per edifici e segnalini).
+    pub(crate) fn infamy(&mut self, dealer: usize, taker: usize, pieces: u32) {
+        if self.players[dealer].faction == Faction::Vagabond
+            && self.current == dealer
+            && self.vagabond(dealer).relationships[taker] == Relationship::Hostile
+        {
+            self.score(dealer, pieces);
+        }
+    }
+
     /// Law 9.2.9.III: togliere un guerriero di una fazione la rende Ostile.
     pub(crate) fn warrior_removed_by_vagabond(&mut self, player: usize, target: usize) {
         self.vagabond_mut(player).relationships[target] = Relationship::Hostile;
@@ -635,6 +694,9 @@ impl GameState {
         }
         if !self.craftable(player).is_empty() {
             buttons.push(Button::Craft);
+        }
+        if v.ready(Item::Sword) > 0 && self.can_battle(player) {
+            buttons.push(Button::Battle);
         }
         buttons
     }
@@ -1535,5 +1597,142 @@ mod tests {
         press(&mut g, Button::Craft);
         g.apply(Action::Card(claim)).unwrap();
         assert_eq!(g.vagabond(2).item_count(Item::Hammer, EXHAUSTED), 4);
+    }
+
+    /// Battaglia del Vagabondo contro la Marquise in 3 (coniglio), fino ai dadi.
+    fn vagabond_attacks_in_3(g: &mut GameState) {
+        press(g, Button::Battle);
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+    }
+
+    #[test]
+    fn the_vagabond_attacks_with_undamaged_swords_and_turns_the_defender_hostile() {
+        // Law 9.5.2, 9.2.6: colpi tirati al massimo le S integre, scoperte o no
+        let mut g = set_up(Character::Arbiter);
+        clear_hand(&mut g, 0);
+        g.board[3].warriors[0] = 3;
+        set(&mut g, Item::Sword, DAMAGED, 1);
+        let mut g = daylight(g, 3);
+        let vp = g.vp(2);
+        vagabond_attacks_in_3(&mut g);
+        assert_eq!(g.vagabond(2).item_count(Item::Sword, EXHAUSTED), 1);
+        assert_eq!(g.pending(), &Pending::Chance(Chance::BattleDice));
+        g.resolve_chance(ChanceOutcome::Dice([3, 1])).unwrap();
+        assert_eq!(g.board()[3].warriors[0], 1);
+        // Law 9.2.7: ogni colpo danneggia un oggetto integro, a scelta del Vagabondo
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Item(vec![
+                    (Item::Boot, READY),
+                    (Item::Sword, READY),
+                    (Item::Sword, EXHAUSTED),
+                    (Item::Torch, READY),
+                ])
+            }
+        );
+        g.apply(Action::Item(Item::Torch, READY)).unwrap();
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, DAMAGED), 1);
+        // Law 9.2.9.III–IIIa: la Marquise diventa Ostile; il secondo guerriero vale l'Infamia
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Hostile);
+        assert_eq!(g.vp(2), vp + 1);
+    }
+
+    #[test]
+    fn infamy_adds_a_point_for_each_hostile_building() {
+        // Law 9.2.9.IIIa: segheria di una Marquise già Ostile, senza guerrieri (Indifesa, 4.3.5.II)
+        let mut g = set_up(Character::Arbiter);
+        clear_hand(&mut g, 0);
+        g.vagabond_mut(2).relationships[0] = Relationship::Hostile;
+        g.board[3].warriors[0] = 0;
+        place_buildings(&mut g, 3, 0, BuildingKind::Sawmill, 1);
+        let mut g = daylight(g, 3);
+        let vp = g.vp(2);
+        vagabond_attacks_in_3(&mut g);
+        g.resolve_chance(ChanceOutcome::Dice([1, 0])).unwrap();
+        assert!(g.board()[3].buildings.is_empty());
+        // un punto per l'edificio (3.2.1) e uno di Infamia
+        assert_eq!(g.vp(2), vp + 2);
+    }
+
+    #[test]
+    fn an_ambushed_vagabond_keeps_battling() {
+        // Law 4.3.1.II: la battaglia finisce solo se non restano guerrieri né pedine
+        let mut g = set_up(Character::Arbiter);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 2);
+        let ambush = give(&mut g, 0, "bunny_ambush");
+        let mut g = daylight(g, 3);
+        vagabond_attacks_in_3(&mut g);
+        g.apply(Action::Card(ambush)).unwrap();
+        // due colpi: due oggetti danneggiati
+        g.apply(Action::Item(Item::Boot, READY)).unwrap();
+        g.apply(Action::Item(Item::Torch, READY)).unwrap();
+        assert_eq!(g.pending(), &Pending::Chance(Chance::BattleDice));
+    }
+
+    #[test]
+    fn the_vagabond_defends_with_his_swords() {
+        // Law 4.3: la pedina è un pezzo nemico nella radura; colpi tirati al massimo le S integre
+        let mut g = set_up(Character::Thief);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 2);
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 2;
+        g.current = 0;
+        let vp = g.vp(2);
+        g.start(Step::BattleClearing { attacker: 0 });
+        g.apply(Action::Clearing(3)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Player(vec![2])
+            }
+        );
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 2])).unwrap();
+        assert_eq!(g.board()[3].warriors[0], 1);
+        g.apply(Action::Item(Item::Boot, READY)).unwrap();
+        g.apply(Action::Item(Item::Sword, READY)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Boot, DAMAGED), 1);
+        assert_eq!(v.item_count(Item::Sword, DAMAGED), 1);
+        // Ostile anche in difesa, ma l'Infamia vale solo nel proprio turno
+        assert_eq!(v.relationships[0], Relationship::Hostile);
+        assert_eq!(g.vp(2), vp);
+    }
+
+    #[test]
+    fn a_vagabond_without_undamaged_swords_is_defenseless() {
+        // Law 9.2.5: colpo in più all'attaccante; 9.2.7: oltre gli oggetti integri i colpi si
+        // ignorano (qui solo il tè)
+        let mut g = set_up(Character::Thief);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 2);
+        for item in [Item::Boot, Item::Torch, Item::Sword] {
+            set(&mut g, item, READY, 0);
+            set(&mut g, item, DAMAGED, 1);
+        }
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 1;
+        g.current = 0;
+        g.start(Step::BattleClearing { attacker: 0 });
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([1, 1])).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Teapot, DAMAGED), 1);
+        assert_eq!(g.board()[3].warriors[0], 1);
+        assert_eq!(v.relationships[0], Relationship::Track(0));
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                question: Question::Item(_),
+                ..
+            }
+        ));
     }
 }

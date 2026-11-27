@@ -2,7 +2,7 @@
 //! radura → difensore → imboscata del difensore → imboscata dell'attaccante (sventa) → dadi.
 //! Effetti "prima/dopo il tiro" delle carte e regole di fazione arrivano con crafting e T3.3+.
 
-use crate::board::Piece;
+use crate::board::{Piece, MAX_CLEARINGS};
 use crate::cards::CardId;
 use crate::factions::eyrie::Leader;
 use crate::factions::Faction;
@@ -16,6 +16,15 @@ const AMBUSH_HITS: u32 = 2;
 impl GameState {
     /// Radure con guerrieri del giocatore e pezzi di almeno un nemico (Law 4.3).
     pub(crate) fn battle_clearings(&self, attacker: usize) -> Vec<usize> {
+        // Law 4.3: il Vagabondo combatte nella radura della sua pedina
+        if self.players[attacker].faction == Faction::Vagabond {
+            let c = self.pawn(attacker);
+            return if c < MAX_CLEARINGS && !self.battle_defenders(attacker, c).is_empty() {
+                vec![c]
+            } else {
+                Vec::new()
+            };
+        }
         (0..self.board.len())
             .filter(|&c| self.board[c].warriors[attacker] > 0)
             .filter(|&c| !self.battle_defenders(attacker, c).is_empty())
@@ -27,7 +36,10 @@ impl GameState {
         let c = &self.board[clearing];
         (0..self.players.len())
             .filter(|&p| {
-                p != attacker && (c.warriors[p] > 0 || c.buildings_of(p) + c.tokens_of(p) > 0)
+                p != attacker
+                    && (c.warriors[p] > 0
+                        || c.buildings_of(p) + c.tokens_of(p) > 0
+                        || self.pawn_in(p, clearing))
             })
             .collect()
     }
@@ -55,7 +67,10 @@ impl GameState {
     /// guerrieri la battaglia continua con il tiro. Il tiro va in pila prima dei colpi, così le
     /// reazioni alla rimozione (es. Ospedali da campo) si risolvono subito.
     pub(crate) fn resolve_ambush(&mut self, attacker: usize, defender: usize, clearing: usize) {
-        if u32::from(self.board[clearing].warriors[attacker]) > AMBUSH_HITS {
+        // la pedina del Vagabondo non si toglie: la sua battaglia continua sempre
+        if u32::from(self.board[clearing].warriors[attacker]) > AMBUSH_HITS
+            || self.players[attacker].faction == Faction::Vagabond
+        {
             self.stack.push(Step::BattleRoll {
                 attacker,
                 defender,
@@ -74,15 +89,14 @@ impl GameState {
         clearing: usize,
         dice: [u8; 2],
     ) {
-        let c = &self.board[clearing];
         let (mut high, mut low) = (dice[0].max(dice[1]), dice[0].min(dice[1]));
         // Law 8.2.2: Guerriglia, l'Alleanza in difesa usa il tiro più alto
         if self.players[defender].faction == Faction::Alliance {
             std::mem::swap(&mut high, &mut low);
         }
         let rolled = [
-            high.min(c.warriors[attacker]),
-            low.min(c.warriors[defender]),
+            high.min(self.battle_warriors(attacker, clearing)),
+            low.min(self.battle_warriors(defender, clearing)),
         ];
         self.stack.push(GameState::battle_effects_step(
             attacker, defender, clearing, rolled,
@@ -98,7 +112,6 @@ impl GameState {
         rolled: [u8; 2],
         mods: BattleMods,
     ) {
-        let c = &self.board[clearing];
         // Law 4.3.5.III: le Armerie ignorano i colpi tirati subiti
         let mut attacker_hits = if mods.defender_armorers {
             0
@@ -110,8 +123,9 @@ impl GameState {
         } else {
             u32::from(rolled[1])
         };
-        // Law 4.3.5.I–II: colpi extra; difensore senza guerrieri, un colpo in più
-        if c.warriors[defender] == 0 {
+        // Law 4.3.5.I–II: colpi extra; difensore senza guerrieri (il Vagabondo senza S integre,
+        // 9.2.5), un colpo in più
+        if self.battle_warriors(defender, clearing) == 0 {
             attacker_hits += 1;
         }
         // Law 7.8.3: il Comandante infligge un colpo in più quando attacca
@@ -125,6 +139,8 @@ impl GameState {
         // reazioni alla rimozione (es. Ospedali da campo) a battaglia finita
         let to_defender = self.remove_warriors(defender, clearing, attacker_hits);
         let to_attacker = self.remove_warriors(attacker, clearing, defender_hits);
+        self.vagabond_removed_in_battle(attacker, defender, to_defender.0);
+        self.vagabond_removed_in_battle(defender, attacker, to_attacker.0);
         if to_attacker.0 > 0 {
             self.warriors_removed(attacker, clearing, to_attacker.0);
         }
@@ -144,6 +160,16 @@ impl GameState {
     }
 
     fn push_remove_pieces(&mut self, dealer: usize, taker: usize, clearing: usize, left: u32) {
+        // Law 9.2.7: il Vagabondo subisce i colpi danneggiando oggetti
+        if self.players[taker].faction == Faction::Vagabond {
+            if left > 0 {
+                self.stack.push(Step::VagabondDamage {
+                    player: taker,
+                    left: left as u8,
+                });
+            }
+            return;
+        }
         if left > 0 && !self.pieces_of(taker, clearing).is_empty() {
             self.stack.push(Step::RemovePieces {
                 dealer,
@@ -158,6 +184,7 @@ impl GameState {
     /// segnalini, nell'ordine scelto da chi subisce i colpi (passo `RemovePieces`).
     fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
         let (warriors, left) = self.remove_warriors(taker, clearing, hits);
+        self.vagabond_removed_in_battle(dealer, taker, warriors);
         self.push_remove_pieces(dealer, taker, clearing, left);
         if warriors > 0 {
             self.warriors_removed(taker, clearing, warriors);
@@ -243,6 +270,7 @@ impl GameState {
         let pieces = self.pieces_of(taker, clearing);
         for piece in pieces.into_iter().take(usize::from(left)) {
             self.remove_piece(dealer, taker, clearing, piece);
+            self.infamy(dealer, taker, 1);
         }
     }
 }
