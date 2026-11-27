@@ -2,9 +2,9 @@
 
 Il motore non riproduce le domande del gioco una per una (protocolli diversi), quindi il replay
 confronta lo **stato visibile**: a ogni richiesta di decisione dell'oracolo si registra una
-proiezione dello stato (pezzi per radura, punti, mani, mazzo, scarti, oggetti, Decreto). Il
-motore cerca le azioni che portano da una proiezione alla successiva; se non le trova, è una
-differenza di regole.
+proiezione dello stato (pezzi per radura, punti, mani, mazzo, scarti, oggetti, Decreto,
+sostenitori e ufficiali). Il motore cerca le azioni che portano da una proiezione alla
+successiva; se non le trova, è una differenza di regole.
 
 Il caso: l'ordine iniziale del mazzo viene dal log; dopo un rimescolamento (sequenza `Refill`) il
 gioco non manda l'ordine vero (le carte entrano nel mazzo in posizioni 0, 1, ... ma si pescano in
@@ -17,6 +17,11 @@ Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tro
 - "Cancel" dell'Eyrie sul numero di guerrieri di una carta Muovi del Decreto: per il gioco la carta
   è risolta senza muovere, per la Law 7.5.2 no.
 
+Punti dell'Alleanza: il gioco digitale dà per la n-esima simpatia i punti della casella n-1 della
+plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Il
+convertitore aggiunge la differenza a ogni simpatia piazzata; se con questi punti l'Alleanza arriva
+a 30 prima che nel gioco, la partita per la Law è sua (Law 3.1) e il replay si tronca lì.
+
 Uso: uv run python tools/oracle_to_replay.py <log.jsonl>... --out extracted/oracle_replays
 """
 from __future__ import annotations
@@ -28,11 +33,24 @@ from typing import Any
 
 from oracle_replay import State, _state_value, apply_in_place, flatten
 
-FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie"}
+FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie", "WoodlandAlliance": "Alliance"}
 DECREE = ["RecruitDecree", "MoveDecree", "BattleDecree", "BuildDecree"]
 VIZIER = "root.eyrie.loyalvizier"
 NUMBER_TO_MOVE = "tuber.canis.actions.MovePiece.NumberToMove"
 DECREE_MOVE = "EyrieDynastiesDaylightAction_Move"
+# Law 8.4.2.III: punti delle caselle Simpatia (plancia) e quelli che dà il gioco digitale (dai
+# log; la decima casella non si è mai vista)
+SYMPATHY_VP_LAW = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]
+SYMPATHY_VP_DIGITAL = [0, 1, 1, 1, 2, 2, 3, 4, 4]
+WINNING_VP = 30
+
+
+def sympathy_bonus(on_map: int) -> int | None:
+    """Punti da aggiungere a quelli del gioco per una simpatia piazzata con `on_map` già sulla
+    mappa; None se il gioco digitale non è noto per quella casella."""
+    if on_map >= len(SYMPATHY_VP_DIGITAL):
+        return None
+    return SYMPATHY_VP_LAW[on_map] - SYMPATHY_VP_DIGITAL[on_map]
 
 
 def _children(s: State, eid: str, name: str | None = None) -> list[str]:
@@ -87,6 +105,9 @@ def project(s: State, root: str) -> dict[str, Any]:
                 warriors[seat[a[500011]]] += 1
             elif kind == "Building" and a.get(500008) == "Ruin":
                 ruin = True
+            elif kind == "Building" and a.get(500008) == "Base":
+                # Law 8.1.1: una base per seme; il motore la scrive `Base(<Seme>)`
+                buildings.append([f"Base({a[500001]})", seat[a[500011]]])
             elif kind == "Building":
                 buildings.append([a[500008], seat[a[500011]]])
             elif kind == "Token":
@@ -111,6 +132,12 @@ def project(s: State, root: str) -> dict[str, Any]:
             "available": kinds(_child(s, p, "Deck")),
             "decree": [kinds(_child(s, p, col)) for col in DECREE],
         })
+    # Law 8.2.3: sostenitori; ufficiali = guerrieri nella pila degli ufficiali
+    alliance = [
+        {"supporters": kinds(_child(s, p, "Supporters")), "officers": len(_children(s, _child(s, p, "OfficerPile")))}
+        if s[p].attrs[500011] == "WoodlandAlliance" else None
+        for p in players
+    ]
     return {
         "vp": [int(s[p].attrs.get(500017, 0)) for p in players],
         "hands": [kinds(_child(s, p, "Hand")) for p in players],
@@ -121,6 +148,7 @@ def project(s: State, root: str) -> dict[str, Any]:
         "player_items": [items(_child(s, p, "ItemArea")) for p in players],
         "persistent": [kinds(_child(s, p, "PersistentArea")) for p in players],
         "eyrie": eyrie,
+        "alliance": alliance,
         "closed_paths": closed,
         "ferry": ferry,
     }
@@ -135,6 +163,7 @@ def convert(path: Path) -> dict[str, Any]:
     deck = discard = ""
     emptied: list[str] | None = None  # scarti quando il mazzo si è svuotato (Law 2.1)
     decree_move = cancel_counts = False
+    bonus = 0  # punti della Law in più per l'Alleanza (vedi `sympathy_bonus`)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
 
     def close_refill() -> None:
@@ -146,16 +175,29 @@ def convert(path: Path) -> dict[str, Any]:
             rest.remove(c)
         refills[-1] = drawn + rest
 
-    def checkpoint(seq: int) -> None:
+    def checkpoint(seq: int) -> bool:
+        """Registra lo stato; True se per la Law l'Alleanza ha appena vinto (Law 3.1)."""
         proj = project(state, root)
+        if bonus:
+            a = out["factions"].index("Alliance")
+            proj["vp"][a] += bonus
+            if proj["vp"][a] >= WINNING_VP > proj["vp"][a] - bonus:
+                out["winner"] = a
+                out["truncated"] = {"seq": seq, "reason": "l'Alleanza arriva a 30 con i punti Simpatia della Law"}
         if not checkpoints or checkpoints[-1]["state"] != proj:
             checkpoints.append({"seq": seq, "state": proj})
+        return out["truncated"] is not None
+
+    def on_map(owner: str) -> int:
+        return sum(1 for e in state.values() if e.attrs.get(500010) == "Sympathy"
+                   and e.attrs.get(500011) == owner and state[e.parent].attrs.get(500000) == "Clearing")
 
     for raw in path.read_text().splitlines():
         row = json.loads(raw)
         seq = int(row["seq"])
         if "request" in row and state is not None:
-            checkpoint(seq)
+            if checkpoint(seq):
+                break
             req = row["request"]["value"]
             prompt = (req.get("prompt") or {}).get("id", "")
             eyrie = any(a["name"] == 500011 and a["value"] == "EyrieDynasties" for a in req.get("attributes", []))
@@ -187,6 +229,14 @@ def convert(path: Path) -> dict[str, Any]:
             out["winner"] = out["factions"].index(FACTIONS[won[0]]) if won else None
         if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
             drawn.append(_kind(state, msg["value"]["entityID"]))
+        if msg["name"] == "EntityMoved":
+            piece = state[msg["value"]["entityID"]].attrs
+            if piece.get(500010) == "Sympathy" and state[msg["value"]["destinationID"]].attrs.get(500000) == "Clearing":
+                extra = sympathy_bonus(on_map(piece[500011]))
+                if extra is None:
+                    out["truncated"] = {"seq": seq, "reason": "decima simpatia: punti del gioco digitale non noti"}
+                    break
+                bonus += extra
         apply_in_place(state, [msg])
         if deck and emptied is None and not state[deck].children:
             emptied = sorted(_kind(state, c) for c in state[discard].children)
