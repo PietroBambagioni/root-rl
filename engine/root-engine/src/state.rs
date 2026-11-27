@@ -114,8 +114,25 @@ pub enum Button {
 }
 
 impl Button {
-    /// Tipi di bottone (l'ultima variante è `SpendBird`).
-    pub const COUNT: usize = Button::SpendBird as usize + 1;
+    /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
+    pub const ALL: [Button; 15] = [
+        Button::EndDaylight,
+        Button::ResolveDecree,
+        Button::TaxCollector,
+        Button::EndBirdsong,
+        Button::RoyalClaim,
+        Button::StandAndDeliver,
+        Button::ActivateDominance,
+        Button::TakeDominance,
+        Button::Craft,
+        Button::Battle,
+        Button::March,
+        Button::Recruit,
+        Button::Build,
+        Button::Overwork,
+        Button::SpendBird,
+    ];
+    pub const COUNT: usize = Button::ALL.len();
 }
 
 /// Risposta alla domanda in attesa.

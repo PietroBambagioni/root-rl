@@ -11,7 +11,7 @@ import numpy as np
 import root_rs
 
 from rl.arena import compute_elo, evaluate_pair, run_arena
-from rl.baselines import greedy_bot, random_bot
+from rl.baselines import _action_rank, greedy_bot, random_bot
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -23,6 +23,17 @@ def _make_game(seed: int = 0) -> root_rs.Game:
     game = root_rs.Game(map_json, cards_json, ["marquise", "eyrie"], seed, False)
     game.resolve_chances()
     return game
+
+
+def test_greedy_priority_from_action_names_matches_the_old_indices() -> None:
+    # priorità di T4.1, quando era scritta con gli indici dello spazio delle azioni
+    old = ([5, 9, 13, 14, 12, 15, 2] + [71, 72, 73, 74, 75, 76] + [0] + [62, 60, 61, 59]
+           + [66, 64, 63, 65] + [4, 1, 3, 6, 7, 8, 11, 10]
+           + list(range(16, 59)) + list(range(67, 71)) + list(range(77, 119)))
+    game = _make_game()
+    expected = np.empty(game.action_space_size, dtype=np.int32)
+    expected[old] = np.arange(len(old))
+    assert np.array_equal(_action_rank(game), expected)
 
 
 def test_random_and_greedy_return_legal_actions_without_mutating_game() -> None:

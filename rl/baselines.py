@@ -22,30 +22,37 @@ import root_rs
 
 Bot = Callable[[root_rs.Game, np.random.Generator], int]
 
-# Ordine di priorità per le mosse semplici di completamento del turno in `greedy_bot`.
-# Indici dallo spazio piatto di `engine/root-engine/src/encoding.rs`:
-# - Bottoni che producono punti o azioni: RoyalClaim(5), Craft(9), Build(13), Overwork(14),
-#   Recruit(12), SpendBird(15), ResolveDecree(2);
-# - Pezzi da costruire: Sawmill(71), Workshop(72), Recruiter(73), Roost(74), Keep(75), Wood(76);
-# - Pass(0) per scelte facoltative (es. non aggiungere una seconda carta al Decreto);
-# - Leader Eyrie: Despot(62), Charismatic(60), Commander(61), Builder(59);
-# - Colonne del Decreto: Build(66), Move(64), Recruit(63), Battle(65);
-# - Chiusura fase: EndBirdsong(4), EndDaylight(1).
-_PRIORITY_ORDER: list[int] = (
-    [5, 9, 13, 14, 12, 15, 2]
-    + [71, 72, 73, 74, 75, 76]
-    + [0]
-    + [62, 60, 61, 59]
-    + [66, 64, 63, 65]
-    + [4, 1, 3, 6, 7, 8, 11, 10]
-    + list(range(16, 59))
-    + list(range(67, 71))
-    + list(range(77, 119))
+# Ordine di priorità per le mosse semplici di completamento del turno in `greedy_bot`, per nome
+# (`game.action_names`); le azioni non elencate vengono dopo, nell'ordine dello spazio delle azioni.
+_PRIORITY_NAMES: list[str] = (
+    # bottoni che producono punti o azioni
+    [f"button:{b}" for b in ("RoyalClaim", "Craft", "Build", "Overwork", "Recruit", "SpendBird", "ResolveDecree")]
+    # pezzi da costruire
+    + [f"piece:{p}" for p in ("Sawmill", "Workshop", "Recruiter", "Roost", "Keep", "Wood")]
+    # scelte facoltative (es. non aggiungere una seconda carta al Decreto)
+    + ["pass"]
+    + [f"leader:{lead}" for lead in ("Despot", "Charismatic", "Commander", "Builder")]
+    + [f"column:{c}" for c in ("Build", "Move", "Recruit", "Battle")]
+    # chiusura fase, poi il resto dei bottoni
+    + [f"button:{b}" for b in ("EndBirdsong", "EndDaylight", "TaxCollector", "StandAndDeliver",
+                               "ActivateDominance", "TakeDominance", "March", "Battle")]
 )
 
-_ACTION_RANK: np.ndarray = np.full(256, 999, dtype=np.int32)
-for _rank, _act_idx in enumerate(_PRIORITY_ORDER):
-    _ACTION_RANK[_act_idx] = _rank
+_RANKS: dict[int, np.ndarray] = {}
+
+
+def _action_rank(game: root_rs.Game) -> np.ndarray:
+    """Rango di priorità di ogni indice d'azione (più basso = preferito). I nomi dipendono solo
+    dal mazzo, quindi si calcolano una volta per dimensione dello spazio delle azioni."""
+    size = game.action_space_size
+    if size not in _RANKS:
+        names = game.action_names
+        first = [names.index(n) for n in _PRIORITY_NAMES]
+        order = first + [i for i in range(size) if i not in set(first)]
+        rank = np.empty(size, dtype=np.int32)
+        rank[order] = np.arange(size)
+        _RANKS[size] = rank
+    return _RANKS[size]
 
 
 def random_bot(game: root_rs.Game, rng: np.random.Generator) -> int:
@@ -57,7 +64,7 @@ def random_bot(game: root_rs.Game, rng: np.random.Generator) -> int:
 def _simple_move(game: root_rs.Game) -> int:
     """Sceglie una mossa semplice deterministica per completare la decisione in corso del giocatore."""
     legal = np.flatnonzero(game.action_mask())
-    ranks = _ACTION_RANK[legal]
+    ranks = _action_rank(game)[legal]
     return int(legal[int(np.argmin(ranks))])
 
 

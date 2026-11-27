@@ -73,6 +73,12 @@ impl Game {
         self.g.action_space_size()
     }
 
+    /// Nome di ogni indice delle azioni (es. `button:Craft`, `clearing:3`, `card:fox_anvil`).
+    #[getter]
+    fn action_names(&self) -> Vec<String> {
+        self.g.action_names()
+    }
+
     #[getter]
     fn global_features(&self) -> usize {
         self.g.global_features()

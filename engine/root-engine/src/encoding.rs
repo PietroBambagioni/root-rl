@@ -7,6 +7,7 @@
 
 use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::Item;
+use crate::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -90,6 +91,34 @@ impl GameState {
             Action::Piece(p) => PIECE + PIECES.iter().position(|&q| q == p)?,
             Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
         })
+    }
+
+    /// Nome di ogni indice dello spazio delle azioni (`pass`, `button:Craft`, `clearing:3`,
+    /// `player:1` relativo a chi decide, `card:fox_anvil`...): gli strumenti Python usano i nomi,
+    /// non gli offset, così aggiungere azioni non li rompe.
+    pub fn action_names(&self) -> Vec<String> {
+        let mut names = vec!["pass".to_string()];
+        names.extend(Button::ALL.iter().map(|b| format!("button:{b:?}")));
+        names.extend((0..MAX_CLEARINGS).map(|c| format!("clearing:{c}")));
+        names.extend((0..=MAX_NUMBER).map(|n| format!("number:{n}")));
+        names.extend((0..MAX_PLAYERS).map(|p| format!("player:{p}")));
+        names.extend(LEADER_KINDS.iter().map(|l| format!("leader:{l:?}")));
+        names.extend(DECREE_COLUMNS.iter().map(|c| format!("column:{c:?}")));
+        names.extend(
+            [Suit::Fox, Suit::Rabbit, Suit::Mouse, Suit::Bird]
+                .iter()
+                .map(|s| format!("suit:{s:?}")),
+        );
+        names.extend(PIECES.iter().map(|p| match p {
+            Piece::Building(b) => format!("piece:{b:?}"),
+            Piece::Token(t) => format!("piece:{t:?}"),
+        }));
+        let mut kinds = vec![String::new(); self.cards.kinds];
+        for card in &self.cards.cards {
+            kinds[card.kind_index] = format!("card:{}", card.kind);
+        }
+        names.extend(kinds);
+        names
     }
 
     /// Un'azione legale con questo indice, se c'è.
@@ -405,7 +434,7 @@ mod tests {
     use crate::faction::Faction;
     use crate::map::Map;
     use crate::rng::Rng;
-    use crate::state::{Config, GameState, Pending, Step};
+    use crate::state::{Action, Config, GameState, Pending, Question, Step};
 
     fn data(path: &str) -> String {
         let full = format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR"));
@@ -525,6 +554,40 @@ mod tests {
             });
         }
         assert!(checked > 0);
+    }
+
+    #[test]
+    fn every_action_index_has_the_name_of_its_action() {
+        let g = new_game(0);
+        let names = g.action_names();
+        assert_eq!(names.len(), g.action_space_size());
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+        assert_eq!(names[0], "pass");
+        let mut checked = 0;
+        for seed in 0..5 {
+            play(seed, |g| {
+                let Pending::Decision { question, .. } = g.pending() else {
+                    return;
+                };
+                for a in g.legal_actions() {
+                    let expected = match (a, question) {
+                        (Action::Button(i), Question::Buttons(b)) => format!("button:{:?}", b[i]),
+                        (Action::Clearing(c), _) => format!("clearing:{c}"),
+                        (Action::Card(c), _) => {
+                            format!("card:{}", g.cards.cards[usize::from(c)].kind)
+                        }
+                        (Action::Number(n), _) => format!("number:{n}"),
+                        (Action::Suit(s), _) => format!("suit:{s:?}"),
+                        (Action::Leader(l), _) => format!("leader:{l:?}"),
+                        (Action::Column(c), _) => format!("column:{c:?}"),
+                        _ => continue,
+                    };
+                    assert_eq!(names[g.encode_action(a).unwrap()], expected);
+                    checked += 1;
+                }
+            });
+        }
+        assert!(checked > 1000);
     }
 
     #[test]
