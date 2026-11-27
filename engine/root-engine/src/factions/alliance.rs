@@ -1,11 +1,24 @@
 //! Alleanza dei Boschi (Law 8). Le domande sono passi della pila in `state.rs` (`Alliance*`,
 //! `Supporter*`).
 
-use crate::board::BuildingKind;
+use crate::board::{BuildingKind, Piece, Token, TokenKind, MAX_PLAYERS};
 use crate::cards::CardId;
 use crate::factions::FactionState;
+use crate::map::Suit;
 use crate::state::GameState;
 
+/// Law 8.3.1: guerrieri dell'Alleanza (ufficiali compresi).
+const WARRIORS: usize = 10;
+/// Law 8.2.5: segnalini Simpatia.
+const SYMPATHY: usize = 10;
+/// Law 8.4.2.II, 8.4.2.III: costo in sostenitori e punti di ogni spazio del tracciato Simpatia,
+/// dal primo segnalino piazzato all'ultimo (plancia della fazione).
+const SYMPATHY_COST: [u8; SYMPATHY] = [1, 1, 1, 2, 2, 2, 3, 3, 3, 3];
+const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
+/// Law 8.4.1.II: sostenitori spesi per una Rivolta.
+pub(crate) const REVOLT_COST: u8 = 2;
+/// Law 8.4.2.II.a: guerrieri di un altro giocatore che fanno scattare la Legge Marziale.
+const MARTIAL_LAW_WARRIORS: u8 = 3;
 /// Law 8.3.4: sostenitori iniziali.
 pub(crate) const STARTING_SUPPORTERS: u8 = 3;
 /// Law 8.2.3.I: sostenitori al massimo senza Basi sulla mappa.
@@ -20,6 +33,13 @@ pub(crate) struct AllianceState {
 }
 
 impl GameState {
+    pub(crate) fn alliance(&self, player: usize) -> &AllianceState {
+        let Some(a) = self.players[player].state.alliance() else {
+            unreachable!("stato dell'Alleanza chiesto per un'altra fazione");
+        };
+        a
+    }
+
     pub(crate) fn alliance_mut(&mut self, player: usize) -> &mut AllianceState {
         let FactionState::Alliance(a) = &mut self.players[player].state else {
             unreachable!("stato dell'Alleanza chiesto per un'altra fazione");
@@ -61,6 +81,173 @@ impl GameState {
         }
     }
 
+    /// Law 1.5.3: guerrieri nella riserva (né sulla mappa né ufficiali).
+    pub(crate) fn alliance_warrior_supply(&self, player: usize) -> usize {
+        let on_map: usize = self
+            .board
+            .iter()
+            .map(|c| usize::from(c.warriors[player]))
+            .sum();
+        WARRIORS.saturating_sub(on_map + usize::from(self.alliance(player).officers))
+    }
+
+    pub(crate) fn sympathy_on_map(&self, player: usize) -> usize {
+        (0..self.board.len())
+            .filter(|&c| self.sympathetic(player, c))
+            .count()
+    }
+
+    /// Law 8.2.5.II: radura con un segnalino Simpatia dell'Alleanza `player`.
+    pub(crate) fn sympathetic(&self, player: usize, clearing: usize) -> bool {
+        self.board[clearing]
+            .tokens
+            .iter()
+            .any(|t| t.owner == player && t.kind == TokenKind::Sympathy)
+    }
+
+    /// Sostenitori che si possono spendere per la radura: del suo seme o uccelli (Law 2.1.1).
+    pub(crate) fn matching_supporters(&self, player: usize, clearing: usize) -> Vec<CardId> {
+        let suit = self.map.clearings[clearing].suit;
+        self.supporters(player)
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let s = self.cards.cards[usize::from(id)].suit;
+                s == Suit::Bird || Some(s) == suit
+            })
+            .collect()
+    }
+
+    /// Sostenitori tra cui scegliere il prossimo da spendere; vuoto se la scelta non conta
+    /// (si spendono tutti, o sono tutti copie della stessa carta).
+    pub(crate) fn supporter_choices(
+        &self,
+        player: usize,
+        clearing: usize,
+        left: u8,
+    ) -> Vec<CardId> {
+        let cards = self.matching_supporters(player, clearing);
+        let kind = |id: CardId| self.cards.cards[usize::from(id)].kind_index;
+        let same = cards.windows(2).all(|w| kind(w[0]) == kind(w[1]));
+        if cards.len() <= usize::from(left) || same {
+            Vec::new()
+        } else {
+            cards
+        }
+    }
+
+    /// Law 8.4.1.II, 8.4.2.II: un sostenitore speso va negli scarti.
+    pub(crate) fn spend_supporter(&mut self, player: usize, card: CardId) {
+        self.alliance_mut(player).supporters.retain(|&c| c != card);
+        self.discard_card(card);
+    }
+
+    /// Spende `left` sostenitori senza chiedere (la scelta non conta).
+    pub(crate) fn spend_supporters_auto(&mut self, player: usize, clearing: usize, left: u8) {
+        let cards = self.matching_supporters(player, clearing);
+        for card in cards.into_iter().take(usize::from(left)) {
+            self.spend_supporter(player, card);
+        }
+    }
+
+    /// Base del seme della radura, se è ancora sulla plancia (Law 8.4.1.I).
+    fn base_in_supply(&self, player: usize, clearing: usize) -> Option<BuildingKind> {
+        let suit = self.map.clearings[clearing].suit?;
+        let base = BuildingKind::Base(suit);
+        let on_map = self.board.iter().flat_map(|c| &c.buildings);
+        (!on_map.clone().any(|b| b.owner == player && b.kind == base)).then_some(base)
+    }
+
+    /// Law 8.4.1.I: radure simpatetiche senza Base, del seme di una Base sulla plancia, con due
+    /// sostenitori del seme. La Base va in uno spazio libero dopo aver tolto gli edifici nemici.
+    pub(crate) fn revolt_options(&self, player: usize) -> Vec<usize> {
+        (0..self.board.len())
+            .filter(|&c| self.sympathetic(player, c))
+            .filter(|&c| self.board[c].buildings_of(player) == 0)
+            .filter(|&c| self.base_in_supply(player, c).is_some())
+            .filter(|&c| {
+                let slots = usize::from(self.map.clearings[c].slots);
+                slots > usize::from(self.board[c].ruin)
+            })
+            .filter(|&c| self.matching_supporters(player, c).len() >= usize::from(REVOLT_COST))
+            .collect()
+    }
+
+    /// Law 8.4.1.III: toglie tutti i pezzi nemici (un punto per edificio o segnalino, 3.2.1),
+    /// piazza la Base, un guerriero per radura simpatetica del suo seme e un ufficiale.
+    pub(crate) fn revolt(&mut self, player: usize, clearing: usize) {
+        let Some(base) = self.base_in_supply(player, clearing) else {
+            unreachable!("Rivolta offerta senza la Base del seme");
+        };
+        for enemy in (0..self.players.len()).filter(|&p| p != player) {
+            let warriors = std::mem::take(&mut self.board[clearing].warriors[enemy]);
+            if warriors > 0 {
+                self.warriors_removed(enemy, clearing, warriors);
+            }
+            let c = &self.board[clearing];
+            let buildings = c.buildings.iter().filter(|b| b.owner == enemy);
+            let tokens = c.tokens.iter().filter(|t| t.owner == enemy);
+            let pieces: Vec<Piece> = buildings
+                .map(|b| Piece::Building(b.kind))
+                .chain(tokens.map(|t| Piece::Token(t.kind)))
+                .collect();
+            for piece in pieces {
+                self.remove_piece(player, enemy, clearing, piece);
+            }
+        }
+        self.place_building(player, base, clearing);
+        let suit = self.map.clearings[clearing].suit;
+        let matching = (0..self.board.len())
+            .filter(|&c| self.map.clearings[c].suit == suit && self.sympathetic(player, c))
+            .count();
+        let warriors = matching.min(self.alliance_warrior_supply(player));
+        self.board[clearing].warriors[player] += warriors as u8;
+        if self.alliance_warrior_supply(player) > 0 {
+            self.alliance_mut(player).officers += 1;
+        }
+    }
+
+    /// Law 8.4.2.II: costo della prossima Simpatia nella radura, con la Legge Marziale (a).
+    pub(crate) fn spread_cost(&self, player: usize, clearing: usize) -> u8 {
+        let base = SYMPATHY_COST[self.sympathy_on_map(player).min(SYMPATHY - 1)];
+        let martial_law = (0..MAX_PLAYERS)
+            .any(|p| p != player && self.board[clearing].warriors[p] >= MARTIAL_LAW_WARRIORS);
+        base + u8::from(martial_law)
+    }
+
+    /// Law 8.4.2.I: radure non simpatetiche adiacenti a una simpatetica (qualsiasi se non ce
+    /// ne sono), dove si può piazzare (6.2.2) e con abbastanza sostenitori del seme.
+    pub(crate) fn spread_options(&self, player: usize) -> Vec<usize> {
+        let on_map = self.sympathy_on_map(player);
+        if on_map >= SYMPATHY {
+            return Vec::new();
+        }
+        (0..self.board.len())
+            .filter(|&c| !self.sympathetic(player, c) && self.can_place(player, c))
+            .filter(|&c| {
+                on_map == 0
+                    || self.map.adjacent[c]
+                        .iter()
+                        .any(|&a| self.sympathetic(player, a))
+            })
+            .filter(|&c| {
+                self.matching_supporters(player, c).len()
+                    >= usize::from(self.spread_cost(player, c))
+            })
+            .collect()
+    }
+
+    /// Law 8.4.2.III, 8.6.1.IV: piazza un segnalino Simpatia e segna i punti dello spazio
+    /// scoperto.
+    pub(crate) fn place_sympathy(&mut self, player: usize, clearing: usize) {
+        let vp = SYMPATHY_VP[self.sympathy_on_map(player)];
+        self.board[clearing].tokens.push(Token {
+            owner: player,
+            kind: TokenKind::Sympathy,
+        });
+        self.score(player, vp);
+    }
+
     /// Law 8.6.2: una carta più una per ogni bonus scoperto (uno per Base sulla mappa).
     pub(crate) fn alliance_evening_draw(&self, player: usize) -> u8 {
         1 + self.bases_on_map(player) as u8
@@ -71,10 +258,12 @@ impl GameState {
 pub(crate) mod tests {
     use std::sync::Arc;
 
-    use crate::cards::CardDb;
+    use crate::board::{Building, BuildingKind, Token, TokenKind};
+    use crate::cards::{CardDb, CardId};
     use crate::factions::Faction;
-    use crate::map::Map;
-    use crate::state::{Action, Config, GameState, Pending};
+    use crate::map::{Map, Suit};
+    use crate::state::{Action, Config, GameState, Pending, Step};
+    use crate::testutil::{clear_hand, give};
 
     /// Marquise, Eyrie e Alleanza su Autunno, mazzo mescolato, in attesa del setup.
     pub(crate) fn three_factions() -> GameState {
@@ -138,6 +327,174 @@ pub(crate) mod tests {
         let more = g.deck.remove(0);
         g.gain_supporter(2, more);
         assert_eq!(g.supporters(2).len(), 6);
+    }
+
+    /// Sposta una copia della carta `kind` nei Sostenitori del giocatore 2.
+    pub(crate) fn support(g: &mut GameState, kind: &str) -> CardId {
+        let id = give(g, 2, kind);
+        g.players[2].hand.retain(|&c| c != id);
+        g.alliance_mut(2).supporters.push(id);
+        id
+    }
+
+    pub(crate) fn sympathy(g: &mut GameState, clearing: usize) {
+        g.board[clearing].tokens.push(Token {
+            owner: 2,
+            kind: TokenKind::Sympathy,
+        });
+    }
+
+    /// Setup fatto, Sostenitori vuoti, Marquise senza carte (niente Ospedali da campo).
+    fn bare() -> GameState {
+        let mut g = set_up();
+        clear_hand(&mut g, 0);
+        let s = std::mem::take(&mut g.alliance_mut(2).supporters);
+        g.deck.extend(s);
+        g
+    }
+
+    #[test]
+    fn revolt_removes_enemies_and_places_base_warriors_and_officer() {
+        // Law 8.4.1 (Autunno: 4 e 9 topo; in 4 reclutatore e guerriero della Marquise)
+        let mut g = bare();
+        let sword = support(&mut g, "mouse_sword");
+        let crossbow = support(&mut g, "mouse_crossbow");
+        let anvil = support(&mut g, "fox_anvil");
+        sympathy(&mut g, 4);
+        sympathy(&mut g, 9);
+        let vp = g.vp(2);
+        g.start(Step::AllianceRevolt { player: 2 });
+        assert_eq!(
+            g.legal_actions(),
+            vec![Action::Clearing(4), Action::Clearing(9), Action::Pass]
+        );
+        // due sostenitori topo, gli unici: si spendono senza chiedere
+        g.apply(Action::Clearing(4)).unwrap();
+        let c = &g.board()[4];
+        assert_eq!(c.warriors[0], 0);
+        assert_eq!(
+            c.buildings,
+            vec![Building {
+                owner: 2,
+                kind: BuildingKind::Base(Suit::Mouse)
+            }]
+        );
+        // Law 8.4.1.III: un guerriero per radura simpatetica topo (4 e 9) e un ufficiale
+        assert_eq!(c.warriors[2], 2);
+        assert_eq!(g.officers(2), 1);
+        assert_eq!(g.alliance_warrior_supply(2), 7);
+        // Law 3.2.1: un punto per il reclutatore tolto
+        assert_eq!(g.vp(2), vp + 1);
+        assert_eq!(g.supporters(2), &[anvil]);
+        assert!(g.discard().ends_with(&[sword, crossbow]));
+        // la Base topo è sulla mappa: niente più Rivolte in radure topo
+        assert!(!matches!(g.stack.last(), Some(Step::AllianceRevolt { .. })));
+    }
+
+    #[test]
+    fn revolt_needs_two_matching_supporters_birds_are_wild() {
+        // Law 8.4.1.II, 2.1.1
+        let mut g = bare();
+        sympathy(&mut g, 4);
+        support(&mut g, "mouse_sword");
+        support(&mut g, "fox_anvil");
+        assert!(g.revolt_options(2).is_empty());
+        support(&mut g, "bird_armorers");
+        assert_eq!(g.revolt_options(2), vec![4]);
+    }
+
+    #[test]
+    fn supporters_to_spend_are_chosen_only_when_it_matters() {
+        let mut g = bare();
+        sympathy(&mut g, 4);
+        let sword = support(&mut g, "mouse_sword");
+        let crossbow = support(&mut g, "mouse_crossbow");
+        let bird = support(&mut g, "bird_armorers");
+        g.start(Step::AllianceRevolt { player: 2 });
+        g.apply(Action::Clearing(4)).unwrap();
+        assert_eq!(
+            g.legal_actions(),
+            vec![
+                Action::Card(sword),
+                Action::Card(crossbow),
+                Action::Card(bird)
+            ]
+        );
+        g.apply(Action::Card(bird)).unwrap();
+        g.apply(Action::Card(sword)).unwrap();
+        assert_eq!(g.supporters(2), &[crossbow]);
+        assert_eq!(g.board()[4].buildings_of(2), 1);
+    }
+
+    #[test]
+    fn first_sympathy_goes_anywhere_but_the_keep() {
+        // Law 8.4.2.I: senza radure simpatetiche, qualsiasi radura; Law 6.2.2: non nel Mastio
+        // (11); Law 8.4.2.II.a: in 2 i sei guerrieri dell'Eyrie fanno costare 2
+        let mut g = bare();
+        support(&mut g, "bird_armorers");
+        let expected: Vec<usize> = (0..11).filter(|&c| c != 2).collect();
+        assert_eq!(g.spread_options(2), expected);
+        let mut g = bare();
+        let anvil = support(&mut g, "fox_anvil");
+        let vp = g.vp(2);
+        g.start(Step::AllianceSpread { player: 2 });
+        assert_eq!(
+            g.legal_actions(),
+            vec![
+                Action::Clearing(0),
+                Action::Clearing(5),
+                Action::Clearing(7),
+                Action::Clearing(10),
+                Action::Pass
+            ]
+        );
+        g.apply(Action::Clearing(5)).unwrap();
+        // Law 8.4.2.III: un punto per il primo spazio del tracciato
+        assert!(g.sympathetic(2, 5));
+        assert_eq!(g.vp(2), vp + 1);
+        assert!(g.supporters(2).is_empty());
+        assert!(g.discard().ends_with(&[anvil]));
+    }
+
+    #[test]
+    fn sympathy_spreads_to_adjacent_clearings_at_the_track_cost() {
+        // Law 8.4.2.I–II: dopo tre segnalini il costo è 2; Legge Marziale in 2 (6 guerrieri
+        // dell'Eyrie): 3. Adiacenti non simpatetiche a {0, 1, 3}: 2, 4, 5
+        let mut g = bare();
+        for c in [0, 1, 3] {
+            sympathy(&mut g, c);
+        }
+        support(&mut g, "mouse_sword");
+        support(&mut g, "mouse_crossbow");
+        assert_eq!(g.spread_cost(2, 4), 2);
+        assert_eq!(g.spread_cost(2, 2), 3);
+        assert_eq!(g.spread_options(2), vec![4]);
+        support(&mut g, "bird_armorers");
+        assert_eq!(g.spread_options(2), vec![2, 4]);
+        let vp = g.vp(2);
+        g.place_sympathy(2, 4);
+        // quarto spazio del tracciato: 2 punti
+        assert_eq!(g.vp(2), vp + 2);
+    }
+
+    #[test]
+    fn birdsong_revolts_first_then_spreads_sympathy() {
+        // Law 8.4: due passi in quest'ordine
+        let mut g = bare();
+        sympathy(&mut g, 4);
+        support(&mut g, "mouse_sword");
+        support(&mut g, "mouse_crossbow");
+        support(&mut g, "fox_anvil");
+        g.current = 2;
+        g.start(Step::Birdsong);
+        assert_eq!(g.stack.last(), Some(&Step::AllianceRevolt { player: 2 }));
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.stack.last(), Some(&Step::AllianceSpread { player: 2 }));
+        // adiacenti a 4: 0 e 5 (volpe), 11 (Mastio)
+        assert_eq!(
+            g.legal_actions(),
+            vec![Action::Clearing(0), Action::Clearing(5), Action::Pass]
+        );
     }
 
     #[test]

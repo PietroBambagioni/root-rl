@@ -440,6 +440,30 @@ pub(crate) enum Step {
         player: usize,
         n: u8,
     },
+    /// Law 8.4.1: Rivolta, facoltativa e ripetibile: radura...
+    AllianceRevolt {
+        player: usize,
+    },
+    /// ...poi, pagati i sostenitori, l'effetto (automatico).
+    Revolt {
+        player: usize,
+        clearing: usize,
+    },
+    /// Law 8.4.2: Diffondere la Simpatia, facoltativa e ripetibile: radura...
+    AllianceSpread {
+        player: usize,
+    },
+    /// ...poi, pagati i sostenitori, il segnalino (automatico).
+    Sympathize {
+        player: usize,
+        clearing: usize,
+    },
+    /// Law 8.4.1.II, 8.4.2.II: spendi ancora `left` sostenitori del seme della radura.
+    SpendSupporters {
+        player: usize,
+        clearing: usize,
+        left: u8,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -451,7 +475,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 57;
+    pub(crate) const KINDS: usize = 62;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -515,6 +539,11 @@ impl Step {
             Step::OpenPathCard { from, to, .. } => (54, [Some(*from), Some(*to)]),
             Step::Codebreakers { .. } => (55, [None, None]),
             Step::SupporterDraw { .. } => (56, [None, None]),
+            Step::AllianceRevolt { .. } => (57, [None, None]),
+            Step::Revolt { clearing, .. } => (58, [Some(*clearing), None]),
+            Step::AllianceSpread { .. } => (59, [None, None]),
+            Step::Sympathize { clearing, .. } => (60, [Some(*clearing), None]),
+            Step::SpendSupporters { clearing, .. } => (61, [Some(*clearing), None]),
         }
     }
 }
@@ -1252,6 +1281,47 @@ impl GameState {
                     });
                 }
             }
+            (Some(Step::AllianceRevolt { player }), Action::Clearing(clearing)) => {
+                self.stack.extend([
+                    Step::AllianceRevolt { player },
+                    Step::Revolt { player, clearing },
+                    Step::SpendSupporters {
+                        player,
+                        clearing,
+                        left: alliance::REVOLT_COST,
+                    },
+                ]);
+            }
+            (Some(Step::AllianceSpread { player }), Action::Clearing(clearing)) => {
+                let left = self.spread_cost(player, clearing);
+                self.stack.extend([
+                    Step::AllianceSpread { player },
+                    Step::Sympathize { player, clearing },
+                    Step::SpendSupporters {
+                        player,
+                        clearing,
+                        left,
+                    },
+                ]);
+            }
+            (Some(Step::AllianceRevolt { .. } | Step::AllianceSpread { .. }), Action::Pass) => {}
+            (
+                Some(Step::SpendSupporters {
+                    player,
+                    clearing,
+                    left,
+                }),
+                Action::Card(card),
+            ) => {
+                self.spend_supporter(player, card);
+                if left > 1 {
+                    self.stack.push(Step::SpendSupporters {
+                        player,
+                        clearing,
+                        left: left - 1,
+                    });
+                }
+            }
             (Some(Step::DiscardDown { player }), Action::Card(card)) => {
                 self.play_card(player, card);
                 self.stack.push(Step::DiscardDown { player });
@@ -1817,6 +1887,55 @@ impl GameState {
                         }
                     }
                 }
+                Step::AllianceRevolt { player } => {
+                    let options = self.revolt_options(player);
+                    if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalClearing(options),
+                        };
+                    }
+                }
+                Step::AllianceSpread { player } => {
+                    let options = self.spread_options(player);
+                    if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalClearing(options),
+                        };
+                    }
+                }
+                Step::Revolt { player, clearing } => {
+                    self.stack.pop();
+                    self.revolt(player, clearing);
+                }
+                Step::Sympathize { player, clearing } => {
+                    self.stack.pop();
+                    self.place_sympathy(player, clearing);
+                }
+                Step::SpendSupporters {
+                    player,
+                    clearing,
+                    left,
+                } => {
+                    let cards = self.supporter_choices(player, clearing, left);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.spend_supporters_auto(player, clearing, left);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
                 Step::DiscardDown { player } => {
                     if self.players[player].hand.len() <= HAND_LIMIT {
                         self.stack.pop();
@@ -1915,6 +2034,13 @@ impl GameState {
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.4: un legno per segheria
                         self.start_placement(player, marquise::Placement::Wood);
+                    }
+                    if self.players[player].faction == Faction::Alliance {
+                        // Law 8.4: prima le Rivolte, poi Diffondere la Simpatia
+                        self.stack.extend([
+                            Step::AllianceSpread { player },
+                            Step::AllianceRevolt { player },
+                        ]);
                     }
                     if self.players[player].faction == Faction::Eyrie {
                         // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)

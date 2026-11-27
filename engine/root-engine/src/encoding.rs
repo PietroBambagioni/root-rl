@@ -371,7 +371,8 @@ impl GameState {
                 | Step::CraftPayAny { left, .. }
                 | Step::MarquisePlace { left, .. }
                 | Step::MarquisePayWood { left, .. }
-                | Step::FieldHospital { warriors: left, .. },
+                | Step::FieldHospital { warriors: left, .. }
+                | Step::SpendSupporters { left, .. },
             ) => f32::from(*left) / 10.0,
             _ => 0.0,
         };
