@@ -1341,7 +1341,7 @@ impl GameState {
                 }),
                 Action::Piece(piece),
             ) => {
-                self.remove_piece(dealer, taker, clearing, piece);
+                self.battle_remove_piece(dealer, taker, clearing, piece);
                 if left > 1 {
                     self.stack.push(Step::RemovePieces {
                         dealer,

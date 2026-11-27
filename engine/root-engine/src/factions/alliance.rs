@@ -978,6 +978,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_favor_removing_sympathy_is_an_outrage() {
+        // Law 8.2.6 (Autunno 10 volpe): il Favore toglie il segnalino, la Marquise paga
+        let mut g = bare();
+        sympathy(&mut g, 10);
+        // fabbricata: non è più in mano
+        let favor = crate::testutil::card(&g, "fox_favorofthefoxes");
+        let anvil = give(&mut g, 0, "fox_anvil");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        assert!(!g.sympathetic(2, 10));
+        assert_eq!(g.supporters(2), &[anvil]);
+    }
+
+    #[test]
+    fn a_favor_removing_a_base_discards_matching_supporters_and_half_the_officers() {
+        // Law 8.2.4 (Autunno 0 volpe): via volpe e uccelli, 3 ufficiali → 1
+        let mut g = bare();
+        base(&mut g, 0, Suit::Fox);
+        let anvil = support(&mut g, "fox_anvil");
+        let bird = support(&mut g, "bird_armorers");
+        let sword = support(&mut g, "mouse_sword");
+        g.alliance_mut(2).officers = 3;
+        let favor = give(&mut g, 0, "fox_favorofthefoxes");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        assert!(g.board()[0].buildings.is_empty());
+        assert_eq!(g.supporters(2), &[sword]);
+        assert!(g.discard().contains(&anvil) && g.discard().contains(&bird));
+        assert_eq!(g.officers(2), 1);
+    }
+
+    #[test]
+    fn a_despot_favor_scores_no_extra_point() {
+        // Law 7.8.4: il punto del Despota è solo in battaglia; qui un punto per pezzo (3.2.1)
+        let mut g = bare();
+        clear_hand(&mut g, 1);
+        for c in [0, 5, 7, 10] {
+            g.board[c].buildings.retain(|b| b.owner != 0);
+            g.board[c].tokens.retain(|t| t.owner != 0);
+        }
+        place_buildings(&mut g, 7, 0, BuildingKind::Sawmill, 1);
+        place_buildings(&mut g, 10, 0, BuildingKind::Workshop, 1);
+        let vp = g.vp(1);
+        let favor = give(&mut g, 1, "fox_favorofthefoxes");
+        assert!(g.favor(1, favor));
+        g.refresh();
+        assert!(g.board()[7].buildings.is_empty() && g.board()[10].buildings.is_empty());
+        assert_eq!(g.vp(1), vp + 2);
+    }
+
+    #[test]
     fn supporters_are_hidden_from_the_other_players() {
         // Law 8.2.3: coperti; gli altri ne vedono solo il numero
         let g = bare();
