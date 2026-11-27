@@ -31,6 +31,24 @@ pub struct Map {
     pub adjacent: Vec<Vec<usize>>,
     /// Law 3.3.1.II: le due coppie di angoli opposti.
     pub opposite_corners: Vec<[usize; 2]>,
+    /// Law M.4.2: sentieri chiusi ancora coperti dal segnalino (non sono in `adjacent`).
+    pub closed_paths: Vec<[usize; 2]>,
+    /// Fiumi (Law 2.2.1); sul Lago, il lago tra le radure costiere (Law M.3.2).
+    pub rivers: Vec<[usize; 2]>,
+    /// Law 2.4: foreste, indicizzate da 0.
+    pub forests: Vec<Forest>,
+    /// Law M.3.1, M.3.5: radura dove si trova ora il Traghetto.
+    pub ferry: Option<usize>,
+    /// Law M.4.4: radura della Torre (il Passo).
+    pub tower: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forest {
+    /// Radure che circondano la foresta.
+    pub clearings: Vec<usize>,
+    /// Foreste adiacenti (indici in `Map::forests`).
+    pub adjacent: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +57,16 @@ struct MapJson {
     clearings: Vec<ClearingJson>,
     paths: Vec<[usize; 2]>,
     opposite_corners: Vec<[usize; 2]>,
+    closed_paths: Vec<[usize; 2]>,
+    rivers: Vec<[usize; 2]>,
+    forests: Vec<ForestJson>,
+}
+
+#[derive(Deserialize)]
+struct ForestJson {
+    id: usize,
+    clearings: Vec<usize>,
+    forests: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +76,7 @@ struct ClearingJson {
     slots: u8,
     corner: bool,
     ruin: bool,
+    features: Vec<String>,
 }
 
 impl Map {
@@ -63,10 +92,32 @@ impl Map {
         })
     }
 
+    /// Law M.4.3: toglie per sempre il segnalino del sentiero chiuso `index`; le due radure
+    /// diventano adiacenti.
+    pub fn open_path(&mut self, index: usize) {
+        let [a, b] = self.closed_paths.remove(index);
+        for (x, y) in [(a, b), (b, a)] {
+            let near = &mut self.adjacent[x];
+            if let Err(at) = near.binary_search(&y) {
+                near.insert(at, y);
+            }
+        }
+    }
+
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let raw: MapJson = serde_json::from_str(text)?;
         let mut clearings = raw.clearings;
         clearings.sort_by_key(|c| c.id);
+        let with = |feature: &str| {
+            clearings
+                .iter()
+                .position(|c| c.features.iter().any(|f| f == feature))
+        };
+        let (ferry, tower) = (with("ferry"), with("tower"));
+        // nei JSON le foreste hanno id dopo le radure
+        let first = clearings.len();
+        let mut forests = raw.forests;
+        forests.sort_by_key(|f| f.id);
         let mut adjacent = vec![Vec::new(); clearings.len()];
         for [a, b] in raw.paths {
             adjacent[a].push(b);
@@ -88,6 +139,54 @@ impl Map {
                 .collect(),
             adjacent,
             opposite_corners: raw.opposite_corners,
+            closed_paths: raw.closed_paths,
+            rivers: raw.rivers,
+            forests: forests
+                .into_iter()
+                .map(|f| Forest {
+                    clearings: f.clearings,
+                    adjacent: f.forests.into_iter().map(|id| id - first).collect(),
+                })
+                .collect(),
+            ferry,
+            tower,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(name: &str) -> Map {
+        let path = format!("{}/../../data/maps/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        Map::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn closed_paths_are_not_adjacent_until_opened() {
+        // Law M.4.2: le radure collegate da un sentiero chiuso non sono adiacenti
+        let mut map = load("mountain");
+        assert_eq!(map.closed_paths.len(), 6);
+        assert!(!map.adjacent[1].contains(&2) && !map.adjacent[2].contains(&1));
+        // Law M.4.3: rimuovere il segnalino apre il sentiero per sempre
+        map.open_path(1);
+        assert_eq!(map.closed_paths.len(), 5);
+        assert!(map.adjacent[1].contains(&4) && map.adjacent[4].contains(&1));
+        assert!(map.adjacent[1].windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn map_pieces_rivers_and_forests_are_loaded() {
+        let fall = load("fall");
+        assert_eq!((fall.ferry, fall.tower), (None, None));
+        assert_eq!(fall.rivers.len(), 4);
+        // Law 2.4: foreste con le radure che le circondano e le foreste vicine
+        assert_eq!(fall.forests.len(), 7);
+        assert_eq!(fall.forests[0].clearings, vec![0, 1, 2, 3]);
+        assert_eq!(fall.forests[0].adjacent, vec![1, 2]);
+        // Law M.3.1: Traghetto nella radura d'angolo costiera; Law M.4.1: Torre al centro
+        assert_eq!(load("lake").ferry, Some(11));
+        assert_eq!(load("mountain").tower, Some(3));
     }
 }
