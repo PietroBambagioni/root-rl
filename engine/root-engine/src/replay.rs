@@ -24,6 +24,7 @@ const ITEMS: [Item; Item::COUNT] = [
     Item::Sword,
     Item::Teapot,
     Item::Goldstack,
+    Item::Torch,
 ];
 /// Stati esplorati al massimo tra due punti di controllo.
 const MAX_NODES: usize = 200_000;
@@ -373,6 +374,10 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
             .collect(),
         // i semi vengono dal log, prima di ogni altra cosa (`replay`)
         Pending::Chance(Chance::SuitMarkers { .. }) => unreachable!("semi casuali non dal log"),
+        // il replay non ha ancora partite con il Vagabondo (T3.8)
+        Pending::Chance(Chance::Quests { .. } | Chance::RuinItems { .. }) => {
+            unreachable!("missioni e rovine del Vagabondo non ancora nel replay")
+        }
         Pending::Chance(Chance::Shuffle { cards }) => {
             // un rimescolamento che il gioco non ha ancora fatto (vedi `distance`): l'ordine non
             // si conosce, se ne prende uno qualsiasi

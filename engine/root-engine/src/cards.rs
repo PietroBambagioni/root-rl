@@ -53,14 +53,16 @@ pub enum Item {
     Sword,
     Teapot,
     Goldstack,
+    /// Law 9.3.5: la torcia, solo fra gli oggetti del Vagabondo (non si fabbrica).
+    Torch,
 }
 
 impl Item {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 }
 
 /// Law 5.1.5: 2 stivali, 2 sacche, 1 balestra, 1 martello, 2 spade, 2 tè, 2 monete.
-pub const ITEM_SUPPLY: [u8; Item::COUNT] = [2, 2, 1, 1, 2, 2, 2];
+pub const ITEM_SUPPLY: [u8; Item::COUNT] = [2, 2, 1, 1, 2, 2, 2, 0];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardDb {

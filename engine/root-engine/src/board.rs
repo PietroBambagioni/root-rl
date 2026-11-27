@@ -1,5 +1,6 @@
 //! Pezzi in una radura e governo (Law 2.5).
 
+use crate::cards::Item;
 use crate::map::Suit;
 
 /// Massimo numero di giocatori (Law 5.1.1, gioco base).
@@ -59,6 +60,8 @@ pub struct ClearingState {
     pub tokens: Vec<Token>,
     /// Law 2.2.4: rovina, occupa uno spazio.
     pub ruin: bool,
+    /// Law 9.3.4: oggetti sotto la rovina, coperti.
+    pub ruin_items: Vec<Item>,
     /// Pezzi di crafting già attivati in questo turno (Law 4.1.1: una volta per turno).
     pub crafters_used: [u8; MAX_PLAYERS],
 }

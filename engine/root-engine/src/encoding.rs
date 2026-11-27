@@ -8,6 +8,7 @@
 use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
+use crate::factions::vagabond::CHARACTERS;
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -41,8 +42,8 @@ const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
-const FACTIONS: usize = 4;
-const QUESTIONS: usize = 10;
+const FACTIONS: usize = 5;
+const QUESTIONS: usize = 11;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
@@ -63,7 +64,8 @@ const LEADER: usize = PLAYER + MAX_PLAYERS;
 const COLUMN: usize = LEADER + LEADERS;
 const SUIT: usize = COLUMN + COLUMNS;
 const PIECE: usize = SUIT + SUITS;
-const CARD: usize = PIECE + PIECES.len();
+const CHARACTER: usize = PIECE + PIECES.len();
+const CARD: usize = CHARACTER + CHARACTERS.len();
 
 /// Primo indice delle azioni "radura" (una per nodo: radure, poi foreste), per i logit per nodo.
 pub const CLEARING_ACTIONS: usize = CLEARING;
@@ -131,6 +133,7 @@ impl GameState {
             Action::Suit(s) => SUIT + s as usize,
             Action::Piece(p) => PIECE + PIECES.iter().position(|&q| q == p)?,
             Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
+            Action::Character(c) => CHARACTER + c as usize,
         })
     }
 
@@ -155,6 +158,7 @@ impl GameState {
             Piece::Building(b) => format!("piece:{b:?}"),
             Piece::Token(t) => format!("piece:{t:?}"),
         }));
+        names.extend(CHARACTERS.iter().map(|c| format!("character:{c:?}")));
         let mut kinds = vec![String::new(); self.cards.kinds];
         for card in &self.cards.cards {
             kinds[card.kind_index] = format!("card:{}", card.kind);
@@ -360,6 +364,7 @@ impl GameState {
                 Question::Suit(_) => 7,
                 Question::Piece(_) => 8,
                 Question::Card { .. } => 9,
+                Question::Character(_) => 10,
             }),
             _ => None,
         };

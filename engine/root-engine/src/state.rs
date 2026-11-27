@@ -11,6 +11,7 @@ use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
+use crate::factions::vagabond::{self, Character, QuestId};
 use crate::factions::{alliance, marquise};
 use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
@@ -78,6 +79,8 @@ pub enum Question {
         cards: Vec<CardId>,
         optional: bool,
     },
+    /// Scegli il personaggio del Vagabondo (Law 9.3.1).
+    Character(Vec<Character>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +173,7 @@ pub enum Action {
     Suit(Suit),
     Piece(Piece),
     Card(CardId),
+    Character(Character),
     /// Rinuncia a una scelta facoltativa.
     Pass,
 }
@@ -190,6 +194,16 @@ pub enum Chance {
     /// la radura i riceve il segnalino perm[i] di `SUIT_MARKERS`).
     SuitMarkers {
         clearings: usize,
+    },
+    /// Law 9.3.3: il mazzo delle missioni mescolato (`ChanceOutcome::Permutation`: posizione i ←
+    /// missione perm[i]).
+    Quests {
+        cards: usize,
+    },
+    /// Law 9.3.4: gli oggetti "R" sotto le rovine (`ChanceOutcome::Permutation`: la rovina j, in
+    /// ordine di radura, riceve `vagabond::RUIN_ITEMS[perm[j]]`).
+    RuinItems {
+        ruins: usize,
     },
 }
 
@@ -415,6 +429,18 @@ pub(crate) enum Step {
     Codebreakers {
         player: usize,
     },
+    /// Law 9.3.1: personaggio del Vagabondo.
+    VagabondCharacter {
+        player: usize,
+    },
+    /// Law 9.3.2: foresta di partenza della pedina.
+    VagabondForest {
+        player: usize,
+    },
+    /// Law 9.3.3: mescola le missioni (evento casuale).
+    ShuffleQuests,
+    /// Law 9.3.4: oggetti sotto le rovine (evento casuale).
+    RuinItems,
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -531,7 +557,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 71;
+    pub(crate) const KINDS: usize = 75;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -609,6 +635,10 @@ impl Step {
             Step::Outrage { clearing, .. } => (68, [Some(*clearing), None]),
             Step::DiscardSupporters { .. } => (69, [None, None]),
             Step::Favor { .. } => (70, [None, None]),
+            Step::VagabondCharacter { .. } => (71, [None, None]),
+            Step::VagabondForest { .. } => (72, [None, None]),
+            Step::ShuffleQuests => (73, [None, None]),
+            Step::RuinItems => (74, [None, None]),
         }
     }
 }
@@ -669,6 +699,9 @@ pub struct GameState {
     pub(crate) item_supply: [u8; Item::COUNT],
     /// Law 3.3.3: carte Dominio scartate, vicino alla mappa, che si possono prendere.
     pub(crate) available_dominance: Vec<CardId>,
+    /// Law 9.3.3: mazzo delle missioni (cima all'indice 0) e missioni scoperte.
+    pub(crate) quest_deck: Vec<QuestId>,
+    pub(crate) quests: Vec<QuestId>,
     pub(crate) winner: Option<usize>,
     pub(crate) current: usize,
     pub(crate) turn_state: TurnState,
@@ -734,6 +767,8 @@ impl GameState {
             discard: Vec::new(),
             item_supply: ITEM_SUPPLY,
             available_dominance: Vec::new(),
+            quest_deck: Vec::new(),
+            quests: Vec::new(),
             winner: None,
             current: 0,
             turn_state: TurnState::default(),
@@ -879,6 +914,10 @@ impl GameState {
                 }
                 actions
             }
+            Pending::Decision {
+                question: Question::Character(c),
+                ..
+            } => c.iter().copied().map(Action::Character).collect(),
             Pending::Chance(_) | Pending::GameOver { .. } => Vec::new(),
         }
     }
@@ -1166,6 +1205,15 @@ impl GameState {
             (Some(Step::EyrieCorner { player }), Action::Clearing(c)) => {
                 self.place_eyrie_start(player, c);
                 self.stack.push(Step::EyrieLeader { player });
+            }
+            (Some(Step::VagabondCharacter { player }), Action::Character(c)) => {
+                self.choose_character(player, c);
+                self.stack.push(Step::VagabondForest { player });
+            }
+            (Some(Step::VagabondForest { player }), Action::Clearing(forest)) => {
+                self.vagabond_mut(player).pawn = Some(forest);
+                // Law 9.3.3 poi 9.3.4: in pila in ordine inverso
+                self.stack.extend([Step::RuinItems, Step::ShuffleQuests]);
             }
             (Some(Step::DecreeAdd { player, first, .. }), Action::Card(card)) => {
                 self.stack.push(Step::DecreeAddColumn {
@@ -1469,8 +1517,12 @@ impl GameState {
                 let n = *cards as u64;
                 Ok(ChanceOutcome::Index(self.rng.below(n) as usize))
             }
-            Pending::Chance(Chance::SuitMarkers { clearings }) => {
-                let n = *clearings;
+            Pending::Chance(
+                Chance::SuitMarkers { clearings: n }
+                | Chance::Quests { cards: n }
+                | Chance::RuinItems { ruins: n },
+            ) => {
+                let n = *n;
                 Ok(ChanceOutcome::Permutation(self.rng.permutation(n)))
             }
             Pending::Decision { .. } | Pending::GameOver { .. } => {
@@ -1515,6 +1567,18 @@ impl GameState {
                 for (clearing, &marker) in map.clearings.iter_mut().zip(&perm) {
                     clearing.suit = Some(SUIT_MARKERS[marker]);
                 }
+                self.stack.pop();
+            }
+            (Chance::Quests { cards }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *cards) =>
+            {
+                self.deal_quests(&perm);
+                self.stack.pop();
+            }
+            (Chance::RuinItems { ruins }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *ruins) =>
+            {
+                self.place_ruin_items(&perm);
                 self.stack.pop();
             }
             _ => return Err(EngineError::InvalidOutcome),
@@ -1785,6 +1849,28 @@ impl GameState {
                         cards: self.deck.len(),
                     });
                 }
+                Step::ShuffleQuests => {
+                    return Pending::Chance(Chance::Quests {
+                        cards: vagabond::quests().len(),
+                    });
+                }
+                Step::RuinItems => {
+                    return Pending::Chance(Chance::RuinItems {
+                        ruins: self.ruins(),
+                    });
+                }
+                Step::VagabondCharacter { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Character(vagabond::CHARACTERS.to_vec()),
+                    };
+                }
+                Step::VagabondForest { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.forest_nodes()),
+                    };
+                }
                 Step::DealStartingHands => {
                     self.stack.pop();
                     // Law 5.1.3: ogni giocatore pesca tre carte (il giocatore 0 per primo)
@@ -1811,6 +1897,7 @@ impl GameState {
                                 player,
                                 n: alliance::STARTING_SUPPORTERS,
                             },
+                            Faction::Vagabond => Step::VagabondCharacter { player },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
