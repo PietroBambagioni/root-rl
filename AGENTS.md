@@ -50,6 +50,13 @@ la pipe nasconde l'exit code e si rischia di committare con test rossi.
 ```
 Esempio: `engine: implement Marquise overwork action [T2.4]`
 
+## Nomi dei branch
+Formato: `<tipo>/<descrizione-in-kebab-case>`, con `tipo` tra `feat`, `fix`, `exp` (esperimenti), `docs`.
+Il nome deve dire **cosa contiene** il branch: l'ID del task da solo non basta.
+Se c'è un task, mettilo davanti alla descrizione.
+- ✅ `feat/t4.6-per-faction-ppo-networks`, `fix/t5.2-vagabond-ruin-search`, `exp/shared-vs-split-value-head`
+- ❌ `feat/t4.1`, `feat/t1.2-t5.2`, `feat/fix`
+
 ## Struttura delle cartelle
 | Cartella | Contenuto | Nel repo? |
 |---|---|---|
