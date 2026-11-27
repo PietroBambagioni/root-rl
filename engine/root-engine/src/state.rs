@@ -1233,6 +1233,24 @@ impl GameState {
                     },
                     Step::Codebreakers { player },
                 ]),
+                Button::ActivateDominance => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::ActivateDominance { player },
+                ]),
+                Button::TakeDominance => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::TakeDominance { player },
+                ]),
                 // fine del Giorno
                 _ => {}
             },

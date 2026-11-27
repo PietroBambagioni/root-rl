@@ -90,6 +90,24 @@ impl GameState {
             .collect()
     }
 
+    /// Opzioni del Dominio nel Giorno (anche fra le carte del Decreto dell'Eyrie).
+    pub(crate) fn dominance_buttons(&self, player: usize) -> Vec<Button> {
+        let p = &self.players[player];
+        let mut buttons = Vec::new();
+        // Law 3.3.1: almeno 10 punti, e il Dominio attivato non si sostituisce (3.3.2)
+        if p.dominance.is_none()
+            && p.vp >= DOMINANCE_MIN_VP
+            && !self.dominance_in_hand(player).is_empty()
+        {
+            buttons.push(Button::ActivateDominance);
+        }
+        // Law 3.3.4
+        if !self.takeable_dominance(player).is_empty() {
+            buttons.push(Button::TakeDominance);
+        }
+        buttons
+    }
+
     /// Opzioni comuni del Giorno e azioni di fazione. La prima chiude il Giorno (per l'Eyrie
     /// passa al Decreto, Law 7.5.2).
     pub(crate) fn daylight_buttons(&self, player: usize) -> Vec<Button> {
@@ -99,16 +117,7 @@ impl GameState {
         } else {
             Button::EndDaylight
         }];
-        // Law 3.3.1: almeno 10 punti, e il Dominio attivato non si sostituisce (3.3.2)
-        if p.dominance.is_none()
-            && p.vp >= DOMINANCE_MIN_VP
-            && !self.dominance_in_hand(player).is_empty()
-        {
-            buttons.push(Button::ActivateDominance);
-        }
-        if !self.takeable_dominance(player).is_empty() {
-            buttons.push(Button::TakeDominance);
-        }
+        buttons.extend(self.dominance_buttons(player));
         if p.faction == Faction::Marquise {
             buttons.extend(self.marquise_daylight_buttons(player));
         }

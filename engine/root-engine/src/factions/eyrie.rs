@@ -664,6 +664,47 @@ mod tests {
     }
 
     #[test]
+    fn dominance_is_offered_between_decree_cards() {
+        // Law 3.3.1 e 3.3.4: durante il Giorno, quindi anche mentre si risolve il Decreto
+        let mut g = eyrie_daylight(
+            Leader::Charismatic,
+            "mouse_favorofthemice",
+            DecreeAction::Move,
+        );
+        // a due giocatori il Dominio è fuori dal mazzo (Law 5.1.3): lo si mette a mano
+        let fox = crate::testutil::card(&g, "fox_dominance");
+        let mouse = crate::testutil::card(&g, "mouse_dominance");
+        g.players[1].hand.push(fox);
+        g.available_dominance.push(mouse);
+        let crossbow = give(&mut g, 1, "mouse_crossbow");
+        g.players[1].vp = 10;
+        g.refresh();
+        g.apply(Action::Button(0)).unwrap();
+        g.apply(Action::Suit(Suit::Bird)).unwrap();
+        g.apply(Action::Clearing(2)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Buttons(vec![
+                    Button::ResolveDecree,
+                    Button::ActivateDominance,
+                    Button::TakeDominance
+                ])
+            }
+        );
+        g.apply(Action::Button(1)).unwrap();
+        g.apply(Action::Card(fox)).unwrap();
+        assert_eq!(g.active_dominance(1), Some(fox));
+        g.apply(Action::Button(1)).unwrap();
+        g.apply(Action::Card(mouse)).unwrap();
+        g.apply(Action::Card(crossbow)).unwrap();
+        assert_eq!(g.hand(1), &[mouse]);
+        // usate: si torna al seme della prossima carta
+        assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Mouse)]);
+    }
+
+    #[test]
     fn charismatic_short_of_warriors_places_one_and_falls_into_turmoil() {
         let mut g = eyrie_daylight(
             Leader::Charismatic,

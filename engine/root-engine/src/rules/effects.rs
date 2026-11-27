@@ -301,6 +301,8 @@ impl GameState {
         } else {
             Button::ResolveDecree
         }];
+        // Law 3.3.1 e 3.3.4: il Dominio si usa in tutto il Giorno, anche a metà Decreto
+        menu.extend(self.dominance_buttons(player));
         if self.tax_collector_usable(player) {
             menu.push(Button::TaxCollector);
         }
