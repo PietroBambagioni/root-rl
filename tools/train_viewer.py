@@ -1,13 +1,13 @@
 """Visualizzatore HTML statico e autonomo dell'addestramento PPO (curve + replay delle partite).
 
 Legge una o più cartelle di output di `rl.ppo` (`metrics.jsonl` e `games/itNNNNN_K.json`),
-rigioca ogni partita registrata col motore Rust `root_rs` estraendo i pezzi in ogni radura da
-`game.observe(0)` (secondo il layout `CLEARING_FEATURES` in `engine/root-engine/src/encoding.rs`),
-e genera un singolo file HTML locale senza server né dipendenze esterne.
+rigioca ogni partita registrata selezionata col motore Rust `root_rs` estraendo i pezzi in ogni
+radura da `game.observe(0)` (secondo il layout `CLEARING_FEATURES` in `engine/root-engine/src/encoding.rs`),
+codifica gli stati in forma numerica compatta e genera un singolo file HTML locale senza dipendenze esterne.
 
 Uso:
   uv run python -m tools.train_viewer checkpoints/ppo_seed0 -o viewer.html
-  uv run python -m tools.train_viewer runs/seed0 runs/seed1 runs/seed2 -o viewer.html
+  uv run python -m tools.train_viewer runs/seed0 runs/seed1 runs/seed2 --games-every 50 --last 10 -o viewer.html
 """
 from __future__ import annotations
 
@@ -28,6 +28,10 @@ SUIT_NAMES: tuple[str, str, str] = ("fox", "rabbit", "mouse")
 BUILDING_NAMES: tuple[str, str, str, str] = ("Sawmill", "Workshop", "Recruiter", "Roost")
 TOKEN_NAMES: tuple[str, str] = ("Keep", "Wood")
 
+# Default dei filtri: ultime 20 valutazioni per run (~8-10 MB per 3 run da 1000 iterazioni)
+DEFAULT_GAMES_EVERY: int = 1
+DEFAULT_LAST: int = 20
+
 # Metriche tracciate nei grafici per iterazione
 CURVE_METRICS: tuple[str, ...] = (
     "vs_greedy",
@@ -45,7 +49,7 @@ _PAYLOAD_END = "<!-- VIEWER_DATA_END -->"
 
 
 def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
-    """Decodifica lo stato pubblico delle 12 radure da `game.observe(0)[0]` (`CLEARING_FEATURES = 49`).
+    """Decodifica lo stato pubblico delle 12 radure da `game.observe(0)[0]` (`CLEARING_FEATURES = 50`).
 
     Layout di ogni riga in `engine/root-engine/src/encoding.rs`:
     - `0..3`: one-hot del seme (`fox`, `rabbit`, `mouse`)
@@ -60,6 +64,7 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
       - `base + 1`: `ruler == Some(p)`
       - `base + 2..6`: conteggio edifici (`Sawmill`, `Workshop`, `Recruiter`, `Roost`)
       - `base + 6..8`: conteggio segnalini (`Keep`, `Wood`)
+    - `49`: pezzi già piazzati nella radura nel passo corrente (`placed[c] / 3.0`)
     """
     clearings_arr, _ = game.observe(0)
     n_players = game.num_players
@@ -130,6 +135,170 @@ def _extract_paths_from_adjacency(adj: np.ndarray) -> list[list[int]]:
             if float(adj[i, j]) > 0.5:
                 paths.append([i, j])
     return paths
+
+
+def _pack_clearing_row(c: dict[str, Any], n_players: int) -> list[int]:
+    """Codifica una radura come vettore di interi `[id, suit, slots, free_slots, flags, ruler, ...]`."""
+    suit_idx = SUIT_NAMES.index(c["suit"]) if c["suit"] in SUIT_NAMES else -1
+    flags = (1 if c["ruin"] else 0) | (2 if c["corner"] else 0) | (4 if c["highlighted"] else 0)
+    ruler_val = int(c["ruler"]) if c["ruler"] is not None else -1
+    row = [int(c["id"]), suit_idx, int(c["slots"]), int(c["free_slots"]), flags, ruler_val]
+    for p in range(n_players):
+        row.append(int(c["warriors"][p]))
+        b_map = c["buildings"][p]
+        for b_name in BUILDING_NAMES:
+            row.append(int(b_map.get(b_name, 0)))
+        t_map = c["tokens"][p]
+        for t_name in TOKEN_NAMES:
+            row.append(int(t_map.get(t_name, 0)))
+    return row
+
+
+def _unpack_clearing_row(row: list[int], n_players: int) -> dict[str, Any]:
+    """Ricostruisce il dizionario di una radura dal vettore intero compatto."""
+    cid, suit_idx, slots, free_slots, flags, ruler_val = row[:6]
+    suit = SUIT_NAMES[suit_idx] if 0 <= suit_idx < len(SUIT_NAMES) else None
+    warriors: list[int] = []
+    buildings: list[dict[str, int]] = []
+    tokens: list[dict[str, int]] = []
+    for p in range(n_players):
+        off = 6 + p * 7
+        warriors.append(int(row[off]))
+        b_map = {
+            b_name: int(row[off + 1 + i])
+            for i, b_name in enumerate(BUILDING_NAMES)
+            if int(row[off + 1 + i]) > 0
+        }
+        t_map = {
+            t_name: int(row[off + 5 + i])
+            for i, t_name in enumerate(TOKEN_NAMES)
+            if int(row[off + 5 + i]) > 0
+        }
+        buildings.append(b_map)
+        tokens.append(t_map)
+    return {
+        "id": int(cid),
+        "suit": suit,
+        "slots": int(slots),
+        "free_slots": int(free_slots),
+        "ruin": bool(flags & 1),
+        "corner": bool(flags & 2),
+        "highlighted": bool(flags & 4),
+        "ruler": int(ruler_val) if ruler_val >= 0 else None,
+        "warriors": warriors,
+        "buildings": buildings,
+        "tokens": tokens,
+    }
+
+
+def _pack_game(game: dict[str, Any]) -> dict[str, Any]:
+    """Comprime `frames` e `raw_steps` di una partita con tabella stringhe e delta sulle radure."""
+    n_players = len(game["factions"])
+    strings: list[str] = []
+    str_to_id: dict[str, int] = {}
+
+    def intern(s: str) -> int:
+        idx = str_to_id.get(s)
+        if idx is None:
+            idx = len(strings)
+            strings.append(s)
+            str_to_id[s] = idx
+        return idx
+
+    prev_rows: list[list[int] | None] = [None] * root_rs.Game.MAX_CLEARINGS
+    cframes: list[list[Any]] = []
+    for f in game["frames"]:
+        deltas: list[list[int]] = []
+        for c in f["clearings"]:
+            crow = _pack_clearing_row(c, n_players)
+            cid = crow[0]
+            if prev_rows[cid] != crow:
+                deltas.append(crow)
+                prev_rows[cid] = crow
+        top_packed = [[int(act_id), intern(str(lbl)), float(prob)] for act_id, lbl, prob in f["top"]]
+        cframes.append([
+            int(f["turn"]),
+            -1 if f["decider"] is None else int(f["decider"]),
+            -1 if f["winner"] is None else int(f["winner"]),
+            [int(v) for v in f["vp"]],
+            intern(str(f["pending"])),
+            -1 if f["action"] is None else int(f["action"]),
+            intern(str(f["action_text"])),
+            1 if f["learner"] else 0,
+            f["value"],
+            top_packed,
+            deltas,
+        ])
+
+    return {
+        "name": game["name"],
+        "iteration": game["iteration"],
+        "map_name": game["map_name"],
+        "factions": game["factions"],
+        "seed": game["seed"],
+        "random_suits": game["random_suits"],
+        "learner_seat": game["learner_seat"],
+        "opponent": game["opponent"],
+        "winner": game["winner"],
+        "vp": game["vp"],
+        "clearing_coords": game["clearing_coords"],
+        "paths": game["paths"],
+        "strings": strings,
+        "cframes": cframes,
+    }
+
+
+def _unpack_game(packed: dict[str, Any]) -> dict[str, Any]:
+    """Espande una partita dal formato compatto nei campi completi `frames` e `raw_steps`."""
+    if "frames" in packed and "raw_steps" in packed:
+        return packed
+
+    n_players = len(packed["factions"])
+    strings: list[str] = packed["strings"]
+    cframes: list[list[Any]] = packed["cframes"]
+    cur_clearings: list[dict[str, Any] | None] = [None] * root_rs.Game.MAX_CLEARINGS
+    frames: list[dict[str, Any]] = []
+    raw_steps: list[dict[str, Any]] = []
+
+    for step_idx, cf in enumerate(cframes):
+        turn, dec_v, win_v, vp, p_idx, act_v, a_idx, lrn_v, val, top_packed, deltas = cf
+        for crow in deltas:
+            cur_clearings[int(crow[0])] = _unpack_clearing_row(crow, n_players)
+        clearings = [c for c in cur_clearings if c is not None]
+        is_learner = bool(lrn_v)
+        top = [[int(act_id), strings[int(l_idx)], float(prob)] for act_id, l_idx, prob in top_packed]
+        action = None if int(act_v) < 0 else int(act_v)
+
+        frames.append({
+            "step": step_idx,
+            "turn": int(turn),
+            "decider": None if int(dec_v) < 0 else int(dec_v),
+            "winner": None if int(win_v) < 0 else int(win_v),
+            "vp": [int(v) for v in vp],
+            "pending": strings[int(p_idx)],
+            "action": action,
+            "action_text": strings[int(a_idx)],
+            "learner": is_learner,
+            "value": val,
+            "top": top,
+            "clearings": clearings,
+        })
+
+        if step_idx + 1 < len(cframes) and action is not None:
+            if is_learner:
+                raw_steps.append({
+                    "action": action,
+                    "learner": True,
+                    "value": val,
+                    "top": [[int(act_id), float(prob)] for act_id, _, prob in top_packed],
+                })
+            else:
+                raw_steps.append({"action": action, "learner": False})
+
+    out = {k: v for k, v in packed.items() if k not in ("strings", "cframes")}
+    out["raw_steps"] = raw_steps
+    out["frames"] = frames
+    return out
 
 
 def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -> dict[str, Any]:
@@ -210,8 +379,15 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
     }
 
 
-def load_run_dir(run_dir: Path) -> dict[str, Any]:
-    """Carica `metrics.jsonl` e tutte le partite in `games/itNNNNN_K.json` da una cartella di run."""
+def load_run_dir(
+    run_dir: Path,
+    games_every: int = DEFAULT_GAMES_EVERY,
+    last: int | None = DEFAULT_LAST,
+) -> dict[str, Any]:
+    """Carica tutte le curve da `metrics.jsonl` e le partite filtrate da `games/itNNNNN_K.json`."""
+    if games_every < 1:
+        raise ValueError(f"games_every deve essere >= 1, ricevuto {games_every}")
+
     metrics_path = run_dir / "metrics.jsonl"
     metrics: list[dict[str, Any]] = []
     if metrics_path.is_file():
@@ -222,11 +398,22 @@ def load_run_dir(run_dir: Path) -> dict[str, Any]:
     games: list[dict[str, Any]] = []
     games_dir = run_dir / "games"
     if games_dir.is_dir():
+        by_iter: dict[int, list[Path]] = {}
         for gpath in sorted(games_dir.glob("it*.json")):
             m = re.match(r"it(\d+)_(\d+)\.json$", gpath.name)
             it_num = int(m.group(1)) if m else 0
-            raw_game = json.loads(gpath.read_text(encoding="utf-8"))
-            games.append(replay_recorded_game(raw_game, gpath.stem, it_num))
+            by_iter.setdefault(it_num, []).append(gpath)
+
+        selected_iters = sorted(by_iter)
+        if games_every > 1:
+            selected_iters = [it for it in selected_iters if it % games_every == 0]
+        if last is not None and last > 0:
+            selected_iters = selected_iters[-last:]
+
+        for it_num in selected_iters:
+            for gpath in by_iter[it_num]:
+                raw_game = json.loads(gpath.read_text(encoding="utf-8"))
+                games.append(replay_recorded_game(raw_game, gpath.stem, it_num))
 
     return {
         "name": run_dir.name,
@@ -237,15 +424,28 @@ def load_run_dir(run_dir: Path) -> dict[str, Any]:
 
 
 def extract_embedded_payload(html_text: str) -> dict[str, Any]:
-    """Estrae il payload JSON incorporato nel file HTML generato (usato dai test)."""
+    """Estrae e decomprime il payload JSON incorporato nel file HTML generato (usato dai test)."""
     start = html_text.index(_PAYLOAD_START) + len(_PAYLOAD_START)
     end = html_text.index(_PAYLOAD_END)
-    return json.loads(html_text[start:end].strip())
+    payload: dict[str, Any] = json.loads(html_text[start:end].strip())
+    for run in payload.get("runs", []):
+        run["games"] = [_unpack_game(g) for g in run.get("games", [])]
+    return payload
 
 
-def build_viewer(run_dirs: list[Path], out_path: Path) -> Path:
-    """Costruisce il file HTML statico con i dati di tutte le `run_dirs` e lo scrive in `out_path`."""
-    runs = [load_run_dir(Path(d)) for d in run_dirs]
+def build_viewer(
+    run_dirs: list[Path],
+    out_path: Path,
+    games_every: int = DEFAULT_GAMES_EVERY,
+    last: int | None = DEFAULT_LAST,
+) -> Path:
+    """Costruisce il file HTML statico con i dati compatti di `run_dirs` e lo scrive in `out_path`."""
+    runs: list[dict[str, Any]] = []
+    for d in run_dirs:
+        run = load_run_dir(Path(d), games_every=games_every, last=last)
+        run["games"] = [_pack_game(g) for g in run["games"]]
+        runs.append(run)
+
     payload = {"runs": runs}
     payload_json = json.dumps(payload, separators=(",", ":"))
 
@@ -430,6 +630,66 @@ __VIEWER_PAYLOAD__
     .replace("<!-- VIEWER_DATA_END -->", "");
   const DATA = JSON.parse(rawText);
   const RUN_COLORS = ["#58a6ff", "#f0883e", "#3fb950", "#d2a8ff", "#ff7b72", "#e3b341"];
+  const SUITS = ["fox", "rabbit", "mouse"];
+  const BUILDINGS = ["Sawmill", "Workshop", "Recruiter", "Roost"];
+  const TOKENS = ["Keep", "Wood"];
+
+  function unpackClearingRow(row, nPlayers) {
+    const cid = row[0], suitIdx = row[1], slots = row[2], freeSlots = row[3], flags = row[4], rulerVal = row[5];
+    const warriors = [], buildings = [], tokens = [];
+    for (let p = 0; p < nPlayers; p++) {
+      const off = 6 + p * 7;
+      warriors.push(row[off]);
+      const bMap = {}, tMap = {};
+      for (let i = 0; i < 4; i++) {
+        if (row[off + 1 + i] > 0) bMap[BUILDINGS[i]] = row[off + 1 + i];
+      }
+      for (let i = 0; i < 2; i++) {
+        if (row[off + 5 + i] > 0) tMap[TOKENS[i]] = row[off + 5 + i];
+      }
+      buildings.push(bMap);
+      tokens.push(tMap);
+    }
+    return {
+      id: cid,
+      suit: suitIdx >= 0 && suitIdx < SUITS.length ? SUITS[suitIdx] : null,
+      slots: slots,
+      free_slots: freeSlots,
+      ruin: Boolean(flags & 1),
+      corner: Boolean(flags & 2),
+      highlighted: Boolean(flags & 4),
+      ruler: rulerVal >= 0 ? rulerVal : null,
+      warriors: warriors,
+      buildings: buildings,
+      tokens: tokens
+    };
+  }
+
+  function ensureFrames(game) {
+    if (game.frames) return game;
+    const nPlayers = game.factions.length;
+    const strings = game.strings || [];
+    const cur = new Array(12).fill(null);
+    game.frames = (game.cframes || []).map((cf, stepIdx) => {
+      const [turn, decV, winV, vp, pIdx, actV, aIdx, lrnV, val, topPacked, deltas] = cf;
+      deltas.forEach(crow => { cur[crow[0]] = unpackClearingRow(crow, nPlayers); });
+      return {
+        step: stepIdx,
+        turn: turn,
+        decider: decV < 0 ? null : decV,
+        winner: winV < 0 ? null : winV,
+        vp: vp,
+        pending: strings[pIdx],
+        action: actV < 0 ? null : actV,
+        action_text: strings[aIdx],
+        learner: Boolean(lrnV),
+        value: val,
+        top: topPacked.map(([id, lIdx, pr]) => [id, strings[lIdx], pr]),
+        clearings: cur.filter(c => c !== null)
+      };
+    });
+    return game;
+  }
 
   const CHARTS = [
     { key: "vs_greedy_0", title: "vs_greedy — Marquise (seggio 0)", getter: r => r.vs_greedy ? r.vs_greedy[0] : null, threshold: 0.60, yMin: 0, yMax: 1 },
@@ -560,7 +820,8 @@ __VIEWER_PAYLOAD__
 
   function getActiveGame() {
     const run = DATA.runs[currentRunIdx];
-    return run && run.games ? run.games[currentGameIdx] : null;
+    if (!run || !run.games || !run.games[currentGameIdx]) return null;
+    return ensureFrames(run.games[currentGameIdx]);
   }
 
   function setStep(idx) {
@@ -699,9 +960,28 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Genera un file HTML statico con curve e replay PPO")
     parser.add_argument("dirs", nargs="+", type=Path, help="Una o più cartelle di run PPO")
     parser.add_argument("-o", "--output", type=Path, default=Path("viewer.html"), help="File HTML di output")
+    parser.add_argument(
+        "--games-every",
+        type=int,
+        default=None,
+        help="Includi solo le valutazioni con iterazione multipla di N",
+    )
+    parser.add_argument(
+        "--last",
+        type=int,
+        default=None,
+        help=f"Includi solo le ultime N valutazioni (0 = tutte; default {DEFAULT_LAST} se non si filtra)",
+    )
     args = parser.parse_args(argv)
 
-    out = build_viewer(args.dirs, args.output)
+    if args.games_every is None and args.last is None:
+        games_every: int = DEFAULT_GAMES_EVERY
+        last: int | None = DEFAULT_LAST
+    else:
+        games_every = args.games_every if args.games_every is not None else 1
+        last = args.last if (args.last is not None and args.last > 0) else None
+
+    out = build_viewer(args.dirs, args.output, games_every=games_every, last=last)
     print(f"Viewer generato in {out} ({len(args.dirs)} run)")
 
 

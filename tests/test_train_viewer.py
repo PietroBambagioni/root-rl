@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from rl.baselines import random_bot
 from rl.env import DATA
-from rl.ppo import Config, new_game, train
+from rl.ppo import Config, evaluate, make_policy, new_game, train
 from tools.train_viewer import (
     CURVE_METRICS,
     build_viewer,
@@ -13,6 +14,47 @@ from tools.train_viewer import (
     extract_embedded_payload,
     main as viewer_main,
 )
+
+
+def _assert_exact_game_replay(recorded_game: dict) -> None:
+    """Verifica che ogni passo della partita nel viewer coincida esattamente col motore Rust."""
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    map_json = (DATA / "maps" / f"{recorded_game['map_name']}.json").read_text()
+    g = new_game(map_json, cards_json, recorded_game["seed"], recorded_game["random_suits"])
+
+    assert len(recorded_game["clearing_coords"]) == 12
+    assert len(recorded_game["paths"]) >= 15
+    assert len(recorded_game["frames"]) == len(recorded_game["raw_steps"]) + 1
+
+    for step_idx, raw_step in enumerate(recorded_game["raw_steps"]):
+        frame = recorded_game["frames"][step_idx]
+        legal_dict = dict(g.describe_legal())
+
+        assert frame["step"] == step_idx
+        assert frame["decider"] == g.decider
+        assert frame["turn"] == g.turn
+        assert frame["vp"] == [g.vp(p) for p in range(g.num_players)]
+        assert frame["pending"] == g.describe_pending()
+        assert frame["action"] == raw_step["action"]
+        assert frame["action_text"] == legal_dict[raw_step["action"]]
+        assert frame["learner"] == raw_step["learner"]
+        assert frame["clearings"] == decode_clearings_from_obs(g)
+
+        if raw_step["learner"]:
+            assert frame["value"] == raw_step["value"]
+            assert len(frame["top"]) == len(raw_step["top"])
+            for (act_id, act_label, prob), (raw_id, raw_prob) in zip(frame["top"], raw_step["top"]):
+                assert act_id == raw_id
+                assert act_label == legal_dict[raw_id]
+                assert prob == raw_prob
+
+        g.step(raw_step["action"])
+        g.resolve_chances()
+
+    final_frame = recorded_game["frames"][-1]
+    assert final_frame["vp"] == [g.vp(p) for p in range(g.num_players)]
+    assert final_frame["winner"] == g.winner
+    assert final_frame["clearings"] == decode_clearings_from_obs(g)
 
 
 def test_train_viewer_end_to_end_curves_and_exact_step_replay(tmp_path: Path) -> None:
@@ -38,7 +80,6 @@ def test_train_viewer_end_to_end_curves_and_exact_step_replay(tmp_path: Path) ->
     assert out_html.is_file()
 
     html_text = out_html.read_text(encoding="utf-8")
-    # Verifica la presenza delle metriche richieste e della soglia 0.60 nell'HTML
     for metric_key in CURVE_METRICS:
         assert metric_key in html_text, f"Metrica {metric_key!r} mancante nell'HTML"
     assert "0.6" in html_text or "0.60" in html_text
@@ -51,51 +92,78 @@ def test_train_viewer_end_to_end_curves_and_exact_step_replay(tmp_path: Path) ->
     assert "vs_greedy" in run_data["metrics"][1]
     assert len(run_data["games"]) == 2  # 1 partita per ciascuno dei 2 seggi
 
-    # Verifica che ogni singolo passo di ogni partita nel viewer corrisponda esattamente al motore
-    cards_json = (DATA / "cards" / "base.json").read_text()
     for recorded_game in run_data["games"]:
-        map_json = (DATA / "maps" / f"{recorded_game['map_name']}.json").read_text()
-        g = new_game(map_json, cards_json, recorded_game["seed"], recorded_game["random_suits"])
+        _assert_exact_game_replay(recorded_game)
 
-        # Coordinate e adiacenza della mappa devono essere presenti
-        assert len(recorded_game["clearing_coords"]) == 12
-        assert len(recorded_game["paths"]) >= 15
 
-        # I passi nel viewer sono len(steps) decisioni + 1 stato finale
-        assert len(recorded_game["frames"]) == len(recorded_game["raw_steps"]) + 1
+def test_train_viewer_filters_size_and_complete_curves(tmp_path: Path) -> None:
+    """Verifica --games-every e --last: dimensione HTML minore coi filtri, curve sempre complete,
+    stima su 3 run da 1000 iterazioni ben sotto 30 MB e replay esatto sulle partite incluse."""
+    run_dir = tmp_path / "run_many"
+    (run_dir / "games").mkdir(parents=True)
 
-        for step_idx, raw_step in enumerate(recorded_game["raw_steps"]):
-            frame = recorded_game["frames"][step_idx]
-            legal_dict = dict(g.describe_legal())
+    cfg = Config(envs=1, steps=8, hidden=16, eval_games=1, record_games=1, max_decisions=180, seed=7)
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    model = make_policy(new_game(map_json, cards_json, 0), cfg.hidden)
 
-            assert frame["step"] == step_idx
-            assert frame["decider"] == g.decider
-            assert frame["turn"] == g.turn
-            assert frame["vp"] == [g.vp(p) for p in range(g.num_players)]
-            assert frame["pending"] == g.describe_pending()
-            assert frame["action"] == raw_step["action"]
-            assert frame["action_text"] == legal_dict[raw_step["action"]]
-            assert frame["learner"] == raw_step["learner"]
+    # Scrive 6 valutazioni (iterazioni 10, 20, 30, 40, 50, 60) e metriche per tutte le 60 iterazioni
+    metrics_lines: list[str] = []
+    for it in range(1, 61):
+        row: dict[str, object] = {
+            "iteration": it,
+            "length": 150.0,
+            "selfplay_marquise": 0.6,
+            "learner_vs_league": 0.5,
+            "pg": -0.01,
+            "vf": 0.02,
+            "entropy": 0.8,
+            "kl": 0.003,
+            "clipfrac": 0.04,
+        }
+        if it % 10 == 0:
+            row["vs_greedy"] = [0.7, 0.5]
+            recorded: list[dict] = []
+            evaluate(model, cfg, opponent=random_bot, games=1, seed=1000 + it * 10, record=recorded)
+            for k, game in enumerate(recorded):
+                (run_dir / "games" / f"it{it:05d}_{k}.json").write_text(json.dumps(game), encoding="utf-8")
+        metrics_lines.append(json.dumps(row))
+    (run_dir / "metrics.jsonl").write_text("\n".join(metrics_lines) + "\n", encoding="utf-8")
 
-            expected_clearings = decode_clearings_from_obs(g)
-            assert frame["clearings"] == expected_clearings
+    # 1) Senza filtri (--last 0): tutte e 6 le valutazioni (12 partite)
+    html_all = tmp_path / "all.html"
+    viewer_main([str(run_dir), "--last", "0", "-o", str(html_all)])
+    payload_all = extract_embedded_payload(html_all.read_text(encoding="utf-8"))
+    assert len(payload_all["runs"][0]["metrics"]) == 60
+    assert [g["iteration"] for g in payload_all["runs"][0]["games"]] == [10, 10, 20, 20, 30, 30, 40, 40, 50, 50, 60, 60]
 
-            if raw_step["learner"]:
-                assert frame["value"] == raw_step["value"]
-                assert len(frame["top"]) == len(raw_step["top"])
-                for (act_id, act_label, prob), (raw_id, raw_prob) in zip(frame["top"], raw_step["top"]):
-                    assert act_id == raw_id
-                    assert act_label == legal_dict[raw_id]
-                    assert prob == raw_prob
+    # 2) Con --games-every 20: solo iterazioni 20, 40, 60 (6 partite)
+    html_every = tmp_path / "every20.html"
+    viewer_main([str(run_dir), "--games-every", "20", "-o", str(html_every)])
+    payload_every = extract_embedded_payload(html_every.read_text(encoding="utf-8"))
+    assert len(payload_every["runs"][0]["metrics"]) == 60  # curve sempre complete
+    assert [g["iteration"] for g in payload_every["runs"][0]["games"]] == [20, 20, 40, 40, 60, 60]
 
-            g.step(raw_step["action"])
-            g.resolve_chances()
+    # 3) Con --games-every 20 --last 2: ultime 2 valutazioni multiple di 20 -> 40 e 60 (4 partite)
+    html_both = tmp_path / "both.html"
+    viewer_main([str(run_dir), "--games-every", "20", "--last", "2", "-o", str(html_both)])
+    payload_both = extract_embedded_payload(html_both.read_text(encoding="utf-8"))
+    assert len(payload_both["runs"][0]["metrics"]) == 60  # curve sempre complete
+    assert [g["iteration"] for g in payload_both["runs"][0]["games"]] == [40, 40, 60, 60]
 
-        # Verifica il frame finale dopo l'ultima decisione
-        final_frame = recorded_game["frames"][-1]
-        assert final_frame["vp"] == [g.vp(p) for p in range(g.num_players)]
-        assert final_frame["winner"] == g.winner
-        assert final_frame["clearings"] == decode_clearings_from_obs(g)
+    # La dimensione dell'HTML cala strettamente riducendo le partite incluse
+    size_all = html_all.stat().st_size
+    size_every = html_every.stat().st_size
+    size_both = html_both.stat().st_size
+    assert size_both < size_every < size_all
+
+    # Costo marginale per partita compatta: (size_all - size_both) / 8 partite <= 60 KB/partita
+    bytes_per_game = (size_all - size_both) / 8.0
+    assert bytes_per_game < 60_000, f"Partita troppo pesante nell'HTML: {bytes_per_game:.0f} B"
+
+    # Replay esatto su tutte le partite incluse nel viewer filtrato
+    for g_rec in payload_both["runs"][0]["games"]:
+        _assert_exact_game_replay(g_rec)
 
 
 def test_train_viewer_multiple_runs_overlay(tmp_path: Path) -> None:
@@ -134,4 +202,3 @@ def test_train_viewer_multiple_runs_overlay(tmp_path: Path) -> None:
     assert [r["name"] for r in payload["runs"]] == ["seed_0", "seed_1"]
     assert payload["runs"][0]["metrics"][0]["vs_greedy"] == [0.5, 0.6]
     assert payload["runs"][1]["metrics"][0]["vs_greedy"] == [0.6, 0.6]
-
