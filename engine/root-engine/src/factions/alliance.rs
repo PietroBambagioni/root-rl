@@ -3,9 +3,9 @@
 
 use crate::board::{BuildingKind, Piece, Token, TokenKind, MAX_PLAYERS};
 use crate::cards::CardId;
-use crate::factions::FactionState;
+use crate::factions::{Faction, FactionState};
 use crate::map::Suit;
-use crate::state::{Button, GameState};
+use crate::state::{Button, GameState, Step};
 
 /// Law 8.3.1: guerrieri dell'Alleanza (ufficiali compresi).
 const WARRIORS: usize = 10;
@@ -344,6 +344,113 @@ impl GameState {
         self.place_sympathy(player, clearing);
     }
 
+    /// Law 8.2.6: Oltraggio, se `player` entra con dei guerrieri in una radura simpatetica di
+    /// un'Alleanza (o ne toglie la Simpatia, `piece_removed`).
+    pub(crate) fn check_outrage(&mut self, player: usize, clearing: usize) {
+        for alliance in 0..self.players.len() {
+            if alliance != player
+                && self.players[alliance].faction == Faction::Alliance
+                && self.sympathetic(alliance, clearing)
+            {
+                self.stack.push(Step::Outrage {
+                    player,
+                    alliance,
+                    clearing,
+                });
+            }
+        }
+    }
+
+    /// Reazioni dell'Alleanza alla rimozione di un suo pezzo: Oltraggio (Law 8.2.6) e Basi
+    /// (8.2.4).
+    pub(crate) fn piece_removed(
+        &mut self,
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        piece: Piece,
+    ) {
+        if self.players[taker].faction != Faction::Alliance {
+            return;
+        }
+        match piece {
+            Piece::Token(TokenKind::Sympathy) if dealer != taker => {
+                self.stack.push(Step::Outrage {
+                    player: dealer,
+                    alliance: taker,
+                    clearing,
+                });
+            }
+            Piece::Building(BuildingKind::Base(_)) => self.base_removed(taker, clearing),
+            _ => {}
+        }
+    }
+
+    /// Law 8.2.6: chi provoca l'Oltraggio dà una carta del seme della radura; scelta solo se
+    /// ha carte diverse. Senza carte del seme mostra la mano all'Alleanza, che pesca una
+    /// carta nei Sostenitori.
+    pub(crate) fn outrage_choices(&self, player: usize, clearing: usize) -> Vec<CardId> {
+        let cards = self.matching_cards(player, clearing);
+        let kind = |id: CardId| self.cards.cards[usize::from(id)].kind_index;
+        if cards.windows(2).all(|w| kind(w[0]) == kind(w[1])) {
+            Vec::new()
+        } else {
+            cards
+        }
+    }
+
+    /// Risolve l'Oltraggio senza chiedere (nessuna carta del seme, o tutte uguali).
+    pub(crate) fn outrage_auto(&mut self, player: usize, alliance: usize, clearing: usize) {
+        match self.matching_cards(player, clearing).first() {
+            Some(&card) => self.give_supporter(player, alliance, card),
+            None => {
+                let hand = self.players[player].hand.clone();
+                self.reveal(player, &hand, 1 << alliance);
+                self.stack.push(Step::SupporterDraw {
+                    player: alliance,
+                    n: 1,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn give_supporter(&mut self, player: usize, alliance: usize, card: CardId) {
+        self.players[player].hand.retain(|&c| c != card);
+        self.gain_supporter(alliance, card);
+    }
+
+    /// Law 8.2.4: tolta una Base, si scartano i sostenitori del seme della sua radura (uccelli
+    /// compresi) e metà degli ufficiali, per eccesso; senza più Basi, sostenitori fino a cinque.
+    fn base_removed(&mut self, player: usize, clearing: usize) {
+        for card in self.matching_supporters(player, clearing) {
+            self.spend_supporter(player, card);
+        }
+        let a = self.alliance_mut(player);
+        a.officers -= a.officers.div_ceil(2);
+        if self.bases_on_map(player) == 0 {
+            self.stack.push(Step::DiscardSupporters { player });
+        }
+    }
+
+    /// Law 8.2.4: sostenitori tra cui scegliere quello da scartare (oltre cinque, senza Basi);
+    /// vuoto se non ce n'è bisogno o se la scelta non conta.
+    pub(crate) fn excess_supporters(&self, player: usize) -> Vec<CardId> {
+        let cards = self.supporters(player);
+        let kind = |id: CardId| self.cards.cards[usize::from(id)].kind_index;
+        if cards.len() <= SUPPORTER_LIMIT || cards.windows(2).all(|w| kind(w[0]) == kind(w[1])) {
+            Vec::new()
+        } else {
+            cards.to_vec()
+        }
+    }
+
+    pub(crate) fn discard_supporters_auto(&mut self, player: usize) {
+        while self.supporters(player).len() > SUPPORTER_LIMIT {
+            let card = self.supporters(player)[0];
+            self.spend_supporter(player, card);
+        }
+    }
+
     /// Law 8.6.2: una carta più una per ogni bonus scoperto (uno per Base sulla mappa).
     pub(crate) fn alliance_evening_draw(&self, player: usize) -> u8 {
         1 + self.bases_on_map(player) as u8
@@ -359,7 +466,7 @@ pub(crate) mod tests {
     use crate::factions::Faction;
     use crate::map::{Map, Suit};
     use crate::state::Button;
-    use crate::state::{Action, Config, GameState, Pending, Step};
+    use crate::state::{Action, ChanceOutcome, Config, GameState, Pending, Step};
     use crate::testutil::{clear_hand, give, place_buildings};
 
     /// Marquise, Eyrie e Alleanza su Autunno, mazzo mescolato, in attesa del setup.
@@ -712,6 +819,162 @@ pub(crate) mod tests {
         g.start(Step::Evening);
         assert_eq!(g.hand(2).len(), hand + 2);
         assert_eq!(g.stack.last(), Some(&Step::Daylight));
+    }
+
+    #[test]
+    fn guerrilla_war_defender_uses_the_higher_roll() {
+        // Law 8.2.2 (Autunno 9: la Marquise attacca con tre guerrieri due dell'Alleanza)
+        let mut g = bare();
+        clear_hand(&mut g, 2);
+        g.board[9].warriors[0] = 3;
+        g.board[9].warriors[2] = 2;
+        g.start(Step::BattleDefender {
+            attacker: 0,
+            clearing: 9,
+        });
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 0])).unwrap();
+        // l'attaccante usa lo 0, il difensore il 2
+        assert_eq!(g.board()[9].warriors[0], 1);
+        assert_eq!(g.board()[9].warriors[2], 2);
+    }
+
+    #[test]
+    fn moving_into_sympathy_gives_a_matching_card_to_supporters() {
+        // Law 8.2.6 (Autunno: da 10 a 9, topo)
+        let mut g = bare();
+        sympathy(&mut g, 9);
+        let sword = give(&mut g, 0, "mouse_sword");
+        let crossbow = give(&mut g, 0, "mouse_crossbow");
+        give(&mut g, 0, "fox_anvil");
+        g.board[10].warriors[0] = 3;
+        g.start(Step::MoveDestination {
+            player: 0,
+            from: 10,
+        });
+        g.apply(Action::Clearing(9)).unwrap();
+        g.apply(Action::Number(1)).unwrap();
+        // due carte topo diverse: sceglie la Marquise
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: crate::state::Question::Card {
+                    cards: vec![sword, crossbow],
+                    optional: false
+                }
+            }
+        );
+        g.apply(Action::Card(crossbow)).unwrap();
+        assert_eq!(g.supporters(2), &[crossbow]);
+        assert!(!g.hand(0).contains(&crossbow));
+    }
+
+    #[test]
+    fn outrage_without_matching_cards_shows_the_hand_and_draws() {
+        // Law 8.2.6: niente carte del seme (né uccelli): mano mostrata, l'Alleanza pesca
+        let mut g = bare();
+        sympathy(&mut g, 9);
+        let anvil = give(&mut g, 0, "fox_anvil");
+        let top = g.deck()[0];
+        g.board[10].warriors[0] = 3;
+        g.start(Step::MoveDestination {
+            player: 0,
+            from: 10,
+        });
+        g.apply(Action::Clearing(9)).unwrap();
+        g.apply(Action::Number(2)).unwrap();
+        assert_eq!(g.supporters(2), &[top]);
+        assert_eq!(g.hand(0), &[anvil]);
+        assert_eq!(g.known_by(0, 2), vec![anvil]);
+        assert!(g.known_by(0, 1).is_empty());
+    }
+
+    #[test]
+    fn the_alliance_moving_into_its_own_sympathy_is_no_outrage() {
+        let mut g = bare();
+        sympathy(&mut g, 9);
+        let supporters = g.supporters(2).to_vec();
+        g.board[10].warriors[2] = 3;
+        g.board[10].warriors[0] = 0;
+        g.start(Step::MoveDestination {
+            player: 2,
+            from: 10,
+        });
+        g.apply(Action::Clearing(9)).unwrap();
+        g.apply(Action::Number(1)).unwrap();
+        assert_eq!(g.supporters(2), &supporters[..]);
+    }
+
+    #[test]
+    fn removing_sympathy_in_battle_is_an_outrage() {
+        // Law 8.2.6 (Autunno 9: la Marquise toglie il segnalino, Alleanza senza guerrieri)
+        let mut g = bare();
+        sympathy(&mut g, 9);
+        let sword = give(&mut g, 0, "mouse_sword");
+        let vp = g.vp(0);
+        g.start(Step::BattleDefender {
+            attacker: 0,
+            clearing: 9,
+        });
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([1, 0])).unwrap();
+        assert!(!g.sympathetic(2, 9));
+        assert_eq!(g.vp(0), vp + 1);
+        assert_eq!(g.supporters(2), &[sword]);
+    }
+
+    #[test]
+    fn losing_a_base_discards_matching_supporters_and_half_the_officers() {
+        // Law 8.2.4 (Autunno 9 topo e 0 volpe): via topo e uccelli, 3 ufficiali → 1
+        let mut g = bare();
+        base(&mut g, 9, Suit::Mouse);
+        base(&mut g, 0, Suit::Fox);
+        let sword = support(&mut g, "mouse_sword");
+        let bird = support(&mut g, "bird_armorers");
+        let anvil = support(&mut g, "fox_anvil");
+        g.alliance_mut(2).officers = 3;
+        g.start(Step::RemovePieces {
+            dealer: 0,
+            taker: 2,
+            clearing: 9,
+            left: 1,
+        });
+        assert_eq!(g.supporters(2), &[anvil]);
+        assert!(g.discard().ends_with(&[sword, bird]));
+        assert_eq!(g.officers(2), 1);
+    }
+
+    #[test]
+    fn losing_the_last_base_discards_supporters_down_to_five() {
+        // Law 8.2.4: senza Basi la pila torna a cinque, scelte dall'Alleanza
+        let mut g = bare();
+        clear_hand(&mut g, 2);
+        base(&mut g, 9, Suit::Mouse);
+        let kept: Vec<CardId> = [
+            "fox_anvil",
+            "fox_roottea",
+            "fox_protectionracket",
+            "fox_foxfolksteel",
+        ]
+        .iter()
+        .map(|k| support(&mut g, k))
+        .collect();
+        let extra = support(&mut g, "fox_gentlyusedknapsack");
+        let last = support(&mut g, "fox_travelgear");
+        g.start(Step::RemovePieces {
+            dealer: 0,
+            taker: 2,
+            clearing: 9,
+            left: 1,
+        });
+        assert_eq!(g.supporters(2).len(), 6);
+        assert_eq!(g.legal_actions().len(), 6);
+        g.apply(Action::Card(extra)).unwrap();
+        let mut expected = kept.clone();
+        expected.push(last);
+        assert_eq!(g.supporters(2), &expected[..]);
+        assert!(g.discard().ends_with(&[extra]));
     }
 
     #[test]

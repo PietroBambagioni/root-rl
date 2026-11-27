@@ -5,6 +5,7 @@
 use crate::board::Piece;
 use crate::cards::CardId;
 use crate::factions::eyrie::Leader;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::rules::effects::BattleMods;
 use crate::state::{GameState, Step};
@@ -74,7 +75,11 @@ impl GameState {
         dice: [u8; 2],
     ) {
         let c = &self.board[clearing];
-        let (high, low) = (dice[0].max(dice[1]), dice[0].min(dice[1]));
+        let (mut high, mut low) = (dice[0].max(dice[1]), dice[0].min(dice[1]));
+        // Law 8.2.2: Guerriglia, l'Alleanza in difesa usa il tiro più alto
+        if self.players[defender].faction == Faction::Alliance {
+            std::mem::swap(&mut high, &mut low);
+        }
         let rolled = [
             high.min(c.warriors[attacker]),
             low.min(c.warriors[defender]),
@@ -218,6 +223,7 @@ impl GameState {
                 c.tokens.remove(i);
             }
         }
+        self.piece_removed(dealer, taker, clearing, piece);
         self.score(dealer, 1);
         // Law 7.8.4: il Despota segna un punto in più, una volta per battaglia
         if self.leader(dealer) == Some(Leader::Despot) && !self.turn_state.despot_scored {

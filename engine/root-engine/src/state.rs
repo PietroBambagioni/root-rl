@@ -504,6 +504,16 @@ pub(crate) enum Step {
     AllianceDraw {
         player: usize,
     },
+    /// Law 8.2.6: Oltraggio, `player` dà a `alliance` una carta del seme della radura.
+    Outrage {
+        player: usize,
+        alliance: usize,
+        clearing: usize,
+    },
+    /// Law 8.2.4: senza Basi, l'Alleanza scarta sostenitori fino a cinque.
+    DiscardSupporters {
+        player: usize,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -515,7 +525,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 68;
+    pub(crate) const KINDS: usize = 70;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -590,6 +600,8 @@ impl Step {
             Step::AllianceRecruit { .. } => (65, [None, None]),
             Step::Organize { .. } => (66, [None, None]),
             Step::AllianceDraw { .. } => (67, [None, None]),
+            Step::Outrage { clearing, .. } => (68, [Some(*clearing), None]),
+            Step::DiscardSupporters { .. } => (69, [None, None]),
         }
     }
 }
@@ -1397,6 +1409,16 @@ impl GameState {
                 self.board[c].warriors[player] += 1;
             }
             (Some(Step::Organize { player }), Action::Clearing(c)) => self.organize(player, c),
+            (
+                Some(Step::Outrage {
+                    player, alliance, ..
+                }),
+                Action::Card(card),
+            ) => self.give_supporter(player, alliance, card),
+            (Some(Step::DiscardSupporters { player }), Action::Card(card)) => {
+                self.spend_supporter(player, card);
+                self.stack.push(Step::DiscardSupporters { player });
+            }
             (Some(Step::Mobilize { player }), Action::Card(card)) => self.mobilize(player, card),
             (Some(Step::Train { player }), Action::Card(card)) => self.train(player, card),
             (Some(Step::DiscardDown { player }), Action::Card(card)) => {
@@ -1972,6 +1994,40 @@ impl GameState {
                         return Pending::Decision {
                             player,
                             question: Question::Buttons(menu),
+                        };
+                    }
+                }
+                Step::Outrage {
+                    player,
+                    alliance,
+                    clearing,
+                } => {
+                    let cards = self.outrage_choices(player, clearing);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.outrage_auto(player, alliance, clearing);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
+                Step::DiscardSupporters { player } => {
+                    let cards = self.excess_supporters(player);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.discard_supporters_auto(player);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
                         };
                     }
                 }
