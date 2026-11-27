@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use crate::cards::{CardDb, CardId, Item};
 use crate::faction::Faction;
-use crate::map::Map;
-use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending};
+use crate::map::{Map, Suit};
+use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending, SUIT_MARKERS};
 
 /// Indice = `Item as usize`.
 const ITEMS: [Item; Item::COUNT] = [
@@ -62,6 +62,12 @@ pub(crate) struct Projection {
     player_items: Vec<Vec<String>>,
     persistent: Vec<Vec<String>>,
     eyrie: Vec<Option<EyrieProjection>>,
+    /// Law M.4.2: sentieri chiusi rimasti, ogni coppia e la lista ordinate.
+    #[serde(default)]
+    closed_paths: Vec<[usize; 2]>,
+    /// Law M.3.5: radura del Traghetto.
+    #[serde(default)]
+    ferry: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -75,6 +81,9 @@ pub(crate) struct Replay {
     game: String,
     map: String,
     factions: Vec<String>,
+    /// Semi delle radure a inizio partita (sull'Inverno li assegna il gioco, Law 5.1.2 / A.1).
+    #[serde(default)]
+    suits: Vec<Suit>,
     deck: Vec<String>,
     refills: Vec<Vec<String>>,
     checkpoints: Vec<Checkpoint>,
@@ -152,7 +161,16 @@ impl GameState {
                 std::iter::repeat_n(item_name(i), usize::from(self.item_supply[i as usize]))
             })
             .collect();
+        let mut closed_paths: Vec<[usize; 2]> = self
+            .map
+            .closed_paths
+            .iter()
+            .map(|&[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        closed_paths.sort_unstable();
         Projection {
+            closed_paths,
+            ferry: self.map.ferry,
             vp: self.players.iter().map(|p| p.vp).collect(),
             hands: self.players.iter().map(|p| self.kinds(&p.hand)).collect(),
             board,
@@ -255,6 +273,8 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
     d += multiset_distance(&a.items, &b.items);
     d += lists(&a.player_items, &b.player_items);
     d += lists(&a.persistent, &b.persistent);
+    d += multiset_distance(&a.closed_paths, &b.closed_paths);
+    d += u32::from(a.ferry != b.ferry);
     for (x, y) in a.eyrie.iter().zip(&b.eyrie) {
         if let (Some(x), Some(y)) = (x, y) {
             d += u32::from(x.leader != y.leader);
@@ -293,6 +313,8 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
     field!(player_items);
     field!(persistent);
     field!(eyrie);
+    field!(closed_paths);
+    field!(ferry);
     out.join("\n  ")
 }
 
@@ -345,8 +367,8 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
                 Some(next)
             })
             .collect(),
-        // i log dell'oracolo sono su mappe con i semi stampati (Config::random_suits = false)
-        Pending::Chance(Chance::SuitMarkers { .. }) => unreachable!("semi casuali in un replay"),
+        // i semi vengono dal log, prima di ogni altra cosa (`replay`)
+        Pending::Chance(Chance::SuitMarkers { .. }) => unreachable!("semi casuali non dal log"),
         Pending::Chance(Chance::Shuffle { cards }) => {
             // un rimescolamento che il gioco non ha ancora fatto (vedi `distance`): l'ordine non
             // si conosce, se ne prende uno qualsiasi
@@ -451,8 +473,24 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
         seed: 0,
         random_suits: false,
     };
-    let game =
+    let mut game =
         GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
+    if let Pending::Chance(Chance::SuitMarkers { .. }) = game.pending() {
+        // a ogni radura un segnalino ancora libero del seme del log
+        let mut used = [false; SUIT_MARKERS.len()];
+        let perm = r
+            .suits
+            .iter()
+            .map(|&suit| {
+                let m = (0..used.len()).find(|&m| !used[m] && SUIT_MARKERS[m] == suit)?;
+                used[m] = true;
+                Some(m)
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or(format!("{}: semi delle radure non validi", r.game))?;
+        game.resolve_chance(ChanceOutcome::Permutation(perm))
+            .map_err(|e| format!("{}: {e:?}", r.game))?;
+    }
     let shuffles: Vec<Vec<String>> = std::iter::once(r.deck.clone())
         .chain(r.refills.iter().cloned())
         .collect();
@@ -529,7 +567,11 @@ mod tests {
     /// Partita del motore registrata come farebbe il convertitore: proiezione a ogni decisione,
     /// ordine del mazzo dopo ogni mescolamento.
     fn record_random_game(seed: u64) -> Replay {
-        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        record_random_game_on("fall", seed)
+    }
+
+    fn record_random_game_on(name: &str, seed: u64) -> Replay {
+        let map = Map::from_json(&data(&format!("maps/{name}.json"))).unwrap();
         let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
         let config = Config {
             factions: vec![Faction::Eyrie, Faction::Marquise],
@@ -569,9 +611,10 @@ mod tests {
         }
         let mut shuffles = shuffles.into_iter();
         Replay {
-            game: format!("casuale {seed}"),
-            map: "fall".into(),
+            game: format!("casuale {name} {seed}"),
+            map: name.into(),
             factions: vec!["Eyrie".into(), "Marquise".into()],
+            suits: g.map().clearings.iter().map(|c| c.suit.unwrap()).collect(),
             deck: shuffles.next().unwrap(),
             refills: shuffles.collect(),
             checkpoints,
@@ -586,9 +629,11 @@ mod tests {
     #[test]
     fn engine_games_replay_through_their_own_projections() {
         // il replayer ritrova le azioni di partite del motore stesso
-        for seed in 0..5 {
-            let r = record_random_game(seed);
-            replay(&r).unwrap();
+        for name in ["fall", "winter", "lake", "mountain"] {
+            for seed in 0..5 {
+                let r = record_random_game_on(name, seed);
+                replay(&r).unwrap();
+            }
         }
     }
 
@@ -631,14 +676,14 @@ mod tests {
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:
     /// `uv run python tools/oracle_to_replay.py <log>... --out extracted/oracle_replays`,
-    /// poi `cargo test --release -- --ignored oracle`.
+    /// poi `cargo test --release -- --ignored oracle` (un'altra cartella con `ORACLE_REPLAYS`).
     #[test]
     #[ignore = "richiede extracted/oracle_replays (solo in locale)"]
     fn oracle_replays_have_no_differences() {
-        let dir = format!(
+        let dir = std::env::var("ORACLE_REPLAYS").unwrap_or(format!(
             "{}/../../extracted/oracle_replays",
             env!("CARGO_MANIFEST_DIR")
-        );
+        ));
         let mut paths: Vec<_> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("{dir}: {e}"))
             .map(|e| e.unwrap().path())

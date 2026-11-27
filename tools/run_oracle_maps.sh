@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Come run_oracle_pool.sh, ma con una mappa per bottle: copia oracle/match_templates/
+# marquise_vs_eyrie_<mappa>.json nella bottle i-esima e imposta il numero di partite.
+# Il plugin deve essere già installato (tools/run_oracle_pool.sh lo compila).
+# Uso: caffeinate -ims tools/run_oracle_maps.sh 38 lake mountain winter mountain
+# I log finiscono in <bottle>/drive_c/Root/BepInEx/oracle_logs/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+GAMES="${1:?uso: $0 PARTITE MAPPA...}"
+shift
+CX="$HOME/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin"
+BOTTLES="$HOME/Library/Application Support/CrossOver/Bottles"
+i=0
+for map in "$@"; do
+  i=$((i + 1))
+  name=$([[ $i -eq 1 ]] && echo root-oracle || echo "root-oracle-$i")
+  cfg="$BOTTLES/$name/drive_c/Root/BepInEx/config"
+  [[ -d "$cfg" ]] || { echo "manca la bottle $name: tools/clone_oracle_bottles.sh $#"; exit 1; }
+  cp "oracle/match_templates/marquise_vs_eyrie_$map.json" "$cfg/rootagent.oracle.match.json"
+  sed -i '' "s/^Games = .*/Games = $GAMES/" "$cfg/rootagent.oracle.cfg"
+  "$CX/wine" --bottle "$name" --cx-app 'C:\Root\Root.exe' >/dev/null 2>&1 &
+  echo "avviata $name: $map"
+  sleep 5   # avvii scaglionati, come in run_oracle_pool.sh
+done
+wait
+echo "tutte le istanze chiuse"

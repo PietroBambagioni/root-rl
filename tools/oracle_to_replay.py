@@ -57,13 +57,27 @@ def seats(s: State, root: str) -> list[str]:
     return [c for c in s[root].children if s[c].attrs.get(500011) in FACTIONS]
 
 
+def suits(s: State, root: str) -> list[str]:
+    """Seme di ogni radura (sull'Inverno lo assegna il gioco al setup)."""
+    nodes = [c for c in _children(s, _child(s, root, "Board")) if s[c].attrs.get(500000) == "Clearing"]
+    return [s[c].attrs[500001].lower() for c in sorted(nodes, key=lambda c: int(s[c].attrs[500002]))]
+
+
 def project(s: State, root: str) -> dict[str, Any]:
     """Proiezione dello stato confrontabile con quella del motore (`replay.rs`, `Projection`)."""
     players = seats(s, root)
     seat = {s[p].attrs[500011]: i for i, p in enumerate(players)}
     board = []
-    nodes = [c for c in _children(s, _child(s, root, "Board")) if s[c].attrs.get(500000) == "Clearing"]
-    for node in sorted(nodes, key=lambda c: int(s[c].attrs[500002])):
+    plan = _child(s, root, "Board")
+    nodes = [c for c in _children(s, plan) if s[c].attrs.get(500000) == "Clearing"]
+    index = {c: int(s[c].attrs[500002]) for c in nodes}
+    # Law M.4.2: segnalini dei sentieri chiusi rimasti (le due radure in 500181; tolto il
+    # segnalino, Law M.4.3, il gioco lascia l'entità con la lista vuota)
+    markers = [s[c].attrs.get(500181) for c in _children(s, plan, "ClosedPath")]
+    closed = sorted(sorted(index[n] for n in m) for m in markers if m)
+    # Law M.3.5: il Traghetto è un pezzo nella radura
+    ferry = next((index[c] for c in nodes if _children(s, c, "Ferry")), None)
+    for node in sorted(nodes, key=lambda c: index[c]):
         warriors = [0] * len(players)
         buildings, tokens, ruin = [], [], False
         for piece in s[node].children:
@@ -107,6 +121,8 @@ def project(s: State, root: str) -> dict[str, Any]:
         "player_items": [items(_child(s, p, "ItemArea")) for p in players],
         "persistent": [kinds(_child(s, p, "PersistentArea")) for p in players],
         "eyrie": eyrie,
+        "closed_paths": closed,
+        "ferry": ferry,
     }
 
 
@@ -162,6 +178,7 @@ def convert(path: Path) -> dict[str, Any]:
                 root = next(e for e, v in state.items() if v.parent is None)
                 out["map"] = state[_child(state, root, "Board")].attrs[500189].lower()
                 out["factions"] = [FACTIONS[state[p].attrs[500011]] for p in seats(state, root)]
+                out["suits"] = suits(state, root)
                 out["deck"] = project(state, root)["deck"]
                 deck, discard = _child(state, root, "Deck"), _child(state, root, "Discard")
             continue

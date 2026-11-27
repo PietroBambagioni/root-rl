@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from oracle_replay import Entity  # noqa: E402
-from oracle_to_replay import convert, project  # noqa: E402
+from oracle_to_replay import convert, project, suits  # noqa: E402
 
 LOG = Path(__file__).resolve().parent.parent / "extracted/oracle_logs/a3fedc4c-23fe-461c-82f9-9d0df39efdd9.jsonl"
 
@@ -45,6 +45,22 @@ def test_projection_of_a_tiny_table():
     assert p["deck"] == ["bird_ambush", "fox_anvil"]  # ordine di pesca, non ordinato
     assert p["items"] == ["goldstack"]
     assert p["eyrie"] == [None]
+
+
+def test_map_pieces_and_suits_are_projected():
+    # Law M.4.2: segnalino di sentiero chiuso fra due radure; Law M.3.5: il Traghetto in una radura
+    e = tiny_table()
+    e["board"].children += ["c1", "cp", "opened"]
+    e["c0"].attrs[500001] = "Fox"
+    e["c1"] = Entity("BoardNode_1", "board", {500000: "Clearing", 500001: "Mouse", 500002: "1"}, ["ferry"])
+    e["ferry"] = Entity("Ferry", "c1")
+    e["cp"] = Entity("ClosedPath", "board", {500181: ["c1", "c0"]})
+    e["opened"] = Entity("ClosedPath", "board", {500181: []})  # tolto (Law M.4.3)
+    p = project(e, "root")
+    assert p["closed_paths"] == [[0, 1]] and p["ferry"] == 1
+    assert p["board"][1] == {"warriors": [0], "buildings": [], "tokens": [], "ruin": False}
+    assert suits(e, "root") == ["fox", "mouse"]
+    assert project(tiny_table(), "root")["closed_paths"] == [] and project(tiny_table(), "root")["ferry"] is None
 
 
 @pytest.mark.skipif(not LOG.exists(), reason="log dell'oracolo solo in locale")
