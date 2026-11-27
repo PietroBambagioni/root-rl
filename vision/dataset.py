@@ -104,24 +104,27 @@ PIECE_COLORS: dict[str, tuple[int, int, int]] = {
     "ferry": (138, 96, 54),
 }
 
-# Mappa classe -> (bundle Unity in StreamingAssets, nome oggetto Mesh ClassID 43)
-UNITY_MESH_SOURCES: dict[str, tuple[str, str]] = {
+# Mappa classe -> (bundle Unity in StreamingAssets, nome oggetto Mesh ClassID 43),
+# oppure None quando nel gioco digitale non esiste una singola Mesh 3D dedicata del pezzo:
+# - `lizard_garden`: usa la texture 2D `T_bldg_LizardGarden` e sub-mesh decorative (`Leaves`, `Roots`, `Flowerbud`);
+# - `riverfolk_tradepost`: assembla il prefab `P_TradingPost` da primitive (`Cube`, `Cylinder`) + `Oar`/`Spear`/`Flag`.
+UNITY_MESH_SOURCES: dict[str, tuple[str, str] | None] = {
     "marquise_warrior": ("marquise_assets_all.bundle", "msh_body"),
     "marquise_sawmill": ("sawmill_assets_all.bundle", "SawmillBuilding"),
     "marquise_workshop": ("workshop_assets_all.bundle", "Workshop"),
     "marquise_recruiter": ("recruiter_assets_all.bundle", "Office"),
     "marquise_keep": ("marquise_assets_all.bundle", "msh_keep"),
     "marquise_wood": ("marquise_assets_all.bundle", "Log"),
-    "eyrie_warrior": ("eyriebattle_assets_all.bundle", "Large Hut.003"),
+    "eyrie_warrior": ("eyriecharacter_assets_all.bundle", "msh_Finch"),
     "eyrie_roost": ("roost_assets_all.bundle", "mshRoost"),
     "alliance_warrior": ("alliancecharacter_assets_all.bundle", "msh_Rabbit"),
     "alliance_base": ("alliance_assets_all.bundle", "Msh_Base"),
     "alliance_sympathy": ("alliancecharacter_assets_all.bundle", "msh_SympathyMouse"),
-    "vagabond_pawn": ("ferry_assets_all.bundle", "msh_ExileWarrior_Body"),
+    "vagabond_pawn": ("vagabondcharacter_assets_all.bundle", "vaga_body"),
     "lizard_warrior": ("lizardcharacter_assets_all.bundle", "Liz:msh_lizard"),
-    "lizard_garden": ("lostcity_assets_all.bundle", "msh_LostCity_base"),
+    "lizard_garden": None,
     "riverfolk_warrior": ("riverfolkcharacter_assets_all.bundle", "msh_Otter"),
-    "riverfolk_tradepost": ("recruiter_assets_all.bundle", "Signpost"),
+    "riverfolk_tradepost": None,
     "duchy_warrior": ("duchy_assets_all.bundle", "msh_DuchyBody"),
     "duchy_citadel": ("duchycitadel_assets_all_ed87628ac0cf67d1092228568ca2b578.bundle", "msh_bldg_DuchyCitadel"),
     "duchy_market": ("duchy_assets_all.bundle", "msh_bldg_DuchyMarket"),
@@ -130,7 +133,7 @@ UNITY_MESH_SOURCES: dict[str, tuple[str, str]] = {
     "corvid_plot": ("corvid_assets_all.bundle", "msh_Plot"),
     "keepers_warrior": ("keepers_assets_all.bundle", "msh_KeeperBody"),
     "keepers_waystation": ("keepers_assets_all.bundle", "msh_KeepersWaystationBase"),
-    "ruin": ("keepers_assets_all.bundle", "msh_KeepersWaystationRocks"),
+    "ruin": ("playmat_assets_all.bundle", "Ruins"),
     "tower": ("tower_assets_all.bundle", "msh_bldg_MountainTower"),
     "ferry": ("ferry_assets_all.bundle", "msh_LakeMap_Ferry"),
 }
@@ -408,13 +411,13 @@ def load_piece_3d_meshes(game_dir: Path | None = None) -> dict[str, Mesh3D]:
             if (bdir / bname).is_file():
                 try:
                     verts, tris = _extract_unity_mesh(bdir / bname, mname)
-                    out[cls_name] = Mesh3D(cls_name, verts, tris, color, True)
+                    out[cls_name] = Mesh3D(mname, verts, tris, color, True)
                     loaded = True
                 except Exception:
                     loaded = False
         if not loaded:
             verts, tris = _make_procedural_mesh(cls_name)
-            out[cls_name] = Mesh3D(cls_name, verts, tris, color, False)
+            out[cls_name] = Mesh3D(f"procedural:{cls_name}", verts, tris, color, False)
 
     _CACHED_MESHES[bdir] = out
     return out

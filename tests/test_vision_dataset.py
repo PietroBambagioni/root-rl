@@ -15,6 +15,8 @@ from vision.dataset import (
     CLASS_TO_ID,
     PIECE_CLASSES,
     REPO_ROOT,
+    UNITY_MESH_SOURCES,
+    _find_bundle_dir,
     build_sprite_bank,
     generate_vision_dataset,
     load_piece_3d_meshes,
@@ -38,6 +40,68 @@ def test_no_hardcoded_absolute_paths_in_vision_code() -> None:
         text = path.read_text(encoding="utf-8")
         for bad in forbidden_prefixes:
             assert bad not in text, f"Percorso assoluto {bad!r} trovato in {path.name}"
+
+
+def test_every_class_mesh_corresponds_to_piece() -> None:
+    """Verifica che ogni classe punti a una mesh coerente col pezzo (o a fallback procedurale
+    esplicito solo per i 2 pezzi privi di Mesh 3D dedicata nei bundle Unity)."""
+    assert set(UNITY_MESH_SOURCES.keys()) == set(PIECE_CLASSES)
+
+    # Pezzi che nel gioco digitale non hanno una singola Mesh 3D dedicata nei bundle
+    missing_unity_mesh = {"lizard_garden", "riverfolk_tradepost"}
+
+    # Token attesi (in minuscolo) in (bundle_name, mesh_name) per ciascuna classe dotata di mesh Unity
+    expected_tokens: dict[str, tuple[str, str]] = {
+        "marquise_warrior": ("marquise", "body"),
+        "marquise_sawmill": ("sawmill", "sawmill"),
+        "marquise_workshop": ("workshop", "workshop"),
+        "marquise_recruiter": ("recruiter", "office"),
+        "marquise_keep": ("marquise", "keep"),
+        "marquise_wood": ("marquise", "log"),
+        "eyrie_warrior": ("eyrie", "finch"),
+        "eyrie_roost": ("roost", "roost"),
+        "alliance_warrior": ("alliance", "rabbit"),
+        "alliance_base": ("alliance", "base"),
+        "alliance_sympathy": ("alliance", "sympathy"),
+        "vagabond_pawn": ("vagabond", "vaga"),
+        "lizard_warrior": ("lizard", "lizard"),
+        "riverfolk_warrior": ("riverfolk", "otter"),
+        "duchy_warrior": ("duchy", "duchybody"),
+        "duchy_citadel": ("duchycitadel", "duchycitadel"),
+        "duchy_market": ("duchy", "duchymarket"),
+        "duchy_tunnel": ("duchytunnel", "duchytunnel"),
+        "corvid_warrior": ("corvid", "corvid"),
+        "corvid_plot": ("corvid", "plot"),
+        "keepers_warrior": ("keepers", "keeperbody"),
+        "keepers_waystation": ("keepers", "waystationbase"),
+        "ruin": ("playmat", "ruins"),
+        "tower": ("tower", "tower"),
+        "ferry": ("ferry", "ferry"),
+    }
+    wrong_placeholders = ("large hut", "signpost", "lostcity", "waystationrocks", "exilewarrior")
+
+    meshes = load_piece_3d_meshes()
+    has_local_bundles = _find_bundle_dir() is not None
+
+    for cls_name in PIECE_CLASSES:
+        src = UNITY_MESH_SOURCES[cls_name]
+        mesh = meshes[cls_name]
+        if cls_name in missing_unity_mesh:
+            assert src is None, f"{cls_name} non ha una singola Mesh 3D dedicata nei bundle"
+            assert not mesh.from_unity_bundle
+            assert mesh.name == f"procedural:{cls_name}"
+        else:
+            assert src is not None, f"Sorgente Unity mancante per {cls_name}"
+            bundle_name, mesh_name = src
+            combined = f"{bundle_name} {mesh_name}".lower()
+            for bad in wrong_placeholders:
+                assert bad not in combined, f"Asset errato {bad!r} associato a {cls_name}"
+            b_tok, m_tok = expected_tokens[cls_name]
+            assert b_tok in bundle_name.lower(), f"Bundle {bundle_name!r} incoerente con {cls_name}"
+            assert m_tok in mesh_name.lower(), f"Mesh {mesh_name!r} incoerente con {cls_name}"
+            if has_local_bundles:
+                assert mesh.from_unity_bundle, f"Estrazione Unity fallita per {cls_name} ({src})"
+                assert mesh.name == mesh_name
 
 
 def test_piece_classes_and_3d_mesh_rendering() -> None:
