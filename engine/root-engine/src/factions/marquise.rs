@@ -175,7 +175,8 @@ impl GameState {
     pub(crate) fn marquise_daylight_buttons(&self, player: usize) -> Vec<Button> {
         let t = &self.turn_state;
         let mut buttons = Vec::new();
-        if !t.acted && !t.crafted && !self.craftable(player).is_empty() {
+        // Law 6.5: anche in più volte, finché non si prende la prima azione
+        if !t.acted && !self.craftable(player).is_empty() {
             buttons.push(Button::Craft);
         }
         if t.actions > 0 {
@@ -835,6 +836,24 @@ mod tests {
         give(&mut g, 0, "fox_anvil");
         g.refresh();
         assert_eq!(buttons(&g)[1], Button::Craft);
+        press(&mut g, Button::Recruit);
+        assert!(!buttons(&g).contains(&Button::Craft));
+    }
+
+    #[test]
+    fn crafting_can_resume_until_the_first_action() {
+        // Law 6.5: il crafting viene prima delle azioni, anche in più volte (es. dopo una carta
+        // pescata con l'Esattore); officine volpe in 5 e 0
+        let mut g = set_up();
+        place_buildings(&mut g, 0, 0, BuildingKind::Workshop, 1);
+        let anvil = give(&mut g, 0, "fox_anvil");
+        g.refresh();
+        press(&mut g, Button::Craft);
+        g.apply(Action::Card(anvil)).unwrap();
+        assert!(!buttons(&g).contains(&Button::Craft));
+        give(&mut g, 0, "mouse_crossbow");
+        g.refresh();
+        assert!(buttons(&g).contains(&Button::Craft));
         press(&mut g, Button::Recruit);
         assert!(!buttons(&g).contains(&Button::Craft));
     }
