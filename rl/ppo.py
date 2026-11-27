@@ -8,6 +8,10 @@ Ricompensa: +1/-1 a fine partita, più lo shaping potential-based (Ng et al. 199
 Φ = coef · (punti propri - punti del miglior avversario) / 30, e Φ = 0 a fine partita: la policy
 ottima non cambia, ma il segnale arriva prima.
 
+League (T4.3): una parte delle partite mette il learner contro un avversario congelato (Random,
+Greedy o uno snapshot passato della rete); le mosse dell'avversario non entrano nel batch, per il
+learner sono parte dell'ambiente. Così ogni fazione incontra anche avversari alla sua portata.
+
 Rete: una GNN sulle radure (messaggi lungo i sentieri) più un MLP sul vettore globale; le azioni
 "radura" prendono il logit dal nodo della radura, le altre dal tronco.
 
@@ -16,6 +20,7 @@ Uso: uv run python -m rl.ppo --iterations 500 --seed 0
 from __future__ import annotations
 
 import argparse
+import copy
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -27,6 +32,7 @@ import torch
 import torch.nn as nn
 from torch.distributions import Categorical
 
+from rl.baselines import greedy_bot
 from rl.env import DATA
 
 FACTIONS = ("marquise", "eyrie")
@@ -55,6 +61,9 @@ class Config:
     eval_every: int = 10
     eval_games: int = 100
     seed: int = 0
+    league: float = 0.5  # frazione di partite contro un avversario del pool invece che in self-play
+    snapshot_every: int = 10  # iterazioni tra due snapshot aggiunti al pool
+    pool_size: int = 30  # snapshot tenuti nel pool (i più recenti), oltre a Random e Greedy
 
 
 def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False) -> root_rs.Game:
@@ -122,20 +131,63 @@ def tensors(obs: list, masks: list):
     return clearings, global_, torch.as_tensor(np.stack(masks)).bool()
 
 
+Opponent = Callable[[root_rs.Game, np.random.Generator], int]
+
+
+def random_opponent(game: root_rs.Game, rng: np.random.Generator) -> int:
+    return int(rng.choice(np.flatnonzero(game.action_mask())))
+
+
 class SelfPlay:
-    """Partite parallele in self-play; raccoglie `steps` decisioni per partita."""
+    """Partite parallele in self-play o contro il pool della league; raccoglie `steps` decisioni
+    del learner per partita."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
         self.cards_json = (DATA / "cards" / "base.json").read_text()
         self.rng = np.random.default_rng(cfg.seed)
+        self.fixed: list[Opponent] = [random_opponent, greedy_bot]
+        self.snapshots: list[Policy] = []
         self.games = [self._new() for _ in range(cfg.envs)]
+        self.opponent: list[tuple[int, Opponent | Policy] | None] = [self._draw() for _ in range(cfg.envs)]
         self.lengths = [0] * cfg.envs
-        self.finished: list[tuple[int | None, int]] = []  # (vincitore, decisioni)
+        # (vincitore, decisioni, seggio del learner o None in self-play)
+        self.finished: list[tuple[int | None, int, int | None]] = []
 
     def _new(self) -> root_rs.Game:
         return new_game(self.map_json, self.cards_json, int(self.rng.integers(2**63)), self.cfg.random_suits)
+
+    def _draw(self) -> tuple[int, Opponent | Policy] | None:
+        """(seggio dell'avversario, avversario) per una nuova partita, o None per il self-play."""
+        if self.rng.random() >= self.cfg.league:
+            return None
+        pool = self.fixed + self.snapshots
+        return int(self.rng.integers(len(FACTIONS))), pool[int(self.rng.integers(len(pool)))]
+
+    def snapshot(self, model: Policy) -> None:
+        frozen = copy.deepcopy(model).requires_grad_(False)
+        self.snapshots = (self.snapshots + [frozen])[-self.cfg.pool_size:]
+
+    def _play_opponents(self, step: Callable[[int, int], None]) -> None:
+        """Fa muovere gli avversari della league finché in ogni partita decide il learner."""
+        while True:
+            groups: dict[int, list[int]] = {}
+            for i, (g, o) in enumerate(zip(self.games, self.opponent)):
+                if o is not None and g.decider == o[0]:
+                    groups.setdefault(id(o[1]), []).append(i)
+            if not groups:
+                return
+            for idx in groups.values():
+                seat, opp = self.opponent[idx[0]]
+                if isinstance(opp, Policy):  # snapshot: una forward per tutte le sue partite
+                    games = [self.games[i] for i in idx]
+                    logits, _ = opp(*tensors([g.observe(seat) for g in games], [g.action_mask() for g in games]))
+                    actions = Categorical(logits=logits).sample().tolist()
+                else:
+                    actions = [opp(self.games[i], self.rng) for i in idx]
+                for i, a in zip(idx, actions):
+                    step(i, int(a))
 
     @torch.no_grad()
     def collect(self, model: Policy) -> dict[str, np.ndarray]:
@@ -152,7 +204,31 @@ class SelfPlay:
         last = [[-1] * players for _ in games]
         # catene da stimare col valore: (partita, giocatore, ultima decisione)
         open_: list[tuple[root_rs.Game, int, int]] = []
+
+        def step(i: int, action: int) -> None:
+            g = games[i]
+            g.step(action)
+            g.resolve_chances()
+            self.lengths[i] += 1
+            winner = g.winner
+            if winner is None and self.lengths[i] < cfg.max_decisions:
+                return
+            for p, k in enumerate(last[i]):  # l'avversario della league non ha catene
+                if k < 0:
+                    continue
+                if winner is None:
+                    # troncata: come una catena aperta, non una fine partita
+                    open_.append((g, p, k))
+                else:
+                    b["reward"][k] += (1.0 if p == winner else -1.0) - b["phi"][k]
+                    b["done"][k] = True
+            last[i] = [-1] * players
+            o = self.opponent[i]
+            self.finished.append((winner, self.lengths[i], None if o is None else 1 - o[0]))
+            games[i], self.lengths[i], self.opponent[i] = self._new(), 0, self._draw()
+
         for t in range(cfg.steps):
+            self._play_opponents(step)
             deciders = [g.decider for g in games]
             obs = [g.observe(d) for g, d in zip(games, deciders)]
             masks = [g.action_mask() for g in games]
@@ -168,23 +244,7 @@ class SelfPlay:
                     b["next"][k] = j
                     b["reward"][k] += cfg.gamma * b["phi"][j] - b["phi"][k]
                 last[i][d] = j
-                g.step(int(action[i]))
-                g.resolve_chances()
-                self.lengths[i] += 1
-                winner = g.winner
-                if winner is not None or self.lengths[i] >= cfg.max_decisions:
-                    for p, k in enumerate(last[i]):
-                        if k < 0:
-                            continue
-                        if winner is None:
-                            # troncata: come una catena aperta, non una fine partita
-                            open_.append((g, p, k))
-                        else:
-                            b["reward"][k] += (1.0 if p == winner else -1.0) - b["phi"][k]
-                            b["done"][k] = True
-                    last[i] = [-1] * players
-                    self.finished.append((winner, self.lengths[i]))
-                    games[i], self.lengths[i] = self._new(), 0
+                step(i, int(action[i]))
             obs_all += obs
             mask_all += masks
         # catene aperte o troncate: valore stimato dal punto di vista di quel giocatore
@@ -233,13 +293,6 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
     return {k: float(np.mean(v)) for k, v in stats.items()}
 
 
-Opponent = Callable[[root_rs.Game, np.random.Generator], int]
-
-
-def random_opponent(game: root_rs.Game, rng: np.random.Generator) -> int:
-    return int(rng.choice(np.flatnonzero(game.action_mask())))
-
-
 @torch.no_grad()
 def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, games: int | None = None,
              seed: int = 10**9) -> list[float]:
@@ -279,15 +332,20 @@ def train(cfg: Config, out: Path) -> Policy:
         b = play.collect(model)
         collected = time.perf_counter()
         stats = update(model, opt, b, cfg)
-        done = play.finished[-200:]
+        if it % cfg.snapshot_every == 0:
+            play.snapshot(model)
+        done = play.finished[-400:]
+        selfplay = [w == 0 for w, _, s in done if s is None]
+        league = [0.5 if w is None else float(w == s) for w, _, s in done if s is not None]
         line = (f"it {it:4d} | {len(b['action']) / (collected - start):6.0f} dec/s raccolta, "
                 f"{time.perf_counter() - start:5.1f}s | partite {len(play.finished):6d}, "
-                f"lunghezza {np.mean([n for _, n in done]) if done else 0:5.0f}, "
-                f"vince la Marquise {np.mean([w == 0 for w, _ in done]) if done else 0:.2f} | "
+                f"lunghezza {np.mean([n for _, n, _ in done]) if done else 0:5.0f}, "
+                f"self-play vince la Marquise {np.mean(selfplay) if selfplay else 0:.2f}, "
+                f"learner vs league {np.mean(league) if league else 0:.2f} | "
                 + " ".join(f"{k} {v:.3f}" for k, v in stats.items()))
         if it % cfg.eval_every == 0 or it == cfg.iterations:
-            rates = evaluate(model, cfg)
-            line += f" | vs random: Marquise {rates[0]:.2f}, Eyrie {rates[1]:.2f}"
+            rates = evaluate(model, cfg, greedy_bot)
+            line += f" | vs greedy: Marquise {rates[0]:.2f}, Eyrie {rates[1]:.2f}"
             torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / "latest.pt")
         print(line, flush=True)
     return model

@@ -1,4 +1,5 @@
-"""PPO (T4.2): GAE lungo le catene dei giocatori, maschera, un'iterazione completa."""
+"""PPO (T4.2) e league (T4.3): GAE lungo le catene dei giocatori, maschera, avversari del pool,
+un'iterazione completa."""
 import numpy as np
 import torch
 
@@ -32,7 +33,7 @@ def test_policy_never_samples_a_masked_action():
 
 
 def test_collected_chains_and_rewards_are_consistent():
-    cfg = Config(envs=4, steps=1500, shaping=0.0, hidden=16)
+    cfg = Config(envs=4, steps=1500, shaping=0.0, hidden=16, league=0.0)
     play = SelfPlay(cfg)
     b = play.collect(make_policy(play.games[0], cfg.hidden))
     assert play.finished, "una partita casuale dura circa 600 decisioni"
@@ -47,14 +48,45 @@ def test_collected_chains_and_rewards_are_consistent():
 
 def test_truncated_games_are_bootstrapped_not_ended():
     # al tetto di decisioni non c'è fine partita: niente ±1/0 finale, si stima il valore
-    cfg = Config(envs=2, steps=100, max_decisions=30, shaping=0.5, hidden=16)
+    cfg = Config(envs=2, steps=100, max_decisions=30, shaping=0.5, hidden=16, league=0.0)
     play = SelfPlay(cfg)
     b = play.collect(make_policy(play.games[0], cfg.hidden))
-    assert play.finished and all(w is None for w, _ in play.finished)
+    assert play.finished and all(w is None for w, _, _ in play.finished)
     assert not b["done"].any()
     ends = np.flatnonzero(b["next"] < 0)
     assert len(ends) == 2 * (len(play.finished) + cfg.envs)
     assert (b["boot"][ends] != 0).all()
+
+
+def test_league_games_record_only_the_learner():
+    # tutte le partite contro il pool: Random, Greedy e uno snapshot della rete
+    cfg = Config(envs=6, steps=800, shaping=0.0, hidden=16, league=1.0)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    play.snapshot(model)
+    play.opponent = [play._draw() for _ in play.games]
+    b = play.collect(model)
+    assert play.finished and all(s is not None for _, _, s in play.finished)
+    # una sola catena per partita: una fine per partita finita, una aperta per partita in corso
+    assert b["done"].sum() == len(play.finished)
+    assert (b["next"] < 0).sum() == len(play.finished) + cfg.envs
+    # il learner prende +1 solo se ha vinto lui
+    learner_wins = sum(w == s for w, _, s in play.finished)
+    assert (b["reward"][b["done"]] == 1.0).sum() == learner_wins
+
+
+def test_snapshots_are_frozen_copies_in_a_bounded_pool():
+    cfg = Config(envs=1, steps=1, hidden=16, pool_size=2)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    for _ in range(3):
+        play.snapshot(model)
+    assert len(play.snapshots) == 2
+    frozen = play.snapshots[-1]
+    assert not any(p.requires_grad for p in frozen.parameters())
+    with torch.no_grad():
+        next(model.parameters()).add_(1.0)
+    assert not torch.equal(next(model.parameters()), next(frozen.parameters()))
 
 
 def test_one_training_iteration_and_checkpoint(tmp_path):
