@@ -28,6 +28,13 @@ const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 const FACTIONS: usize = 3;
 const QUESTIONS: usize = 10;
+const PLACEMENTS: usize = 2;
+const STARTING_BUILDINGS: usize = 3;
+/// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
+/// turno del difensore.
+const STEP_FLAGS: usize = 5;
+/// Modificatori di battaglia: tattiche brutali, genieri, armerie di attaccante e difensore.
+const BATTLE_MODS: usize = 4;
 
 // Spazio delle azioni: segmenti uno dopo l'altro; le carte per ultime (dipendono dal mazzo).
 const PASS: usize = 0;
@@ -45,7 +52,7 @@ const CARD: usize = PIECE + PIECES.len();
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS);
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1;
 
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
 /// vettore globale.
@@ -115,12 +122,32 @@ impl GameState {
             + 3
             + QUESTIONS
             + Step::KINDS
+            + Self::step_features(k)
+    }
+
+    /// Parametri del passo corrente che non stanno sulla plancia (la carta scelta, la colonna del
+    /// Decreto, quanti pezzi restano...): senza, la rete non saprebbe a cosa si riferisce la domanda.
+    fn step_features(kinds: usize) -> usize {
+        kinds
+            + COLUMNS
+            + SUITS
+            + SUITS
+            + PLACEMENTS
+            + STARTING_BUILDINGS
+            + 1
+            + STEP_FLAGS
+            + 2
+            + BATTLE_MODS
     }
 
     pub fn observe(&self, viewer: usize) -> Observation {
         let n = self.players.len();
         let seat = |rel: usize| (viewer + rel) % n;
         let top = self.stack.last().map(Step::kind);
+        let placed = match self.stack.last() {
+            Some(Step::MarquisePlace { placed, .. }) => Some(placed),
+            _ => None,
+        };
 
         let mut clearings = vec![0.0; MAX_CLEARINGS * CLEARING_FEATURES];
         for (c, (info, state)) in self.map.clearings.iter().zip(&self.board).enumerate() {
@@ -167,6 +194,8 @@ impl GameState {
                     f.push(count.count() as f32);
                 }
             }
+            // pezzi già piazzati qui nel passo corrente (Law 6.4, 6.5.3: uno per edificio)
+            f.push(placed.map_or(0.0, |placed| f32::from(placed[c]) / 3.0));
         }
 
         let k = self.cards.kinds;
@@ -236,8 +265,94 @@ impl GameState {
         };
         f.one_hot(QUESTIONS, question);
         f.one_hot(Step::KINDS, top.map(|(kind, _)| kind));
+        self.encode_step(&mut f);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
+    }
+
+    fn encode_step(&self, f: &mut Features) {
+        let step = self.stack.last();
+        let card = match step {
+            Some(
+                Step::CraftPayAny { card, .. }
+                | Step::OverworkClearing { card, .. }
+                | Step::DecreeAddColumn { card, .. }
+                | Step::SpendForDominance { target: card, .. },
+            ) => Some(self.kind_of(*card)),
+            _ => None,
+        };
+        f.one_hot(self.cards.kinds, card);
+        let column = match step {
+            Some(
+                Step::DecreeResolve { column, .. } | Step::DecreeTarget { action: column, .. },
+            ) => Some(*column as usize),
+            _ => None,
+        };
+        f.one_hot(COLUMNS, column);
+        let suit = match step {
+            Some(Step::DecreeTarget { suit, .. }) => Some(*suit as usize),
+            _ => None,
+        };
+        f.one_hot(SUITS, suit);
+        match step {
+            Some(Step::DecreeResolve { used, .. }) => {
+                for &u in used {
+                    f.push(f32::from(u));
+                }
+            }
+            _ => f.skip(SUITS),
+        }
+        let placement = match step {
+            Some(Step::MarquisePlace { what, .. }) => Some(*what as usize),
+            _ => None,
+        };
+        f.one_hot(PLACEMENTS, placement);
+        let index = match step {
+            Some(Step::MarquiseStartingBuilding { index, .. }) => Some(usize::from(*index)),
+            _ => None,
+        };
+        f.one_hot(STARTING_BUILDINGS, index);
+        let left = match step {
+            Some(
+                Step::RemovePieces { left, .. }
+                | Step::CraftPayAny { left, .. }
+                | Step::MarquisePlace { left, .. }
+                | Step::MarquisePayWood { left, .. }
+                | Step::FieldHospital { warriors: left, .. },
+            ) => f32::from(*left) / 10.0,
+            _ => 0.0,
+        };
+        f.push(left);
+        let flag = |b: bool| f32::from(u8::from(b));
+        let (first, bird_added, offered, optional, defender_turn) = match step {
+            Some(Step::Craft { first, .. } | Step::DecreeAddColumn { first, .. }) => {
+                (*first, false, false, false, false)
+            }
+            Some(Step::DecreeAdd {
+                first, bird_added, ..
+            }) => (*first, *bird_added, false, false, false),
+            Some(Step::DecreeResolve { offered, .. }) => (false, false, *offered, false, false),
+            Some(Step::MoveOrigin { optional, .. }) => (false, false, false, *optional, false),
+            Some(Step::BattleEffects { defender_turn, .. }) => {
+                (false, false, false, false, *defender_turn)
+            }
+            _ => (false, false, false, false, false),
+        };
+        for b in [first, bird_added, offered, optional, defender_turn] {
+            f.push(flag(b));
+        }
+        match step {
+            Some(Step::BattleEffects { rolled, mods, .. }) => {
+                for &r in rolled {
+                    f.push(f32::from(r) / 3.0);
+                }
+                f.push(flag(mods.brutal));
+                f.push(f32::from(mods.sappers));
+                f.push(flag(mods.attacker_armorers));
+                f.push(flag(mods.defender_armorers));
+            }
+            _ => f.skip(2 + BATTLE_MODS),
+        }
     }
 
     /// Seggio `p` visto da `viewer` (0 = sé stesso).
@@ -290,7 +405,7 @@ mod tests {
     use crate::faction::Faction;
     use crate::map::Map;
     use crate::rng::Rng;
-    use crate::state::{Config, GameState, Pending};
+    use crate::state::{Config, GameState, Pending, Step};
 
     fn data(path: &str) -> String {
         let full = format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR"));
@@ -358,6 +473,58 @@ mod tests {
                 assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
             }
         });
+    }
+
+    /// Il passo in cima alla pila, con le carte sostituite dalla prima carta dello stesso tipo:
+    /// due carte uguali sono indistinguibili anche per chi gioca.
+    fn top_step(g: &GameState) -> Option<Step> {
+        let mut step = *g.stack.last()?;
+        let kind = |c: crate::cards::CardId| g.cards.cards[usize::from(c)].kind_index;
+        if let Step::CraftPayAny { card, .. }
+        | Step::OverworkClearing { card, .. }
+        | Step::DecreeAddColumn { card, .. }
+        | Step::SpendForDominance { target: card, .. } = &mut step
+        {
+            let k = kind(*card);
+            *card = (0..g.cards.cards.len())
+                .map(|i| crate::cards::CardId::try_from(i).unwrap())
+                .find(|&c| kind(c) == k)
+                .unwrap();
+        }
+        Some(step)
+    }
+
+    #[test]
+    fn the_current_step_is_observable() {
+        // dopo azioni diverse dalla stessa decisione, se chi decide vede la stessa cosa allora il
+        // passo in cui si trova è lo stesso (es. la carta scelta prima della colonna del Decreto)
+        let mut checked = 0;
+        for seed in 0..20 {
+            play(seed, |g| {
+                let Pending::Decision { player, .. } = g.pending() else {
+                    return;
+                };
+                let player = *player;
+                let mut seen: Vec<(super::Observation, Option<Step>)> = Vec::new();
+                for a in g.legal_actions() {
+                    let mut child = g.clone();
+                    child.apply(a).unwrap();
+                    if !matches!(child.pending(), Pending::Decision { player: p, .. } if *p == player)
+                    {
+                        continue;
+                    }
+                    let (obs, step) = (child.observe(player), top_step(&child));
+                    for (o, s) in &seen {
+                        if *o == obs {
+                            assert_eq!(*s, step, "stessa osservazione, passi diversi");
+                            checked += 1;
+                        }
+                    }
+                    seen.push((obs, step));
+                }
+            });
+        }
+        assert!(checked > 0);
     }
 
     #[test]

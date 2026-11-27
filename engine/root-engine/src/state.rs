@@ -452,7 +452,8 @@ impl Step {
             Step::EveningStart => (38, [None, None]),
             Step::BirdsongCards { .. } => (39, [None, None]),
             Step::StandAndDeliver { .. } => (40, [None, None]),
-            Step::StealCard { from, .. } => (41, [Some(*from), None]),
+            // `from` è un giocatore, non una radura
+            Step::StealCard { .. } => (41, [None, None]),
             Step::CommandWarren { .. } => (42, [None, None]),
             Step::BetterBurrowBank { .. } => (43, [None, None]),
             Step::EyrieNewRoost { .. } => (44, [None, None]),
