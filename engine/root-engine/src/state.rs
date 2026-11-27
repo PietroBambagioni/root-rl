@@ -115,11 +115,15 @@ pub enum Button {
     OpenPath,
     /// Decifratori: una volta nel Giorno guarda la mano di un altro giocatore.
     Codebreakers,
+    /// Law 8.5.2: Mobilitazione.
+    Mobilize,
+    /// Law 8.5.3: Addestramento.
+    Train,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 17] = [
+    pub const ALL: [Button; 19] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -137,6 +141,8 @@ impl Button {
         Button::SpendBird,
         Button::OpenPath,
         Button::Codebreakers,
+        Button::Mobilize,
+        Button::Train,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -464,6 +470,14 @@ pub(crate) enum Step {
         clearing: usize,
         left: u8,
     },
+    /// Law 8.5.2: carta della mano da aggiungere ai Sostenitori.
+    Mobilize {
+        player: usize,
+    },
+    /// Law 8.5.3: carta da spendere per un ufficiale.
+    Train {
+        player: usize,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -475,7 +489,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 62;
+    pub(crate) const KINDS: usize = 64;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -544,6 +558,8 @@ impl Step {
             Step::AllianceSpread { .. } => (59, [None, None]),
             Step::Sympathize { clearing, .. } => (60, [Some(*clearing), None]),
             Step::SpendSupporters { clearing, .. } => (61, [Some(*clearing), None]),
+            Step::Mobilize { .. } => (62, [None, None]),
+            Step::Train { .. } => (63, [None, None]),
         }
     }
 }
@@ -861,6 +877,8 @@ impl GameState {
                     Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
                     Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
                     Button::Codebreakers => self.stack.push(Step::Codebreakers { player }),
+                    Button::Mobilize => self.stack.push(Step::Mobilize { player }),
+                    Button::Train => self.stack.push(Step::Train { player }),
                     Button::Craft => {
                         self.turn_state.crafted = true;
                         self.stack.push(Step::Craft {
@@ -1322,6 +1340,8 @@ impl GameState {
                     });
                 }
             }
+            (Some(Step::Mobilize { player }), Action::Card(card)) => self.mobilize(player, card),
+            (Some(Step::Train { player }), Action::Card(card)) => self.train(player, card),
             (Some(Step::DiscardDown { player }), Action::Card(card)) => {
                 self.play_card(player, card);
                 self.stack.push(Step::DiscardDown { player });
@@ -1886,6 +1906,24 @@ impl GameState {
                             self.reshuffle();
                         }
                     }
+                }
+                Step::Mobilize { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.players[player].hand.clone(),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::Train { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.train_cards(player),
+                            optional: false,
+                        },
+                    };
                 }
                 Step::AllianceRevolt { player } => {
                     let options = self.revolt_options(player);

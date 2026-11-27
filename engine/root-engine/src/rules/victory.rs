@@ -112,6 +112,9 @@ impl GameState {
         if p.faction == Faction::Marquise {
             buttons.extend(self.marquise_daylight_buttons(player));
         }
+        if p.faction == Faction::Alliance {
+            buttons.extend(self.alliance_daylight_buttons(player));
+        }
         if self.tax_collector_usable(player) {
             buttons.push(Button::TaxCollector);
         }

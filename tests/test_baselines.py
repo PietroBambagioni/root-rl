@@ -32,7 +32,7 @@ def test_greedy_priority_from_action_names_matches_the_old_indices() -> None:
            + list(range(16, 59)) + list(range(67, 71)) + list(range(77, 119)))
     game = _make_game()
     # le azioni aggiunte dopo T4.1 non cambiano l'ordine fra quelle di allora
-    added = {"button:OpenPath", "button:Codebreakers",
+    added = {"button:OpenPath", "button:Codebreakers", "button:Mobilize", "button:Train",
              "piece:Base(Fox)", "piece:Base(Rabbit)", "piece:Base(Mouse)", "piece:Sympathy"}
     kept = [i for i, n in enumerate(game.action_names) if n not in added]
     assert len(kept) == len(old) == 119

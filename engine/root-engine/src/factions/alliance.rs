@@ -5,7 +5,7 @@ use crate::board::{BuildingKind, Piece, Token, TokenKind, MAX_PLAYERS};
 use crate::cards::CardId;
 use crate::factions::FactionState;
 use crate::map::Suit;
-use crate::state::GameState;
+use crate::state::{Button, GameState};
 
 /// Law 8.3.1: guerrieri dell'Alleanza (ufficiali compresi).
 const WARRIORS: usize = 10;
@@ -248,6 +248,56 @@ impl GameState {
         self.score(player, vp);
     }
 
+    /// Law 8.5: crafting, Mobilitazione e Addestramento, in qualsiasi ordine e numero.
+    pub(crate) fn alliance_daylight_buttons(&self, player: usize) -> Vec<Button> {
+        let mut buttons = Vec::new();
+        // Law 8.5.1: con i segnalini Simpatia (4.1.1: ognuno una volta per turno)
+        if !self.craftable(player).is_empty() {
+            buttons.push(Button::Craft);
+        }
+        // Law 8.5.2: qualsiasi carta della mano
+        if !self.players[player].hand.is_empty() {
+            buttons.push(Button::Mobilize);
+        }
+        if !self.train_cards(player).is_empty() {
+            buttons.push(Button::Train);
+        }
+        buttons
+    }
+
+    /// Law 8.5.2: la carta passa dalla mano ai Sostenitori (8.2.3.I: oltre il limite, scartata).
+    pub(crate) fn mobilize(&mut self, player: usize, card: CardId) {
+        self.players[player].hand.retain(|&c| c != card);
+        self.gain_supporter(player, card);
+    }
+
+    /// Law 8.5.3: carte della mano del seme di una radura con una Base (uccelli jolly, 2.1.1);
+    /// serve un guerriero nella riserva da far diventare ufficiale.
+    pub(crate) fn train_cards(&self, player: usize) -> Vec<CardId> {
+        if self.alliance_warrior_supply(player) == 0 {
+            return Vec::new();
+        }
+        let base_suits: Vec<Suit> = (0..self.board.len())
+            .filter(|&c| self.board[c].buildings_of(player) > 0)
+            .filter_map(|c| self.map.clearings[c].suit)
+            .collect();
+        self.players[player]
+            .hand
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let s = self.cards.cards[usize::from(id)].suit;
+                !base_suits.is_empty() && (s == Suit::Bird || base_suits.contains(&s))
+            })
+            .collect()
+    }
+
+    /// Law 8.5.3: spendi la carta, un guerriero della riserva diventa ufficiale.
+    pub(crate) fn train(&mut self, player: usize, card: CardId) {
+        self.play_card(player, card);
+        self.alliance_mut(player).officers += 1;
+    }
+
     /// Law 8.6.2: una carta più una per ogni bonus scoperto (uno per Base sulla mappa).
     pub(crate) fn alliance_evening_draw(&self, player: usize) -> u8 {
         1 + self.bases_on_map(player) as u8
@@ -262,8 +312,9 @@ pub(crate) mod tests {
     use crate::cards::{CardDb, CardId};
     use crate::factions::Faction;
     use crate::map::{Map, Suit};
+    use crate::state::Button;
     use crate::state::{Action, Config, GameState, Pending, Step};
-    use crate::testutil::{clear_hand, give};
+    use crate::testutil::{clear_hand, give, place_buildings};
 
     /// Marquise, Eyrie e Alleanza su Autunno, mazzo mescolato, in attesa del setup.
     pub(crate) fn three_factions() -> GameState {
@@ -495,6 +546,61 @@ pub(crate) mod tests {
             g.legal_actions(),
             vec![Action::Clearing(0), Action::Clearing(5), Action::Pass]
         );
+    }
+
+    fn base(g: &mut GameState, clearing: usize, suit: Suit) {
+        place_buildings(g, clearing, 2, BuildingKind::Base(suit), 1);
+    }
+
+    #[test]
+    fn daylight_crafts_with_sympathy_tokens() {
+        // Law 8.5.1, 4.1.1: un segnalino Simpatia volpe paga un costo volpe
+        let mut g = bare();
+        clear_hand(&mut g, 2);
+        let anvil = give(&mut g, 2, "fox_anvil");
+        g.current = 2;
+        assert!(g.craftable(2).is_empty());
+        sympathy(&mut g, 0);
+        assert_eq!(g.craftable(2), vec![anvil]);
+        assert_eq!(
+            g.daylight_buttons(2),
+            vec![Button::EndDaylight, Button::Craft, Button::Mobilize]
+        );
+    }
+
+    #[test]
+    fn mobilize_moves_a_card_from_hand_to_supporters() {
+        // Law 8.5.2
+        let mut g = bare();
+        clear_hand(&mut g, 2);
+        let anvil = give(&mut g, 2, "fox_anvil");
+        g.start(Step::Mobilize { player: 2 });
+        assert_eq!(g.legal_actions(), vec![Action::Card(anvil)]);
+        g.apply(Action::Card(anvil)).unwrap();
+        assert!(g.hand(2).is_empty());
+        assert_eq!(g.supporters(2), &[anvil]);
+    }
+
+    #[test]
+    fn train_spends_a_card_matching_a_base_for_an_officer() {
+        // Law 8.5.3: senza Basi niente Addestramento; uccelli jolly (2.1.1)
+        let mut g = bare();
+        clear_hand(&mut g, 2);
+        let fox = give(&mut g, 2, "fox_anvil");
+        let mouse = give(&mut g, 2, "mouse_sword");
+        let bird = give(&mut g, 2, "bird_armorers");
+        assert!(g.train_cards(2).is_empty());
+        base(&mut g, 4, Suit::Mouse);
+        assert_eq!(g.train_cards(2), vec![mouse, bird]);
+        g.start(Step::Train { player: 2 });
+        g.apply(Action::Card(mouse)).unwrap();
+        assert_eq!(g.officers(2), 1);
+        assert_eq!(g.hand(2), &[fox, bird]);
+        assert!(g.discard().ends_with(&[mouse]));
+        // ufficiali dalla riserva: senza guerrieri nella riserva niente Addestramento
+        g.board[4].warriors[2] = 9;
+        assert_eq!(g.alliance_warrior_supply(2), 0);
+        assert!(g.train_cards(2).is_empty());
     }
 
     #[test]
