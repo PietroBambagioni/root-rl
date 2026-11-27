@@ -119,11 +119,17 @@ pub enum Button {
     Mobilize,
     /// Law 8.5.3: Addestramento.
     Train,
+    /// Law 8.6.1: fine delle Operazioni Militari.
+    EndOperations,
+    /// Law 8.6.1.I: un movimento.
+    Move,
+    /// Law 8.6.1.IV: Organizzare.
+    Organize,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 19] = [
+    pub const ALL: [Button; 22] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -143,6 +149,9 @@ impl Button {
         Button::Codebreakers,
         Button::Mobilize,
         Button::Train,
+        Button::EndOperations,
+        Button::Move,
+        Button::Organize,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -478,6 +487,23 @@ pub(crate) enum Step {
     Train {
         player: usize,
     },
+    /// Law 8.6.1: Operazioni Militari, ne restano `left`.
+    MilitaryOperations {
+        player: usize,
+        left: u8,
+    },
+    /// Law 8.6.1.III: radura con una Base in cui reclutare.
+    AllianceRecruit {
+        player: usize,
+    },
+    /// Law 8.6.1.IV: radura da organizzare.
+    Organize {
+        player: usize,
+    },
+    /// Law 8.6.2: pesca della Sera, contata a operazioni finite (automatico).
+    AllianceDraw {
+        player: usize,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -489,7 +515,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 64;
+    pub(crate) const KINDS: usize = 68;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -560,6 +586,10 @@ impl Step {
             Step::SpendSupporters { clearing, .. } => (61, [Some(*clearing), None]),
             Step::Mobilize { .. } => (62, [None, None]),
             Step::Train { .. } => (63, [None, None]),
+            Step::MilitaryOperations { .. } => (64, [None, None]),
+            Step::AllianceRecruit { .. } => (65, [None, None]),
+            Step::Organize { .. } => (66, [None, None]),
+            Step::AllianceDraw { .. } => (67, [None, None]),
         }
     }
 }
@@ -870,6 +900,9 @@ impl GameState {
                     Button::TaxCollector => self.stack.push(Step::TaxCollector { player }),
                     Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
                         unreachable!("bottone dell'Alba nel menu del Giorno")
+                    }
+                    Button::EndOperations | Button::Move | Button::Organize => {
+                        unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
                     }
                     Button::ActivateDominance => {
                         self.stack.push(Step::ActivateDominance { player });
@@ -1340,6 +1373,30 @@ impl GameState {
                     });
                 }
             }
+            (Some(Step::MilitaryOperations { player, left }), Action::Button(i)) => {
+                let button = self.military_operations(player)[i];
+                if button != Button::EndOperations {
+                    self.stack.push(Step::MilitaryOperations {
+                        player,
+                        left: left - 1,
+                    });
+                }
+                match button {
+                    Button::EndOperations => {}
+                    Button::Move => self.stack.push(Step::MoveOrigin {
+                        player,
+                        optional: false,
+                    }),
+                    Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
+                    Button::Recruit => self.stack.push(Step::AllianceRecruit { player }),
+                    Button::Organize => self.stack.push(Step::Organize { player }),
+                    _ => unreachable!("bottone fuori dalle Operazioni Militari"),
+                }
+            }
+            (Some(Step::AllianceRecruit { player }), Action::Clearing(c)) => {
+                self.board[c].warriors[player] += 1;
+            }
+            (Some(Step::Organize { player }), Action::Clearing(c)) => self.organize(player, c),
             (Some(Step::Mobilize { player }), Action::Card(card)) => self.mobilize(player, card),
             (Some(Step::Train { player }), Action::Card(card)) => self.train(player, card),
             (Some(Step::DiscardDown { player }), Action::Card(card)) => {
@@ -1907,6 +1964,34 @@ impl GameState {
                         }
                     }
                 }
+                Step::MilitaryOperations { player, left } => {
+                    let menu = self.military_operations(player);
+                    if left == 0 || menu.len() == 1 {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Buttons(menu),
+                        };
+                    }
+                }
+                Step::AllianceDraw { player } => {
+                    self.stack.pop();
+                    let n = self.alliance_evening_draw(player);
+                    self.stack.push(Step::Draw { player, n });
+                }
+                Step::AllianceRecruit { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.alliance_recruit_options(player)),
+                    };
+                }
+                Step::Organize { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.organize_options(player)),
+                    };
+                }
                 Step::Mobilize { player } => {
                     return Pending::Decision {
                         player,
@@ -2113,10 +2198,14 @@ impl GameState {
                             .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
                     }
                     if self.players[player].faction == Faction::Alliance {
-                        // Law 8.6.2: pesca e scarto fino a cinque
-                        let n = self.alliance_evening_draw(player);
-                        self.stack
-                            .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                        // Law 8.6: Operazioni Militari, poi pesca e scarto fino a cinque. La
+                        // pesca si conta dopo le operazioni (le Basi possono cambiare)
+                        let left = self.officers(player);
+                        self.stack.extend([
+                            Step::DiscardDown { player },
+                            Step::AllianceDraw { player },
+                            Step::MilitaryOperations { player, left },
+                        ]);
                     }
                 }
                 Step::Daylight => {

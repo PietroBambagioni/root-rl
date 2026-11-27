@@ -298,6 +298,52 @@ impl GameState {
         self.alliance_mut(player).officers += 1;
     }
 
+    /// Law 8.6.1: Operazioni Militari, una per ufficiale. La prima chiude le operazioni.
+    pub(crate) fn military_operations(&self, player: usize) -> Vec<Button> {
+        let mut buttons = vec![Button::EndOperations];
+        if self.can_move(player) {
+            buttons.push(Button::Move);
+        }
+        if self.can_battle(player) {
+            buttons.push(Button::Battle);
+        }
+        if !self.alliance_recruit_options(player).is_empty() {
+            buttons.push(Button::Recruit);
+        }
+        if !self.organize_options(player).is_empty() {
+            buttons.push(Button::Organize);
+        }
+        buttons
+    }
+
+    /// Law 8.6.1.III: radure con una Base, se c'è un guerriero nella riserva.
+    pub(crate) fn alliance_recruit_options(&self, player: usize) -> Vec<usize> {
+        if self.alliance_warrior_supply(player) == 0 {
+            return Vec::new();
+        }
+        (0..self.board.len())
+            .filter(|&c| self.board[c].buildings_of(player) > 0 && self.can_place(player, c))
+            .collect()
+    }
+
+    /// Law 8.6.1.IV: radure non simpatetiche con un guerriero dell'Alleanza, dove si può
+    /// piazzare un segnalino (8.2.5.I, 6.2.2) e ne resta uno sulla plancia.
+    pub(crate) fn organize_options(&self, player: usize) -> Vec<usize> {
+        if self.sympathy_on_map(player) >= SYMPATHY {
+            return Vec::new();
+        }
+        (0..self.board.len())
+            .filter(|&c| self.board[c].warriors[player] > 0)
+            .filter(|&c| !self.sympathetic(player, c) && self.can_place(player, c))
+            .collect()
+    }
+
+    /// Law 8.6.1.IV: il guerriero torna nella riserva, al suo posto un segnalino Simpatia.
+    pub(crate) fn organize(&mut self, player: usize, clearing: usize) {
+        self.board[clearing].warriors[player] -= 1;
+        self.place_sympathy(player, clearing);
+    }
+
     /// Law 8.6.2: una carta più una per ogni bonus scoperto (uno per Base sulla mappa).
     pub(crate) fn alliance_evening_draw(&self, player: usize) -> u8 {
         1 + self.bases_on_map(player) as u8
@@ -601,6 +647,71 @@ pub(crate) mod tests {
         g.board[4].warriors[2] = 9;
         assert_eq!(g.alliance_warrior_supply(2), 0);
         assert!(g.train_cards(2).is_empty());
+    }
+
+    fn press(g: &mut GameState, button: Button) {
+        let Pending::Decision {
+            question: crate::state::Question::Buttons(b),
+            ..
+        } = g.pending()
+        else {
+            panic!("nessun menu: {:?}", g.pending());
+        };
+        let i = b.iter().position(|&x| x == button).unwrap();
+        g.apply(Action::Button(i)).unwrap();
+    }
+
+    #[test]
+    fn evening_takes_one_military_operation_per_officer() {
+        // Law 8.6.1 (Autunno: in 9, topo, un guerriero della Marquise)
+        let mut g = bare();
+        base(&mut g, 9, Suit::Mouse);
+        g.board[9].warriors[2] = 2;
+        g.alliance_mut(2).officers = 2;
+        let hand = g.hand(2).len();
+        let vp = g.vp(2);
+        g.current = 2;
+        g.start(Step::Evening);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: crate::state::Question::Buttons(vec![
+                    Button::EndOperations,
+                    Button::Move,
+                    Button::Battle,
+                    Button::Recruit,
+                    Button::Organize
+                ])
+            }
+        );
+        // Law 8.6.1.III: un guerriero in una radura con una Base
+        press(&mut g, Button::Recruit);
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(9)]);
+        g.apply(Action::Clearing(9)).unwrap();
+        assert_eq!(g.board()[9].warriors[2], 3);
+        // Law 8.6.1.IV: un guerriero lascia il posto a un segnalino Simpatia, con i punti
+        press(&mut g, Button::Organize);
+        g.apply(Action::Clearing(9)).unwrap();
+        assert_eq!(g.board()[9].warriors[2], 2);
+        assert!(g.sympathetic(2, 9));
+        assert_eq!(g.vp(2), vp + 1);
+        // due ufficiali, due operazioni; Law 8.6.2: pesca 1 + 1 per la Base; la Sera è finita (si
+        // torna al passo sotto, avviato a mano)
+        assert_eq!(g.hand(2).len(), hand + 2);
+        assert_eq!(g.stack.last(), Some(&Step::Daylight));
+    }
+
+    #[test]
+    fn evening_without_officers_only_draws() {
+        let mut g = bare();
+        base(&mut g, 9, Suit::Mouse);
+        g.board[9].warriors[2] = 2;
+        let hand = g.hand(2).len();
+        g.current = 2;
+        g.start(Step::Evening);
+        assert_eq!(g.hand(2).len(), hand + 2);
+        assert_eq!(g.stack.last(), Some(&Step::Daylight));
     }
 
     #[test]
