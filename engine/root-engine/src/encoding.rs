@@ -69,7 +69,7 @@ const CARD: usize = PIECE + PIECES.len();
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 3;
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (3 + BUILDINGS + TOKENS) + 1 + 3;
 
 /// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
 /// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
@@ -91,6 +91,7 @@ pub fn clearing_feature_names() -> Vec<String> {
     for rel in 0..MAX_PLAYERS {
         names.push(format!("p{rel}:warriors"));
         names.push(format!("p{rel}:ruler"));
+        names.push(format!("p{rel}:crafters_used"));
         names.extend(BUILDING_KINDS.map(|k| format!("p{rel}:building:{k:?}")));
         names.extend(TOKEN_KINDS.map(|k| format!("p{rel}:token:{k:?}")));
     }
@@ -199,9 +200,9 @@ impl GameState {
             + Item::COUNT
             + SUITS
             + MAX_PLAYERS
-            + 5
+            + 11
             + QUESTIONS
-            + Step::KINDS
+            + 2 * Step::KINDS
             + Self::step_features(k)
     }
 
@@ -218,6 +219,7 @@ impl GameState {
             + STEP_FLAGS
             + 2
             + BATTLE_MODS
+            + 2 * MAX_PLAYERS
     }
 
     pub fn observe(&self, viewer: usize) -> Observation {
@@ -248,12 +250,14 @@ impl GameState {
             let ruler = self.ruler(c);
             for rel in 0..MAX_PLAYERS {
                 if rel >= n {
-                    f.skip(2 + BUILDINGS + TOKENS);
+                    f.skip(3 + BUILDINGS + TOKENS);
                     continue;
                 }
                 let p = seat(rel);
                 f.push(f32::from(state.warriors[p]) / 10.0);
                 f.push(f32::from(u8::from(ruler == Some(p))));
+                // Law 4.1.1: pezzi per il crafting già usati in questo turno
+                f.push(f32::from(state.crafters_used[p]) / 3.0);
                 for kind in BUILDING_KINDS {
                     let count = state
                         .buildings
@@ -356,6 +360,18 @@ impl GameState {
         f.push(f32::from(u8::from(self.turn_state.crafted)));
         f.push(f32::from(u8::from(self.turn_state.opened_path)));
         f.push(f32::from(u8::from(self.turn_state.ferry_used)));
+        // azioni e abilità già usate nel turno (es. Law 6.5.3: Reclutamento una volta)
+        let t = &self.turn_state;
+        for used in [
+            t.acted,
+            t.recruited,
+            t.despot_scored,
+            t.tax_collected,
+            t.stood_and_delivered,
+            t.codebroken,
+        ] {
+            f.push(f32::from(u8::from(used)));
+        }
         let question = match self.pending() {
             Pending::Decision { question, .. } => Some(match question {
                 Question::Buttons(_) => 0,
@@ -373,12 +389,15 @@ impl GameState {
         };
         f.one_hot(QUESTIONS, question);
         f.one_hot(Step::KINDS, top.map(|(kind, _)| kind));
-        self.encode_step(&mut f);
+        // passi in attesa sotto la domanda (es. altri Ospedali da campo o Oltraggi da risolvere)
+        let below = self.stack.iter().rev().skip(1).map(|s| s.kind().0);
+        f.counts(Step::KINDS, below);
+        self.encode_step(&mut f, viewer);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
 
-    fn encode_step(&self, f: &mut Features) {
+    fn encode_step(&self, f: &mut Features, viewer: usize) {
         let step = self.stack.last();
         let card = match step {
             Some(
@@ -462,6 +481,35 @@ impl GameState {
                 f.push(flag(mods.defender_armorers));
             }
             _ => f.skip(2 + BATTLE_MODS),
+        }
+        // i giocatori coinvolti oltre a chi decide (es. il difensore negli effetti di battaglia)
+        let players = match step {
+            Some(Step::BattleClearing { attacker } | Step::BattleDefender { attacker, .. }) => {
+                [Some(*attacker), None]
+            }
+            Some(
+                Step::BattleAmbush {
+                    attacker, defender, ..
+                }
+                | Step::BattleFoil {
+                    attacker, defender, ..
+                }
+                | Step::BattleRoll {
+                    attacker, defender, ..
+                }
+                | Step::BattleEffects {
+                    attacker, defender, ..
+                },
+            ) => [Some(*attacker), Some(*defender)],
+            Some(Step::RemovePieces { dealer, taker, .. }) => [Some(*dealer), Some(*taker)],
+            Some(Step::StealCard { player, from }) => [Some(*player), Some(*from)],
+            Some(Step::Outrage {
+                player, alliance, ..
+            }) => [Some(*player), Some(*alliance)],
+            _ => [None, None],
+        };
+        for p in players {
+            f.one_hot(MAX_PLAYERS, p.map(|p| self.relative(viewer, p)));
         }
     }
 
@@ -603,6 +651,16 @@ mod tests {
 
     /// Il passo in cima alla pila, con le carte sostituite dalla prima carta dello stesso tipo:
     /// due carte uguali sono indistinguibili anche per chi gioca.
+    /// Ciò che chi decide deve poter distinguere: il passo, le azioni legali, le reazioni in
+    /// attesa e i contatori del turno.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        step: Option<Step>,
+        mask: Vec<u8>,
+        stack: Vec<usize>,
+        turn: crate::state::TurnState,
+    }
+
     fn top_step(g: &GameState) -> Option<Step> {
         let mut step = *g.stack.last()?;
         let kind = |c: crate::cards::CardId| g.cards.cards[usize::from(c)].kind_index;
@@ -634,22 +692,37 @@ mod tests {
                     return;
                 };
                 let player = *player;
-                let mut seen: Vec<(super::Observation, Option<Step>)> = Vec::new();
+                let mut seen: Vec<(super::Observation, Seen)> = Vec::new();
                 for a in g.legal_actions() {
                     let mut child = g.clone();
                     child.apply(a).unwrap();
+                    // il caso con un esito fisso (stesso generatore in ogni figlio), per
+                    // controllare anche i passi dopo i dadi (es. gli effetti di battaglia)
+                    for _ in 0..10 {
+                        if !matches!(child.pending(), Pending::Chance(_)) {
+                            break;
+                        }
+                        let outcome = child.sample_chance().unwrap();
+                        child.resolve_chance(outcome).unwrap();
+                    }
                     if !matches!(child.pending(), Pending::Decision { player: p, .. } if *p == player)
                     {
                         continue;
                     }
-                    let (obs, step) = (child.observe(player), top_step(&child));
+                    let obs = child.observe(player);
+                    let now = Seen {
+                        step: top_step(&child),
+                        mask: child.action_mask(),
+                        stack: child.stack.iter().map(|s| s.kind().0).collect(),
+                        turn: child.turn_state,
+                    };
                     for (o, s) in &seen {
                         if *o == obs {
-                            assert_eq!(*s, step, "stessa osservazione, passi diversi");
+                            assert_eq!(*s, now, "stessa osservazione, stati diversi");
                             checked += 1;
                         }
                     }
-                    seen.push((obs, step));
+                    seen.push((obs, now));
                 }
             });
         }
@@ -742,6 +815,26 @@ mod tests {
         let mut h = g.clone();
         place_buildings(&mut h, 4, 2, BuildingKind::Base(Suit::Mouse), 1);
         assert!(changed(&h).contains(&index("p2:building:Base(Mouse)")));
+    }
+
+    #[test]
+    fn turn_counters_and_pending_reactions_are_observed() {
+        // Law 6.5.3: Reclutamento una volta per turno; Ospedali da campo (6.2.3) ancora da risolvere
+        let g = new_game(0);
+        let mut h = g.clone();
+        h.turn_state.recruited = true;
+        assert_ne!(g.observe(0), h.observe(0));
+        let mut h = g.clone();
+        let top = h.stack.len() - 1;
+        h.stack.insert(
+            top,
+            Step::FieldHospital {
+                player: 0,
+                clearing: 0,
+                warriors: 1,
+            },
+        );
+        assert_ne!(g.observe(0), h.observe(0));
     }
 
     #[test]
