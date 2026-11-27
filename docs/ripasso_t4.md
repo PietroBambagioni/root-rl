@@ -127,3 +127,37 @@ rate scende linearmente a 0 entro l'ultima iterazione; l'Eyrie saliva ancora ver
 - Viewer: `uv run python -m tools.train_viewer checkpoints/pfsp_rs_seed0 -o viewer.html`,
   poi `open viewer.html`.
 - Valutazione contro Greedy: `rl.ppo.evaluate(model, cfg, greedy_bot, games=400)`.
+
+## 8. T4.6: la rete condivisa soffre di interferenza fra fazioni?
+
+Domanda: con una sola rete per Marquise ed Eyrie, i gradienti di una fazione disturbano l'altra?
+Due varianti opzionali di `rl/ppo.py` (tronco condiviso in entrambe; codice solo sul branch
+`feat/t4.6-faction-split`, non su `main`), contro il baseline rifatto
+col motore di `0c11ba5` (l'osservazione di T3.6 rende inutilizzabili i checkpoint vecchi):
+- `--faction-adv-norm`: vantaggi normalizzati per fazione dentro ogni minibatch;
+- `--faction-heads`: teste di azioni, radure e valore separate per fazione, scelte leggendo la
+  fazione di chi osserva dall'osservazione (`viewer_faction`).
+
+Protocollo: 1000 iterazioni, Autunno con semi casuali, ordine di turno casuale, seed 0 / 1 / 2;
+valutazione contro Greedy con 400 partite per fazione (metà da primi), seed di `evaluate`.
+
+| Variante | Checkpoint | Marquise seed 0 / 1 / 2 | Eyrie seed 0 / 1 / 2 | Eyrie media |
+|---|---|---|---|---|
+| Baseline | `latest.pt` | 100 / 99,8 / 100% | 88,0 / 93,0 / 87,2% | **89,4%** |
+| Baseline | `best.pt` | 95,0 / 100 / 100% | 90,5 / 89,8 / 89,2% | 89,8% |
+| Vantaggi per fazione | `latest.pt` | 99,5 / 100 / 100% | 85,2 / 88,5 / 87,0% | 86,9% |
+| Vantaggi per fazione | `best.pt` | 98,2 / 99,8 / 99,5% | 86,8 / 88,8 / 85,2% | 86,9% |
+| Teste per fazione | `latest.pt` | 99,5 / 99,8 / 99,5% | 85,5 / 86,5 / 88,8% | 86,9% |
+| Teste per fazione | `best.pt` | 98,5 / 97,5 / 100% | 89,5 / 89,8 / 90,0% | 89,8% |
+
+Lettura: con 400 partite l'errore standard è circa ±1,6% per misura, e fra un seed e l'altro il
+baseline varia di più (87–93%). Nessuna variante batte il baseline; le differenze stanno nel
+rumore. Le teste per fazione costano circa il 10% di tempo in più per iterazione (4,6 contro
+4,2 s con 9 run in parallelo).
+
+**Decisione**: con 2 fazioni la rete resta condivisa, flag spenti. Il limite dell'Eyrie (~87–90%
+contro Greedy) non viene dall'interferenza fra fazioni. Da rifare in T4.4, quando le fazioni
+diventano 5 o più e le loro strategie divergono di più (Vagabondo, Alleanza).
+Per rifarlo basta riportare i due flag dal branch sopra la `Policy` di T3.8 (foreste come nodi,
+adiacenza a 2 canali): `viewer_faction` legge ancora gli indici giusti finché la tupla
+`FACTIONS` di `rl/ppo.py` segue l'ordine dell'enum `Faction` del motore.
