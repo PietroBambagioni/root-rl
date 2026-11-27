@@ -158,10 +158,11 @@ impl GameState {
     /// segnalini, nell'ordine scelto da chi subisce i colpi (passo `RemovePieces`).
     fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
         let (warriors, left) = self.remove_warriors(taker, clearing, hits);
-        self.push_remove_pieces(dealer, taker, clearing, left);
+        // Law 1.5.4: prima si tolgono tutti i pezzi (`RemovePieces` in cima), poi le reazioni
         if warriors > 0 {
             self.warriors_removed(taker, clearing, warriors);
         }
+        self.push_remove_pieces(dealer, taker, clearing, left);
     }
 
     /// Edifici e segnalini del giocatore nella radura, un elemento per pezzo.

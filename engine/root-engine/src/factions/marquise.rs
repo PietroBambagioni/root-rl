@@ -713,6 +713,32 @@ mod tests {
     }
 
     #[test]
+    fn an_ambush_removing_the_keep_leaves_no_field_hospitals() {
+        // Law 4.3.1.II e 4.3.6: due colpi d'imboscata, il guerriero e poi il Mastio (Autunno 11,
+        // coniglio); Law 1.5.4: tolti tutti i pezzi, gli Ospedali (6.2.3) non hanno più Mastio
+        let mut g = set_up();
+        g.board[11].buildings.retain(|b| b.owner != 0);
+        g.board[11].tokens.retain(|t| t.kind == TokenKind::Keep);
+        g.board[11].warriors[..2].copy_from_slice(&[1, 1]);
+        let cobbler = give(&mut g, 0, "bunny_cobbler");
+        let ambush = give(&mut g, 1, "bunny_ambush");
+        g.start(Step::BattleClearing { attacker: 0 });
+        g.apply(Action::Clearing(11)).unwrap();
+        g.apply(Action::Player(1)).unwrap();
+        g.apply(Action::Card(ambush)).unwrap();
+        assert_eq!(g.keep_clearing(0), None);
+        assert_eq!(g.board()[11].warriors[0], 0);
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                player: 0,
+                question: Question::Card { .. }
+            }
+        ));
+        assert_eq!(g.hand(0), &[cobbler]);
+    }
+
+    #[test]
     fn field_hospitals_are_optional_and_need_the_keep() {
         let mut g = set_up();
         give(&mut g, 0, "fox_anvil");
