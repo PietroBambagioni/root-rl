@@ -87,7 +87,9 @@ class Policy(nn.Module):
             nn.Linear(4 * hidden, 2 * hidden), nn.ReLU(), nn.Linear(2 * hidden, 2 * hidden), nn.ReLU()
         )
         self.logits = nn.Linear(2 * hidden, n_actions)
-        self.clearing_logit = nn.Linear(3 * hidden, 1)
+        # non lineare: con uno strato lineare il contributo del tronco è uguale per tutte le radure
+        # e si cancella nel softmax, quindi la scelta della radura non dipenderebbe dalla domanda
+        self.clearing_logit = nn.Sequential(nn.Linear(3 * hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
         self.value = nn.Linear(2 * hidden, 1)
 
     def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
