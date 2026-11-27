@@ -21,10 +21,13 @@ impl GameState {
         }
     }
 
-    /// Toglie punti, senza scendere sotto zero.
+    /// Toglie punti, senza scendere sotto zero. Law 3.3.1: con un Dominio attivo il segnalino
+    /// non è sul tracciato, quindi non se ne perdono.
     pub(crate) fn lose_vp(&mut self, player: usize, vp: u32) {
         let p = &mut self.players[player];
-        p.vp = p.vp.saturating_sub(vp);
+        if p.dominance.is_none() {
+            p.vp = p.vp.saturating_sub(vp);
+        }
     }
 
     /// Law 3.1 e 3.1.1: chi ha almeno 30 punti; a parità vince il più vicino in senso orario
@@ -198,6 +201,17 @@ mod tests {
         g.score(0, 2);
         assert_eq!(g.vp(0), 31);
         assert_eq!(g.points_winner(), None);
+    }
+
+    #[test]
+    fn an_active_dominance_neither_scores_nor_loses_points() {
+        // Law 3.3.1: il segnalino lascia il tracciato (es. niente punti persi nel Tumulto, 7.7.1)
+        let mut g = game(3);
+        g.players[0].vp = 12;
+        g.players[0].dominance = Some(card(&g, "fox_dominance"));
+        g.score(0, 2);
+        g.lose_vp(0, 3);
+        assert_eq!(g.vp(0), 12);
     }
 
     #[test]
