@@ -115,7 +115,8 @@ const MAX_SKIPPED: usize = 2;
 
 struct Miss {
     closest: Projection,
-    ended: Option<usize>,
+    /// Vincitori delle partite finite incontrate nella ricerca, anche oltre `SLACK`.
+    ended: Vec<usize>,
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -440,13 +441,13 @@ fn search(
         .collect();
     let limit = level.iter().map(|(d, _)| *d).min().unwrap_or(0) + SLACK;
     let mut best = level[0].clone();
-    let mut ended = None;
+    let mut ended = Vec::new();
     let mut explored = 0;
     for _ in 0..=MAX_DEPTH {
         let mut found: Vec<Node> = Vec::new();
         for (d, n) in &level {
             if let Pending::GameOver { winner } = n.game.pending() {
-                ended.get_or_insert(*winner);
+                ended.push(*winner);
             }
             if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
                 found.push(n.clone());
@@ -460,6 +461,9 @@ fn search(
         for (_, n) in &level {
             for next in successors(n, shuffles) {
                 let d = distance(&next.game.project(), target);
+                if let Pending::GameOver { winner } = next.game.pending() {
+                    ended.push(*winner);
+                }
                 if d < best.0 {
                     best = (d, next.clone());
                 }
@@ -562,7 +566,7 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
                     // Law 3.1: il motore chiude appena si arriva a 30, il gioco finisce prima
                     // l'azione in corso; i punti successivi non contano se il vincitore è lo
                     // stesso
-                    _ if miss.ended.is_some() && miss.ended == r.winner => return Ok(skipped),
+                    _ if r.winner.is_some_and(|w| miss.ended.contains(&w)) => return Ok(skipped),
                     _ => {
                         return Err(format!(
                             "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
@@ -706,6 +710,65 @@ mod tests {
         assert_eq!(distance(&engine, &oracle), 0);
         oracle.discard.pop();
         assert_ne!(distance(&engine, &oracle), 0);
+    }
+
+    #[test]
+    fn an_engine_end_past_the_slack_is_still_seen() {
+        // 95d425f6: dal punto di partenza la Marquise vince in rami vicini al bersaglio,
+        // l'Eyrie (il vincitore dell'oracolo) solo in un ramo oltre `SLACK`, che va registrato
+        for seed in 0..20 {
+            let r = record_random_game(seed);
+            let map = Map::from_json(&data("maps/fall.json")).unwrap();
+            let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+            let config = Config {
+                factions: vec![Faction::Eyrie, Faction::Marquise],
+                seed,
+                random_suits: false,
+            };
+            let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
+            let mut pick = Rng::new(seed);
+            let mut before = None;
+            let winner = loop {
+                match g.pending().clone() {
+                    Pending::Chance(_) => {
+                        let outcome = g.sample_chance().unwrap();
+                        g.resolve_chance(outcome).unwrap();
+                        continue;
+                    }
+                    Pending::GameOver { winner } => break winner,
+                    Pending::Decision { .. } => {}
+                }
+                before = Some(g.clone());
+                let actions = g.legal_actions();
+                g.apply(actions[pick.below(actions.len() as u64) as usize])
+                    .unwrap();
+            };
+            let start = before.unwrap();
+            // bersaglio: lo stato prima della fine, con i punti del vincitore allontanati
+            let mut target = start.project();
+            target.vp[winner] -= 1;
+            let limit = distance(&start.project(), &target) + SLACK;
+            if distance(&g.project(), &target) <= limit {
+                continue;
+            }
+            let shuffles: Vec<Vec<String>> = std::iter::once(r.deck.clone())
+                .chain(r.refills.iter().cloned())
+                .collect();
+            let starts = vec![Node {
+                game: start,
+                shuffle: shuffles.len(),
+            }];
+            let Err(miss) = search(starts, &target, &shuffles) else {
+                panic!("seed {seed}: bersaglio raggiunto");
+            };
+            assert!(
+                miss.ended.contains(&winner),
+                "seed {seed}: {:?}",
+                miss.ended
+            );
+            return;
+        }
+        panic!("nessuna partita con la fine oltre SLACK");
     }
 
     #[test]
