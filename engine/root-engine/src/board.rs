@@ -1,5 +1,7 @@
 //! Pezzi in una radura e governo (Law 2.5).
 
+use crate::map::Suit;
+
 /// Massimo numero di giocatori (Law 5.1.1, gioco base).
 pub const MAX_PLAYERS: usize = 5;
 /// Radure per mappa (tutte le mappe ne hanno 12).
@@ -12,6 +14,8 @@ pub enum BuildingKind {
     Workshop,
     Recruiter,
     Roost,
+    /// Law 8.2: Base dell'Alleanza, una per seme (volpe, coniglio, topo).
+    Base(Suit),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +29,8 @@ pub struct Building {
 pub enum TokenKind {
     Keep,
     Wood,
+    /// Law 8.2.5: segnalino Simpatia dell'Alleanza.
+    Sympathy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -14,20 +14,34 @@ use crate::state::{Action, Button, GameState, Pending, Question, Step};
 /// Numeri che si possono chiedere: da 0 a 25 (i guerrieri della Marquise).
 pub const MAX_NUMBER: u32 = 25;
 
-const PIECES: [Piece; 6] = [
-    Piece::Building(BuildingKind::Sawmill),
-    Piece::Building(BuildingKind::Workshop),
-    Piece::Building(BuildingKind::Recruiter),
-    Piece::Building(BuildingKind::Roost),
-    Piece::Token(TokenKind::Keep),
-    Piece::Token(TokenKind::Wood),
+const BUILDING_KINDS: [BuildingKind; 7] = [
+    BuildingKind::Sawmill,
+    BuildingKind::Workshop,
+    BuildingKind::Recruiter,
+    BuildingKind::Roost,
+    BuildingKind::Base(Suit::Fox),
+    BuildingKind::Base(Suit::Rabbit),
+    BuildingKind::Base(Suit::Mouse),
 ];
-const BUILDINGS: usize = 4;
-const TOKENS: usize = 2;
+const TOKEN_KINDS: [TokenKind; 3] = [TokenKind::Keep, TokenKind::Wood, TokenKind::Sympathy];
+const PIECES: [Piece; 10] = [
+    Piece::Building(BUILDING_KINDS[0]),
+    Piece::Building(BUILDING_KINDS[1]),
+    Piece::Building(BUILDING_KINDS[2]),
+    Piece::Building(BUILDING_KINDS[3]),
+    Piece::Building(BUILDING_KINDS[4]),
+    Piece::Building(BUILDING_KINDS[5]),
+    Piece::Building(BUILDING_KINDS[6]),
+    Piece::Token(TOKEN_KINDS[0]),
+    Piece::Token(TOKEN_KINDS[1]),
+    Piece::Token(TOKEN_KINDS[2]),
+];
+const BUILDINGS: usize = BUILDING_KINDS.len();
+const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
-const FACTIONS: usize = 3;
+const FACTIONS: usize = 4;
 const QUESTIONS: usize = 10;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
@@ -203,19 +217,14 @@ impl GameState {
                 let p = seat(rel);
                 f.push(f32::from(state.warriors[p]) / 10.0);
                 f.push(f32::from(u8::from(ruler == Some(p))));
-                for kind in [
-                    BuildingKind::Sawmill,
-                    BuildingKind::Workshop,
-                    BuildingKind::Recruiter,
-                    BuildingKind::Roost,
-                ] {
+                for kind in BUILDING_KINDS {
                     let count = state
                         .buildings
                         .iter()
                         .filter(|b| b.owner == p && b.kind == kind);
                     f.push(count.count() as f32);
                 }
-                for kind in [TokenKind::Keep, TokenKind::Wood] {
+                for kind in TOKEN_KINDS {
                     let count = state
                         .tokens
                         .iter()

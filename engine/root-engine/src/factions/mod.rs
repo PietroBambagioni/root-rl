@@ -1,9 +1,11 @@
 //! Fazioni ai seggi. Le regole di ciascuna sono nei passi della pila (`state.rs`) e nei moduli
 //! della fazione; qui solo le proprietà che servono alle regole comuni.
 
-use crate::board::BuildingKind;
+use crate::board::{BuildingKind, Piece, TokenKind};
+use alliance::AllianceState;
 use eyrie::EyrieState;
 
+pub(crate) mod alliance;
 pub(crate) mod eyrie;
 pub(crate) mod marquise;
 
@@ -13,12 +15,14 @@ pub(crate) enum FactionState {
     /// Tutto lo stato è sulla mappa (Marquise, Generic).
     Board,
     Eyrie(EyrieState),
+    Alliance(AllianceState),
 }
 
 impl FactionState {
     pub(crate) fn new(faction: Faction) -> Self {
         match faction {
             Faction::Eyrie => FactionState::Eyrie(EyrieState::new()),
+            Faction::Alliance => FactionState::Alliance(AllianceState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -26,7 +30,14 @@ impl FactionState {
     pub(crate) fn eyrie(&self) -> Option<&EyrieState> {
         match self {
             FactionState::Eyrie(e) => Some(e),
-            FactionState::Board => None,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn alliance(&self) -> Option<&AllianceState> {
+        match self {
+            FactionState::Alliance(a) => Some(a),
+            _ => None,
         }
     }
 }
@@ -35,6 +46,7 @@ impl FactionState {
 pub enum Faction {
     Marquise,
     Eyrie,
+    Alliance,
     /// Solo per i test delle regole comuni: nessun setup né azioni di fazione; le officine
     /// fanno da pezzi di crafting. Non usarla in partite vere.
     Generic,
@@ -42,11 +54,13 @@ pub enum Faction {
 
 impl Faction {
     /// Law 4.1.1: il pezzo di crafting della fazione (sezione Crafting della sua scheda).
-    pub(crate) fn crafting_piece(self) -> BuildingKind {
+    pub(crate) fn crafting_piece(self) -> Piece {
         match self {
-            Faction::Marquise | Faction::Generic => BuildingKind::Workshop,
+            Faction::Marquise | Faction::Generic => Piece::Building(BuildingKind::Workshop),
             // Law 7.2.1
-            Faction::Eyrie => BuildingKind::Roost,
+            Faction::Eyrie => Piece::Building(BuildingKind::Roost),
+            // Law 8.2.1
+            Faction::Alliance => Piece::Token(TokenKind::Sympathy),
         }
     }
 
@@ -54,7 +68,7 @@ impl Faction {
     pub(crate) fn daylight_actions(self) -> u8 {
         match self {
             Faction::Marquise => 3,
-            Faction::Eyrie | Faction::Generic => 0,
+            Faction::Eyrie | Faction::Alliance | Faction::Generic => 0,
         }
     }
 
@@ -64,6 +78,7 @@ impl Faction {
         match self {
             Faction::Marquise => Some('A'),
             Faction::Eyrie => Some('B'),
+            Faction::Alliance => Some('C'),
             Faction::Generic => None,
         }
     }

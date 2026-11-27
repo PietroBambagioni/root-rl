@@ -3,6 +3,7 @@
 //! preciso si pagano da soli: tra pezzi dello stesso seme la scelta non cambia nulla.
 //! Gli effetti delle singole carte (Favori, permanenti) arrivano con le fazioni (T3.3+).
 
+use crate::board::Piece;
 use crate::cards::{Card, CardId, CraftEffect};
 use crate::factions::eyrie::Leader;
 use crate::factions::Faction;
@@ -13,12 +14,18 @@ impl GameState {
     /// Pezzi di crafting non ancora attivati in questo turno, per radura.
     fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
         let c = &self.board[clearing];
-        let piece = self.players[player].faction.crafting_piece();
-        let pieces = c
-            .buildings
-            .iter()
-            .filter(|b| b.owner == player && b.kind == piece)
-            .count() as u8;
+        let pieces = match self.players[player].faction.crafting_piece() {
+            Piece::Building(kind) => c
+                .buildings
+                .iter()
+                .filter(|b| b.owner == player && b.kind == kind)
+                .count(),
+            Piece::Token(kind) => c
+                .tokens
+                .iter()
+                .filter(|t| t.owner == player && t.kind == kind)
+                .count(),
+        } as u8;
         pieces.saturating_sub(c.crafters_used[player])
     }
 

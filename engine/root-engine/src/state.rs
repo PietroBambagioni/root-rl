@@ -11,7 +11,7 @@ use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
-use crate::factions::marquise;
+use crate::factions::{alliance, marquise};
 use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
 use crate::rng::Rng;
@@ -435,6 +435,11 @@ pub(crate) enum Step {
     EyrieNewRoost {
         player: usize,
     },
+    /// Come `Draw`, ma le carte vanno nei Sostenitori dell'Alleanza (Law 8.3.4, 8.2.6).
+    SupporterDraw {
+        player: usize,
+        n: u8,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -446,7 +451,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 56;
+    pub(crate) const KINDS: usize = 57;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -509,6 +514,7 @@ impl Step {
             Step::OpenPathTo { from, .. } => (53, [Some(*from), None]),
             Step::OpenPathCard { from, to, .. } => (54, [Some(*from), Some(*to)]),
             Step::Codebreakers { .. } => (55, [None, None]),
+            Step::SupporterDraw { .. } => (56, [None, None]),
         }
     }
 }
@@ -1621,6 +1627,11 @@ impl GameState {
                         self.stack.push(match self.players[player].faction {
                             Faction::Marquise => Step::MarquiseKeep { player },
                             Faction::Eyrie => Step::EyrieCorner { player },
+                            // Law 8.3.4: tre carte coperte nei Sostenitori
+                            Faction::Alliance => Step::SupporterDraw {
+                                player,
+                                n: alliance::STARTING_SUPPORTERS,
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -1790,6 +1801,22 @@ impl GameState {
                         }
                     }
                 }
+                Step::SupporterDraw { player, n } => {
+                    if n == 0 || (self.deck.is_empty() && self.discard.is_empty()) {
+                        self.stack.pop();
+                    } else if self.deck.is_empty() {
+                        self.reshuffle();
+                    } else {
+                        let card = self.deck.remove(0);
+                        self.stack.pop();
+                        self.stack.push(Step::SupporterDraw { player, n: n - 1 });
+                        self.gain_supporter(player, card);
+                        if self.deck.is_empty() && !self.discard.is_empty() {
+                            // Law 2.1: il rimescolamento è immediato
+                            self.reshuffle();
+                        }
+                    }
+                }
                 Step::DiscardDown { player } => {
                     if self.players[player].hand.len() <= HAND_LIMIT {
                         self.stack.pop();
@@ -1918,6 +1945,12 @@ impl GameState {
                         let vp = self.roost_vp(player);
                         self.score(player, vp);
                         let n = self.eyrie_evening_draw(player);
+                        self.stack
+                            .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                    }
+                    if self.players[player].faction == Faction::Alliance {
+                        // Law 8.6.2: pesca e scarto fino a cinque
+                        let n = self.alliance_evening_draw(player);
                         self.stack
                             .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
                     }
