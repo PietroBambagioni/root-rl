@@ -11,7 +11,7 @@ use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
-use crate::factions::vagabond::{self, Character, QuestId};
+use crate::factions::vagabond::{self, Character, ItemState, QuestId};
 use crate::factions::{alliance, marquise};
 use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
@@ -81,6 +81,8 @@ pub enum Question {
     },
     /// Scegli il personaggio del Vagabondo (Law 9.3.1).
     Character(Vec<Character>),
+    /// Scegli un oggetto del Vagabondo, per tipo e stato.
+    Item(Vec<(Item, ItemState)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +176,7 @@ pub enum Action {
     Piece(Piece),
     Card(CardId),
     Character(Character),
+    Item(Item, ItemState),
     /// Rinuncia a una scelta facoltativa.
     Pass,
 }
@@ -441,6 +444,19 @@ pub(crate) enum Step {
     ShuffleQuests,
     /// Law 9.3.4: oggetti sotto le rovine (evento casuale).
     RuinItems,
+    /// Law 9.4.1: oggetti ancora da scoprire nel Refresh.
+    VagabondRefresh {
+        player: usize,
+        left: u8,
+    },
+    /// Law 9.4.2: lo Slip, facoltativo.
+    VagabondSlip {
+        player: usize,
+    },
+    /// Law 9.6.4: oggetti oltre il limite da togliere.
+    VagabondCapacity {
+        player: usize,
+    },
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -557,7 +573,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 75;
+    pub(crate) const KINDS: usize = 78;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -639,6 +655,9 @@ impl Step {
             Step::VagabondForest { .. } => (72, [None, None]),
             Step::ShuffleQuests => (73, [None, None]),
             Step::RuinItems => (74, [None, None]),
+            Step::VagabondRefresh { .. } => (75, [None, None]),
+            Step::VagabondSlip { .. } => (76, [None, None]),
+            Step::VagabondCapacity { .. } => (77, [None, None]),
         }
     }
 }
@@ -918,6 +937,10 @@ impl GameState {
                 question: Question::Character(c),
                 ..
             } => c.iter().copied().map(Action::Character).collect(),
+            Pending::Decision {
+                question: Question::Item(items),
+                ..
+            } => items.iter().map(|&(i, s)| Action::Item(i, s)).collect(),
             Pending::Chance(_) | Pending::GameOver { .. } => Vec::new(),
         }
     }
@@ -1209,6 +1232,21 @@ impl GameState {
             (Some(Step::VagabondCharacter { player }), Action::Character(c)) => {
                 self.choose_character(player, c);
                 self.stack.push(Step::VagabondForest { player });
+            }
+            (Some(Step::VagabondRefresh { player, left }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).flip_up(item, state);
+                self.stack.push(Step::VagabondRefresh {
+                    player,
+                    left: left - 1,
+                });
+            }
+            (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
+                self.vagabond_mut(player).pawn = Some(node);
+            }
+            (Some(Step::VagabondSlip { .. }), Action::Pass) => {}
+            (Some(Step::VagabondCapacity { player }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).remove_item(item, state);
+                self.stack.push(Step::VagabondCapacity { player });
             }
             (Some(Step::VagabondForest { player }), Action::Clearing(forest)) => {
                 self.vagabond_mut(player).pawn = Some(forest);
@@ -1865,6 +1903,58 @@ impl GameState {
                         question: Question::Character(vagabond::CHARACTERS.to_vec()),
                     };
                 }
+                Step::VagabondRefresh { player, left } => {
+                    let options = self.vagabond(player).exhausted_slots();
+                    let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
+                    if left == 0 || total <= left || options.len() == 1 {
+                        // Law 9.4.1: nessuna scelta, si scoprono fino a `left` oggetti
+                        self.stack.pop();
+                        let v = self.vagabond_mut(player);
+                        let mut left = left;
+                        for (item, state, n) in options {
+                            for _ in 0..n.min(left) {
+                                v.flip_up(item, state);
+                            }
+                            left -= n.min(left);
+                        }
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondSlip { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::OptionalClearing(self.slip_options(player)),
+                    };
+                }
+                Step::VagabondCapacity { player } => {
+                    let v = self.vagabond(player);
+                    let options = v.carried_slots();
+                    let carried: usize = options.iter().map(|&(_, _, n)| usize::from(n)).sum();
+                    let over = carried.saturating_sub(v.item_limit());
+                    if over == 0 {
+                        self.stack.pop();
+                    } else if options.len() == 1 {
+                        // un solo tipo di oggetto: si tolgono quelli di troppo senza chiedere
+                        self.stack.pop();
+                        let (item, state, _) = options[0];
+                        for _ in 0..over {
+                            self.vagabond_mut(player).remove_item(item, state);
+                        }
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
                 Step::VagabondForest { player } => {
                     return Pending::Decision {
                         player,
@@ -2322,6 +2412,14 @@ impl GameState {
                             Step::AllianceRevolt { player },
                         ]);
                     }
+                    if self.players[player].faction == Faction::Vagabond {
+                        // Law 9.4: Refresh, poi Slip (in pila in ordine inverso)
+                        let left = self.vagabond(player).refresh_budget();
+                        self.stack.extend([
+                            Step::VagabondSlip { player },
+                            Step::VagabondRefresh { player, left },
+                        ]);
+                    }
                     if self.players[player].faction == Faction::Eyrie {
                         // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)
                         self.stack.extend([
@@ -2353,6 +2451,20 @@ impl GameState {
                         let n = self.eyrie_evening_draw(player);
                         self.stack
                             .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                    }
+                    if self.players[player].faction == Faction::Vagabond {
+                        // Law 9.6: Riposo nella foresta, pesca una più una per X sul
+                        // tracciato, scarto fino a cinque, limite degli oggetti
+                        let v = self.vagabond_mut(player);
+                        if v.pawn.is_some_and(|node| node >= MAX_CLEARINGS) {
+                            v.rest();
+                        }
+                        let n = 1 + v.on_track(Item::Goldstack);
+                        self.stack.extend([
+                            Step::VagabondCapacity { player },
+                            Step::DiscardDown { player },
+                            Step::Draw { player, n },
+                        ]);
                     }
                     if self.players[player].faction == Faction::Alliance {
                         // Law 8.6: Operazioni Militari, poi pesca e scarto fino a cinque. La

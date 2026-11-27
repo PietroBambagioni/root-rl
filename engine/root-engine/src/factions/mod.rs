@@ -45,7 +45,6 @@ impl FactionState {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn vagabond(&self) -> Option<&VagabondState> {
         match self {
             FactionState::Vagabond(v) => Some(v),

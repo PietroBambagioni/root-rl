@@ -8,7 +8,7 @@
 use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
-use crate::factions::vagabond::CHARACTERS;
+use crate::factions::vagabond::{ItemState, CHARACTERS, ITEMS};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -43,7 +43,7 @@ const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 const FACTIONS: usize = 5;
-const QUESTIONS: usize = 11;
+const QUESTIONS: usize = 12;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
@@ -65,7 +65,8 @@ const COLUMN: usize = LEADER + LEADERS;
 const SUIT: usize = COLUMN + COLUMNS;
 const PIECE: usize = SUIT + SUITS;
 const CHARACTER: usize = PIECE + PIECES.len();
-const CARD: usize = CHARACTER + CHARACTERS.len();
+const ITEM: usize = CHARACTER + CHARACTERS.len();
+const CARD: usize = ITEM + Item::COUNT * ItemState::STATES.len();
 
 /// Primo indice delle azioni "radura" (una per nodo: radure, poi foreste), per i logit per nodo.
 pub const CLEARING_ACTIONS: usize = CLEARING;
@@ -134,6 +135,7 @@ impl GameState {
             Action::Piece(p) => PIECE + PIECES.iter().position(|&q| q == p)?,
             Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
             Action::Character(c) => CHARACTER + c as usize,
+            Action::Item(i, s) => ITEM + i as usize * ItemState::STATES.len() + s.index(),
         })
     }
 
@@ -159,6 +161,13 @@ impl GameState {
             Piece::Token(t) => format!("piece:{t:?}"),
         }));
         names.extend(CHARACTERS.iter().map(|c| format!("character:{c:?}")));
+        for item in ITEMS {
+            names.extend(
+                ["ready", "exhausted", "damaged", "damaged_exhausted"]
+                    .iter()
+                    .map(|s| format!("item:{item:?}:{s}")),
+            );
+        }
         let mut kinds = vec![String::new(); self.cards.kinds];
         for card in &self.cards.cards {
             kinds[card.kind_index] = format!("card:{}", card.kind);
@@ -365,6 +374,7 @@ impl GameState {
                 Question::Piece(_) => 8,
                 Question::Card { .. } => 9,
                 Question::Character(_) => 10,
+                Question::Item(_) => 11,
             }),
             _ => None,
         };

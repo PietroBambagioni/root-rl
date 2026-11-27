@@ -35,7 +35,7 @@ def test_greedy_priority_from_action_names_matches_the_old_indices() -> None:
     added = {"button:OpenPath", "button:Codebreakers", "button:Mobilize", "button:Train",
              "button:EndOperations", "button:Move", "button:Organize",
              "piece:Base(Fox)", "piece:Base(Rabbit)", "piece:Base(Mouse)", "piece:Sympathy"}
-    kept = [i for i, n in enumerate(game.action_names) if n not in added and not n.startswith(("forest:", "character:"))]
+    kept = [i for i, n in enumerate(game.action_names) if n not in added and not n.startswith(("forest:", "character:", "item:"))]
     assert len(kept) == len(old) == 119
     expected = np.empty(len(old), dtype=np.int32)
     expected[old] = np.arange(len(old))
