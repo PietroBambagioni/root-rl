@@ -3,7 +3,10 @@
 Giocatori: Random, Greedy e i checkpoint `itNNNNN.pt` di una run. Ogni checkpoint gioca contro
 Random, Greedy e i due checkpoint precedenti; ogni coppia gioca `games` partite divise in parti
 uguali tra le 4 combinazioni (fazione × chi inizia), così il vantaggio di una fazione si annulla.
-L'Elo si stima per massima verosimiglianza (modello di Bradley–Terry) con Random fissato a 0.
+L'Elo si stima per massima verosimiglianza (modello di Bradley–Terry) con Random fissato a 0, sia
+complessivo sia per fazione: in quel caso ogni giocatore ha un Elo da Marquise e uno da Eyrie, ogni
+partita confronta l'Elo di fazione dei due, e l'ancora è Random da Marquise (il vantaggio di una
+fazione finisce nei suoi Elo).
 
 Uso: uv run python -m rl.elo checkpoints/order_rs_seed0 checkpoints/order_rs_seed1 --games 20
 """
@@ -34,12 +37,12 @@ def policy_bot(model: Policy) -> Opponent:
     return act
 
 
-def match(bot_a: Opponent, bot_b: Opponent, games: int, cfg: Config, seed: int) -> float:
-    """Punteggio di `bot_a` (vittoria 1, pareggio 0,5) su `games` partite, alternando la fazione di
-    `bot_a` e chi gioca per primo."""
+def match(bot_a: Opponent, bot_b: Opponent, games: int, cfg: Config, seed: int) -> list[float]:
+    """Punteggio di `bot_a` (vittoria 1, pareggio 0,5) per fazione di `bot_a`, su `games` partite che
+    alternano la fazione di `bot_a` e chi gioca per primo (`games / 2` per fazione)."""
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
-    rng, score = np.random.default_rng(seed), 0.0
+    rng, score = np.random.default_rng(seed), [0.0] * len(FACTIONS)
     for n in range(games):
         faction_a, first = n % len(FACTIONS), (n // len(FACTIONS)) % len(FACTIONS)
         seat_a = player_of(faction_a, first)
@@ -49,7 +52,7 @@ def match(bot_a: Opponent, bot_b: Opponent, games: int, cfg: Config, seed: int) 
                 break
             g.step((bot_a if g.decider == seat_a else bot_b)(g, rng))
             g.resolve_chances()
-        score += 0.5 if g.winner is None else float(g.winner == seat_a)
+        score[faction_a] += 0.5 if g.winner is None else float(g.winner == seat_a)
     return score
 
 
@@ -88,13 +91,22 @@ def run_elo(run_dir: Path, games: int = 20, seed: int = 3 * 10**9) -> dict:
     names = ["random", "greedy"] + [p.stem for p in paths]
     bots = [random_bot, greedy_bot] + [policy_bot(m) for m, _ in models]
     pairs = [(c, j) for c in range(2, len(bots)) for j in {0, 1, c - 1, c - 2} if j < c]
-    results = [(a, b, match(bots[a], bots[b], games, cfg, seed + 1000 * k), games)
-               for k, (a, b) in enumerate(sorted(pairs))]
-    elo = fit_elo(len(bots), results)
-    iterations = [int(torch.load(p, weights_only=True)["iteration"]) for p in paths]
-    out = {"players": names, "elo": elo.round(1).tolist(), "iterations": iterations, "games_per_pair": games,
-           "spearman": spearman(np.array(iterations), elo[2:]) if len(paths) > 1 else None,
-           "results": [[names[a], names[b], s, n] for a, b, s, n in results]}
+    # punteggio di a per fazione di a, su games / 2 partite ciascuna
+    played = [(a, b, match(bots[a], bots[b], games, cfg, seed + 1000 * k)) for k, (a, b) in enumerate(sorted(pairs))]
+    half = games // len(FACTIONS)
+    elo = fit_elo(len(bots), [(a, b, sum(s), games) for a, b, s in played])
+    # giocatore (bot, fazione) = 2 * bot + fazione; in ogni partita le fazioni sono diverse
+    by_faction = fit_elo(2 * len(bots), [(2 * a + f, 2 * b + 1 - f, s[f], half)
+                                         for a, b, s in played for f in range(len(FACTIONS))])
+    by_faction = by_faction.reshape(len(bots), len(FACTIONS))
+    iterations = np.array([int(torch.load(p, weights_only=True)["iteration"]) for p in paths])
+    many = len(paths) > 1
+    out = {"players": names, "elo": elo.round(1).tolist(), "iterations": iterations.tolist(),
+           "games_per_pair": games, "spearman": spearman(iterations, elo[2:]) if many else None,
+           "elo_by_faction": by_faction.round(1).tolist(),
+           "spearman_by_faction": [spearman(iterations, by_faction[2:, f]) if many else None
+                                   for f in range(len(FACTIONS))],
+           "results": [[names[a], names[b], s] for a, b, s in played]}
     (run_dir / "elo.json").write_text(json.dumps(out, indent=1))
     return out
 
@@ -106,9 +118,11 @@ def main() -> None:
     args = parser.parse_args()
     for run in args.runs:
         out = run_elo(run, args.games)
-        print(f"{run}: Spearman(iterazione, Elo) = {out['spearman']:.2f}")
-        for name, elo in zip(out["players"], out["elo"]):
-            print(f"  {name:10s} {elo:7.0f}")
+        sm, se = out["spearman_by_faction"]
+        print(f"{run}: Spearman(iterazione, Elo) = {out['spearman']:.2f}, Marquise {sm:.2f}, Eyrie {se:.2f}")
+        print(f"  {'':10s} {'totale':>7s} {'Marquise':>9s} {'Eyrie':>7s}")
+        for name, elo, (m, e) in zip(out["players"], out["elo"], out["elo_by_faction"]):
+            print(f"  {name:10s} {elo:7.0f} {m:9.0f} {e:7.0f}")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ def test_spearman_measures_monotonic_growth():
 def test_greedy_beats_random_in_balanced_matches():
     cfg = Config()
     score = match(greedy_bot, random_bot, 8, cfg, seed=0)
-    assert 6 <= score <= 8
+    assert len(score) == 2 and all(0 <= s <= 4 for s in score) and sum(score) >= 6
 
 
 def test_tournament_on_a_run(tmp_path):
@@ -42,6 +42,17 @@ def test_tournament_on_a_run(tmp_path):
     assert out["players"] == ["random", "greedy", "it00001", "it00002", "it00003"]
     assert out["elo"][0] == 0 and out["iterations"] == [1, 2, 3]
     # ogni checkpoint contro Random, Greedy e i due precedenti
-    pairs = {(a, b) for a, b, _, _ in out["results"]}
+    pairs = {(a, b) for a, b, _ in out["results"]}
     assert ("it00003", "it00001") in pairs and ("it00003", "greedy") in pairs and len(pairs) == 2 + 3 + 4
     assert json.loads((tmp_path / "elo.json").read_text()) == out
+    # per fazione: un Elo da Marquise e uno da Eyrie per giocatore, ancora Random da Marquise
+    assert len(out["elo_by_faction"]) == 5 and out["elo_by_faction"][0][0] == 0
+    assert len(out["spearman_by_faction"]) == 2
+
+
+def test_faction_ratings_absorb_the_faction_advantage():
+    # A e B identici, ma la fazione 0 vince il 75% delle partite: l'Elo da fazione 0 è più alto,
+    # quello complessivo resta pari
+    results = [(0, 3, 750.0, 1000), (2, 1, 750.0, 1000)]  # giocatore = 2 * bot + fazione
+    elo = fit_elo(4, results)
+    assert np.isclose(elo[0] - elo[3], 191, atol=5) and np.isclose(elo[2] - elo[1], 191, atol=5)
