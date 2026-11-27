@@ -47,7 +47,10 @@ internal static class DecreeMovePatch
         if (counter != _pending) return;
         _pending = -1;
         GameCustomChoice? choice = message?.TryCast<GameCustomChoice>();
-        if (choice == null || !choice.Selection.HasValue || choice.Selection.Value != 0) return;
+        if (choice == null) return;
+        // il Nullable<int> letto via interop dà sempre 0: si legge dal JSON, come il DecisionLogger
+        string json = Canis.json.JSON.ToJSON(choice, false);
+        if (!json.Contains("\"selection\":0,") && !json.Contains("\"selection\":0}")) return;
         choice.Selection = new Il2CppSystem.Nullable<int>(1);
         Plugin.Logger.LogInfo($"DecreeMovePatch: 0 guerrieri -> 1 nella risposta {counter}");
     }
