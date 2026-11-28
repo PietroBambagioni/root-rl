@@ -430,6 +430,8 @@ impl GameState {
             let near = forest.adjacent.iter().map(|&f| MAX_CLEARINGS + f);
             forest.clearings.iter().copied().chain(near).collect()
         };
+        // Law V.6.2: mai nella radura della Terra bruciata
+        options.retain(|&n| n >= MAX_CLEARINGS || !self.board[n].scorched);
         options.sort_unstable();
         options
     }
@@ -468,7 +470,7 @@ impl GameState {
         };
         let mut to: Vec<usize> = to
             .into_iter()
-            .filter(|&c| self.boots_to_enter(player, c) <= boots)
+            .filter(|&c| self.boots_to_enter(player, c) <= boots && !self.board[c].scorched)
             .collect();
         to.sort_unstable();
         to
@@ -873,6 +875,7 @@ impl GameState {
                 Some(Character::Tinker) => !self.day_labor_cards(player).is_empty(),
                 Some(Character::Ranger) => !v.damaged_slots().is_empty(),
                 Some(Character::Harrier) => true,
+                Some(Character::Scoundrel) => self.pawn(player) < MAX_CLEARINGS,
                 _ => false,
             }
     }
@@ -906,10 +909,12 @@ impl GameState {
         cards
     }
 
-    /// Law V.8.2: ogni altra radura, anche Ostile.
+    /// Law V.8.2: ogni altra radura, anche Ostile (non quella della Terra bruciata, V.6.2).
     pub(crate) fn glide_targets(&self, player: usize) -> Vec<usize> {
         let here = self.pawn(player);
-        (0..self.board.len()).filter(|&c| c != here).collect()
+        (0..self.board.len())
+            .filter(|&c| c != here && !self.board[c].scorched)
+            .collect()
     }
 
     /// Law V.5.2: l'Arbitro nella radura della battaglia che il difensore può arruolare (non
@@ -958,6 +963,18 @@ impl GameState {
             },
             Some(Character::Tinker) => self.stack.push(Step::VagabondDayLabor { player }),
             Some(Character::Harrier) => self.stack.push(Step::VagabondGlide { player }),
+            Some(Character::Scoundrel) => {
+                // Law V.6.2: la F esaurita resta nella radura per sempre
+                let c = self.pawn(player);
+                let exhausted = ItemState {
+                    exhausted: true,
+                    damaged: false,
+                };
+                self.vagabond_mut(player)
+                    .remove_item(Item::Torch, exhausted);
+                self.board[c].scorched = true;
+                self.remove_enemy_pieces(player, c);
+            }
             Some(Character::Ranger) => {
                 // Law V.3.2: tre oggetti, o quanti sono danneggiati
                 let damaged: u8 = self
@@ -2405,6 +2422,56 @@ mod tests {
         let v = g.vagabond(2);
         assert_eq!(v.pawn, Some(10));
         assert_eq!(v.item_count(Item::Torch, EXHAUSTED), 1);
+    }
+
+    #[test]
+    fn the_scoundrel_scorched_earth_removes_every_enemy_piece() {
+        // Law V.6.2: la F resta nella radura; un punto per edificio (3.2.1), Ostili per i
+        // guerrieri tolti (9.2.9.III)
+        let mut g = set_up(Character::Scoundrel);
+        clear_hand(&mut g, 0);
+        g.board[3] = Default::default();
+        g.board[3].warriors[0] = 2;
+        g.board[3].warriors[1] = 1;
+        place_buildings(&mut g, 3, 0, BuildingKind::Sawmill, 1);
+        let vp = g.players[2].vp;
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Special);
+        let c = &g.board()[3];
+        assert_eq!((c.warriors[0], c.warriors[1]), (0, 0));
+        assert!(c.buildings.is_empty() && c.scorched);
+        assert_eq!(g.players[2].vp, vp + 1);
+        let v = g.vagabond(2);
+        assert_eq!(v.relationships[0], Relationship::Hostile);
+        assert_eq!(v.relationships[1], Relationship::Hostile);
+        assert_eq!(
+            v.ready(Item::Torch) + v.item_count(Item::Torch, EXHAUSTED),
+            0
+        );
+        assert_eq!(v.pawn, Some(3));
+    }
+
+    #[test]
+    fn nothing_enters_the_scorched_clearing() {
+        // Law V.6.2: niente si piazza o si muove nella radura; il Vagabondo può uscirne ma non
+        // tornarci
+        let mut g = set_up(Character::Scoundrel);
+        g.board[3].scorched = true;
+        g.board[0].warriors[0] = 3;
+        assert!(!g.move_destinations(0, 0).contains(&3));
+        assert!(!g.can_place(1, 3));
+        g.vagabond_mut(2).pawn = Some(3);
+        assert!(g.vagabond_moves(2).contains(&0));
+        g.vagabond_mut(2).pawn = Some(0);
+        assert!(!g.vagabond_moves(2).contains(&3));
+        assert!(!g.slip_options(2).contains(&3));
+        assert!(!g.glide_targets(2).contains(&3));
+    }
+
+    #[test]
+    fn scorched_earth_needs_a_clearing() {
+        let g = daylight(set_up(Character::Scoundrel), MAX_CLEARINGS + 3);
+        assert!(!buttons(&g).contains(&Button::Special));
     }
 
     #[test]

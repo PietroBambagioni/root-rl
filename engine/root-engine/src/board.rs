@@ -64,6 +64,8 @@ pub struct ClearingState {
     pub ruin_items: Vec<Item>,
     /// Pezzi di crafting già attivati in questo turno (Law 4.1.1: una volta per turno).
     pub crafters_used: [u8; MAX_PLAYERS],
+    /// Law V.6.2: la F della Terra bruciata; nessun pezzo vi si piazza o vi entra.
+    pub scorched: bool,
 }
 
 impl ClearingState {

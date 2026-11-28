@@ -127,11 +127,13 @@ impl GameState {
     }
 
     /// Law 6.2.2: nella radura del Mastio può piazzare pezzi solo la Marquise che lo possiede.
+    /// Law V.6.2: nella radura della Terra bruciata nessuno.
     pub(crate) fn can_place(&self, player: usize, clearing: usize) -> bool {
-        !self.board[clearing]
-            .tokens
-            .iter()
-            .any(|t| t.kind == TokenKind::Keep && t.owner != player)
+        !self.board[clearing].scorched
+            && !self.board[clearing]
+                .tokens
+                .iter()
+                .any(|t| t.kind == TokenKind::Keep && t.owner != player)
     }
 
     /// Radure d'angolo iniziali degli altri giocatori (per ora il Mastio della Marquise).

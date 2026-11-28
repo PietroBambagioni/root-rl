@@ -3,9 +3,11 @@
 use crate::state::GameState;
 
 impl GameState {
-    /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe.
+    /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe. Law V.6.2:
+    /// mai nella radura della Terra bruciata.
     pub(crate) fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
-        self.ruler(from) == Some(player) || self.ruler(to) == Some(player)
+        !self.board[to].scorched
+            && (self.ruler(from) == Some(player) || self.ruler(to) == Some(player))
     }
 
     /// Radure adiacenti (Law 2.2.1), o raggiungibili col Traghetto (Law M.3.5), verso cui il

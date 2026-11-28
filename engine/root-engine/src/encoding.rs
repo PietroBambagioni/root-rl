@@ -88,7 +88,7 @@ const CARD: usize = QUEST + QUEST_CARDS;
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 3 + 1;
+pub const CLEARING_FEATURES: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 4 + 1;
 
 /// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
 /// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
@@ -115,7 +115,17 @@ pub fn clearing_feature_names() -> Vec<String> {
         names.extend(BUILDING_KINDS.map(|k| format!("p{rel}:building:{k:?}")));
         names.extend(TOKEN_KINDS.map(|k| format!("p{rel}:token:{k:?}")));
     }
-    names.extend(["placed", "tower", "ferry", "closed_paths", "forest"].map(String::from));
+    names.extend(
+        [
+            "placed",
+            "tower",
+            "ferry",
+            "closed_paths",
+            "scorched",
+            "forest",
+        ]
+        .map(String::from),
+    );
     names
 }
 
@@ -346,6 +356,8 @@ impl GameState {
             f.push(f32::from(u8::from(self.map.ferry == Some(c))));
             let closed = self.map.closed_paths.iter().filter(|p| p.contains(&c));
             f.push(closed.count() as f32 / 2.0);
+            // Law V.6.2: la F della Terra bruciata
+            f.push(f32::from(u8::from(state.scorched)));
         }
         // Law 2.4: le righe delle foreste, segnate dall'ultima caratteristica
         for i in 0..self.map.forests.len() {
@@ -995,6 +1007,9 @@ mod tests {
             kind: TokenKind::Sympathy,
         });
         assert_eq!(changed(&h), vec![index("p2:token:Sympathy")]);
+        let mut h = g.clone();
+        h.board[4].scorched = true;
+        assert_eq!(changed(&h), vec![index("scorched")]);
         let mut h = g.clone();
         place_buildings(&mut h, 4, 2, BuildingKind::Base(Suit::Mouse), 1);
         assert!(changed(&h).contains(&index("p2:building:Base(Mouse)")));
