@@ -235,11 +235,15 @@ pub enum Chance {
     Quests {
         cards: usize,
     },
-    /// Law 9.3.4: gli oggetti "R" sotto le rovine (`ChanceOutcome::Permutation`: la rovina j, in
-    /// ordine di radura, riceve `vagabond::RUIN_ITEMS[perm[j]]`).
+    /// Law 9.3.4: gli oggetti "R" sotto le rovine, uno per rovina; con due Vagabondi due serie,
+    /// due per rovina (9.7.1). `ChanceOutcome::Permutation`: l'oggetto j, in ordine di radura,
+    /// è `vagabond::RUIN_ITEMS[perm[j] % 4]`.
     RuinItems {
-        ruins: usize,
+        items: usize,
     },
+    /// Law 9.7.1: quale dei due Vagabondi prepara per primo (`ChanceOutcome::Index`: 0 = quello
+    /// col seggio più basso).
+    FirstVagabond,
 }
 
 /// I 12 segnalini seme: 4 volpi, 4 conigli, 4 topi.
@@ -465,6 +469,11 @@ pub(crate) enum Step {
         player: usize,
     },
     /// Law 9.3.1: personaggio del Vagabondo.
+    /// Law 9.7.1: estrazione di chi dei due Vagabondi prepara per primo.
+    VagabondOrder {
+        first: usize,
+        second: usize,
+    },
     VagabondCharacter {
         player: usize,
     },
@@ -730,7 +739,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 103;
+    pub(crate) const KINDS: usize = 104;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -840,6 +849,7 @@ impl Step {
             Step::VagabondEnlist { .. } => (100, [None, None]),
             Step::VagabondInstigate { .. } => (101, [None, None]),
             Step::VagabondInstigateDefender { .. } => (102, [None, None]),
+            Step::VagabondOrder { .. } => (103, [None, None]),
         }
     }
 }
@@ -955,9 +965,15 @@ impl GameState {
         {
             return Err(EngineError::InvalidConfig);
         }
-        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test)
+        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test); Law 9.7: fino a
+        // due Vagabondi
         let f = &config.factions;
-        if (0..n).any(|i| f[i] != Faction::Generic && f[..i].contains(&f[i])) {
+        let repeated = |i: usize| match f[i] {
+            Faction::Generic => false,
+            Faction::Vagabond => f[..i].iter().filter(|&&g| g == Faction::Vagabond).count() > 1,
+            _ => f[..i].contains(&f[i]),
+        };
+        if (0..n).any(repeated) {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
@@ -1593,8 +1609,11 @@ impl GameState {
             }
             (Some(Step::VagabondForest { player }), Action::Clearing(forest)) => {
                 self.vagabond_mut(player).pawn = Some(forest);
-                // Law 9.3.3 poi 9.3.4: in pila in ordine inverso
-                self.stack.extend([Step::RuinItems, Step::ShuffleQuests]);
+                // Law 9.3.3 poi 9.3.4: in pila in ordine inverso; con due Vagabondi una volta
+                // sola, al primo (9.7.1–9.7.2)
+                if self.quests.is_empty() && self.quest_deck.is_empty() {
+                    self.stack.extend([Step::RuinItems, Step::ShuffleQuests]);
+                }
             }
             (Some(Step::DecreeAdd { player, first, .. }), Action::Card(card)) => {
                 self.stack.push(Step::DecreeAddColumn {
@@ -1967,10 +1986,13 @@ impl GameState {
                 let n = *cards as u64;
                 Ok(ChanceOutcome::Index(self.rng.below(n) as usize))
             }
+            Pending::Chance(Chance::FirstVagabond) => {
+                Ok(ChanceOutcome::Index(self.rng.below(2) as usize))
+            }
             Pending::Chance(
                 Chance::SuitMarkers { clearings: n }
                 | Chance::Quests { cards: n }
-                | Chance::RuinItems { ruins: n },
+                | Chance::RuinItems { items: n },
             ) => {
                 let n = *n;
                 Ok(ChanceOutcome::Permutation(self.rng.permutation(n)))
@@ -2030,11 +2052,25 @@ impl GameState {
                 self.deal_quests(&perm);
                 self.stack.pop();
             }
-            (Chance::RuinItems { ruins }, ChanceOutcome::Permutation(perm))
-                if is_permutation(&perm, *ruins) =>
+            (Chance::RuinItems { items }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *items) =>
             {
                 self.place_ruin_items(&perm);
                 self.stack.pop();
+            }
+            (Chance::FirstVagabond, ChanceOutcome::Index(i)) if i < 2 => {
+                let Some(Step::VagabondOrder { first, second }) = self.stack.pop() else {
+                    unreachable!("ordine dei Vagabondi fuori dal suo passo");
+                };
+                let (a, b) = if i == 0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                self.stack.extend([
+                    Step::VagabondCharacter { player: b },
+                    Step::VagabondCharacter { player: a },
+                ]);
             }
             _ => return Err(EngineError::InvalidOutcome),
         }
@@ -2332,13 +2368,14 @@ impl GameState {
                 }
                 Step::RuinItems => {
                     return Pending::Chance(Chance::RuinItems {
-                        ruins: self.ruins(),
+                        items: self.ruins() * self.vagabonds().len(),
                     });
                 }
+                Step::VagabondOrder { .. } => return Pending::Chance(Chance::FirstVagabond),
                 Step::VagabondCharacter { player } => {
                     return Pending::Decision {
                         player,
-                        question: Question::Character(vagabond::CHARACTERS.to_vec()),
+                        question: Question::Character(self.free_characters()),
                     };
                 }
                 Step::VagabondRefresh { player, left } => {
@@ -2676,7 +2713,18 @@ impl GameState {
                         .collect();
                     order.sort_unstable();
                     // in pila in ordine inverso: la prima lettera in cima
+                    let vagabonds = self.vagabonds();
                     for &(_, player) in order.iter().rev() {
+                        if let [first, second] = vagabonds[..] {
+                            // Law 9.7.1: l'ordine dei due Vagabondi è casuale
+                            if player == second {
+                                continue;
+                            }
+                            if player == first {
+                                self.stack.push(Step::VagabondOrder { first, second });
+                                continue;
+                            }
+                        }
                         self.stack.push(match self.players[player].faction {
                             Faction::Marquise => Step::MarquiseKeep { player },
                             Faction::Eyrie => Step::EyrieCorner { player },

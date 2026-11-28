@@ -319,10 +319,11 @@ impl GameState {
             items: sorted(items),
             relationships: (0..self.players.len())
                 .map(|p| {
-                    (p != player).then(|| match v.relationships[p] {
-                        Relationship::Track(t) => t as i8,
-                        Relationship::Hostile => -1,
-                    })
+                    self.has_relationship(player, p)
+                        .then(|| match v.relationships[p] {
+                            Relationship::Track(t) => t as i8,
+                            Relationship::Hostile => -1,
+                        })
                 })
                 .collect(),
             quests: quest_names(self.face_up_quests()),
@@ -514,7 +515,14 @@ impl Luck {
             Some(names) => Some(
                 names
                     .iter()
-                    .map(|n| RUIN_ITEMS.iter().position(|&i| item_name(i) == *n))
+                    .scan(Vec::new(), |used: &mut Vec<usize>, n| {
+                        // Law 9.7.1: con due serie, la seconda copia di un tipo è k + 4
+                        let k = (0..2 * RUIN_ITEMS.len()).find(|&k| {
+                            item_name(RUIN_ITEMS[k % RUIN_ITEMS.len()]) == *n && !used.contains(&k)
+                        });
+                        used.extend(k);
+                        Some(k)
+                    })
                     .collect::<Option<Vec<_>>>()
                     .ok_or(format!("{}: oggetto delle rovine sconosciuto", r.game))?,
             ),
@@ -549,6 +557,14 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
             .filter_map(|dice| {
                 let mut next = node.clone();
                 next.game.resolve_chance(ChanceOutcome::Dice(dice)).ok()?;
+                Some(next)
+            })
+            .collect(),
+        // Law 9.7.1: chi dei due Vagabondi prepara per primo (il log non lo dice)
+        Pending::Chance(Chance::FirstVagabond) => (0..2)
+            .filter_map(|i| {
+                let mut next = node.clone();
+                next.game.resolve_chance(ChanceOutcome::Index(i)).ok()?;
                 Some(next)
             })
             .collect(),
@@ -818,7 +834,7 @@ mod tests {
                             }
                             Chance::RuinItems { .. } => {
                                 ruin_items =
-                                    Some(p.iter().map(|&i| item_name(RUIN_ITEMS[i])).collect());
+                                    Some(p.iter().map(|&i| item_name(RUIN_ITEMS[i % 4])).collect());
                             }
                             _ => {}
                         }

@@ -431,10 +431,41 @@ impl GameState {
 
     /// Law 9.3.4: la rovina j (in ordine di radura) riceve l'oggetto `RUIN_ITEMS[perm[j]]`.
     pub(crate) fn place_ruin_items(&mut self, perm: &[usize]) {
-        let ruins = (0..self.board.len()).filter(|&c| self.board[c].ruin);
-        for (c, &i) in ruins.collect::<Vec<_>>().into_iter().zip(perm) {
-            self.board[c].ruin_items.push(RUIN_ITEMS[i]);
+        let ruins: Vec<usize> = (0..self.board.len())
+            .filter(|&c| self.board[c].ruin)
+            .collect();
+        // Law 9.7.1: con due serie, due oggetti per rovina
+        let per_ruin = perm.len() / ruins.len().max(1);
+        for (k, &i) in perm.iter().enumerate() {
+            self.board[ruins[k / per_ruin]]
+                .ruin_items
+                .push(RUIN_ITEMS[i % RUIN_ITEMS.len()]);
         }
+    }
+
+    /// I seggi dei Vagabondi (Law 9.7: al massimo due).
+    pub(crate) fn vagabonds(&self) -> Vec<usize> {
+        (0..self.players.len())
+            .filter(|&p| self.players[p].faction == Faction::Vagabond)
+            .collect()
+    }
+
+    /// Law 9.3.1: i personaggi non ancora scelti dall'altro Vagabondo (9.7).
+    pub(crate) fn free_characters(&self) -> Vec<Character> {
+        let taken: Vec<Character> = self
+            .vagabonds()
+            .into_iter()
+            .filter_map(|p| self.vagabond(p).character)
+            .collect();
+        CHARACTERS
+            .into_iter()
+            .filter(|c| !taken.contains(c))
+            .collect()
+    }
+
+    /// Law 9.2.9: un segnalino relazione per ogni fazione che non è un Vagabondo.
+    pub(crate) fn has_relationship(&self, player: usize, other: usize) -> bool {
+        other != player && self.players[other].faction != Faction::Vagabond
     }
 
     pub(crate) fn pawn(&self, player: usize) -> usize {
@@ -591,6 +622,9 @@ impl GameState {
     /// Law 9.2.9.I–II: un Aiuto avvicina all'Alleanza (o, da Alleato, vale due punti); con una
     /// fazione Ostile non cambia nulla (9.2.9.IIIc).
     pub(crate) fn count_aid(&mut self, player: usize, target: usize) {
+        if !self.has_relationship(player, target) {
+            return;
+        }
         match self.vagabond(player).relationships[target] {
             Relationship::Hostile => {}
             Relationship::Track(ALLIED) => self.score(player, ALLY_AID_VP),
@@ -1137,6 +1171,94 @@ mod tests {
         g
     }
 
+    fn two_vagabonds_up_to_the_setup() -> GameState {
+        let mut g = with_factions(vec![
+            Faction::Marquise,
+            Faction::Vagabond,
+            Faction::Vagabond,
+        ]);
+        for c in [11, 11, 5, 4] {
+            g.apply(Action::Clearing(c)).unwrap();
+        }
+        g
+    }
+
+    /// Due Vagabondi (Law 9.7): il Ladro (seggio 1) prepara per primo, poi il Ranger.
+    fn two_vagabonds() -> GameState {
+        let mut g = two_vagabonds_up_to_the_setup();
+        g.resolve_chance(ChanceOutcome::Index(0)).unwrap();
+        g.apply(Action::Character(Character::Thief)).unwrap();
+        g.apply(Action::Clearing(MAX_CLEARINGS + 3)).unwrap();
+        g.resolve_chance(ChanceOutcome::Permutation((0..quests().len()).collect()))
+            .unwrap();
+        g.resolve_chance(ChanceOutcome::Permutation((0..8).collect()))
+            .unwrap();
+        g.apply(Action::Character(Character::Ranger)).unwrap();
+        g.apply(Action::Clearing(MAX_CLEARINGS + 2)).unwrap();
+        g
+    }
+
+    #[test]
+    fn two_vagabonds_set_up_in_random_order_with_different_characters() {
+        // Law 9.7.1: chi prepara per primo è casuale; due oggetti "R" per rovina; Law 9.7.2:
+        // un solo mazzo di missioni
+        let mut g = two_vagabonds_up_to_the_setup();
+        assert_eq!(g.pending(), &Pending::Chance(Chance::FirstVagabond));
+        g.resolve_chance(ChanceOutcome::Index(1)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Character(CHARACTERS.to_vec())
+            }
+        );
+        g.apply(Action::Character(Character::Thief)).unwrap();
+        g.apply(Action::Clearing(MAX_CLEARINGS + 3)).unwrap();
+        g.resolve_chance(ChanceOutcome::Permutation((0..quests().len()).collect()))
+            .unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Chance(Chance::RuinItems { items: 8 })
+        );
+        g.resolve_chance(ChanceOutcome::Permutation((0..8).collect()))
+            .unwrap();
+        let others: Vec<Character> = CHARACTERS
+            .into_iter()
+            .filter(|&c| c != Character::Thief)
+            .collect();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Character(others)
+            }
+        );
+        g.apply(Action::Character(Character::Ranger)).unwrap();
+        g.apply(Action::Clearing(MAX_CLEARINGS + 2)).unwrap();
+        assert!(!matches!(g.pending(), Pending::Chance(_)));
+        assert_eq!(g.face_up_quests().len(), 3);
+        let ruins: Vec<usize> = (0..g.board().len())
+            .filter(|&c| g.board()[c].ruin)
+            .collect();
+        assert_eq!(ruins.len(), 4);
+        for c in ruins {
+            assert_eq!(g.board()[c].ruin_items.len(), 2);
+        }
+    }
+
+    #[test]
+    fn aid_to_the_other_vagabond_has_no_relationship() {
+        // Law 9.2.9: un segnalino relazione per ogni fazione che non è un Vagabondo
+        let mut g = two_vagabonds();
+        g.board[5].warriors[0] = 0;
+        g.vagabond_mut(1).pawn = Some(5);
+        g.count_aid(2, 1);
+        g.count_aid(2, 1);
+        assert_eq!(g.vagabond(2).relationships[1], Relationship::Track(0));
+        assert!(!g.has_relationship(2, 1));
+        assert!(g.has_relationship(2, 0));
+    }
+
     #[test]
     fn setup_chooses_character_then_a_forest() {
         // Law 9.3.1: un personaggio; 9.3.2: la pedina in una foresta qualsiasi
@@ -1170,7 +1292,7 @@ mod tests {
         assert_eq!(g.quest_deck.len(), 12);
         assert_eq!(
             g.pending(),
-            &Pending::Chance(Chance::RuinItems { ruins: 4 })
+            &Pending::Chance(Chance::RuinItems { items: 4 })
         );
     }
 

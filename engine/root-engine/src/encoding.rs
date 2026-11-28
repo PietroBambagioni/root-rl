@@ -658,9 +658,11 @@ impl GameState {
         // relazioni con i seggi, relativi a chi osserva (Law 9.2.9)
         for rel in 0..MAX_PLAYERS {
             let other = (viewer + rel) % n;
-            let slot = (rel < n && other != player).then(|| match v.relationships[other] {
-                Relationship::Hostile => 0,
-                Relationship::Track(t) => 1 + usize::from(t),
+            let slot = (rel < n && self.has_relationship(player, other)).then(|| {
+                match v.relationships[other] {
+                    Relationship::Hostile => 0,
+                    Relationship::Track(t) => 1 + usize::from(t),
+                }
             });
             f.one_hot(RELATIONSHIPS, slot);
         }
