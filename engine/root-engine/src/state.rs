@@ -565,6 +565,20 @@ pub(crate) enum Step {
     VagabondDayLabor {
         player: usize,
     },
+    /// Law V.8.2: dove planare.
+    VagabondGlide {
+        player: usize,
+    },
+    /// Law V.9.2: dopo il tiro, il Ronin può esaurire una S per un colpo in più (poi gli effetti
+    /// di battaglia proseguono come da `BattleEffects`).
+    VagabondSwiftStrike {
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        defender_turn: bool,
+        mods: BattleMods,
+    },
     /// Law 9.2.7: colpi ancora da subire danneggiando oggetti integri.
     VagabondDamage {
         player: usize,
@@ -697,7 +711,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 97;
+    pub(crate) const KINDS: usize = 99;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -801,6 +815,8 @@ impl Step {
             Step::VagabondCoalition { .. } => (94, [None, None]),
             Step::VagabondSteal { .. } => (95, [None, None]),
             Step::VagabondDayLabor { .. } => (96, [None, None]),
+            Step::VagabondGlide { .. } => (97, [None, None]),
+            Step::VagabondSwiftStrike { clearing, .. } => (98, [Some(*clearing), None]),
         }
     }
 }
@@ -1671,6 +1687,34 @@ impl GameState {
                     scores: false,
                 });
             }
+            (Some(Step::VagabondGlide { player }), Action::Clearing(c)) => {
+                self.vagabond_mut(player).pawn = Some(c);
+            }
+            (
+                Some(Step::VagabondSwiftStrike {
+                    attacker,
+                    defender,
+                    clearing,
+                    rolled,
+                    defender_turn,
+                    mut mods,
+                }),
+                action,
+            ) => {
+                if let Action::Item(item, _) = action {
+                    let player = if defender_turn { defender } else { attacker };
+                    self.vagabond_mut(player).exhaust(item);
+                    mods.swift_strike[usize::from(defender_turn)] = true;
+                }
+                self.after_battle_effects(
+                    attacker,
+                    defender,
+                    clearing,
+                    rolled,
+                    defender_turn,
+                    mods,
+                );
+            }
             (Some(Step::VagabondDayLabor { player }), Action::Card(card)) => {
                 self.discard.retain(|&c| c != card);
                 self.players[player].hand.push(card);
@@ -2354,6 +2398,23 @@ impl GameState {
                     return Pending::Decision {
                         player,
                         question: Question::Player(self.steal_targets(player)),
+                    };
+                }
+                Step::VagabondGlide { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.glide_targets(player)),
+                    };
+                }
+                Step::VagabondSwiftStrike {
+                    attacker,
+                    defender,
+                    defender_turn,
+                    ..
+                } => {
+                    return Pending::Decision {
+                        player: if defender_turn { defender } else { attacker },
+                        question: Question::OptionalItem(vec![(Item::Sword, ItemState::READY)]),
                     };
                 }
                 Step::VagabondDayLabor { player } => {
@@ -3100,6 +3161,31 @@ impl GameState {
 
     /// Dopo il lato dell'attaccante tocca al difensore; poi si contano i colpi.
     fn next_battle_effects(
+        &mut self,
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        defender_turn: bool,
+        mods: BattleMods,
+    ) {
+        // Law V.9.2: finiti i suoi effetti, il Ronin può aggiungere il Colpo rapido
+        let player = if defender_turn { defender } else { attacker };
+        if self.can_swift_strike(player) {
+            self.stack.push(Step::VagabondSwiftStrike {
+                attacker,
+                defender,
+                clearing,
+                rolled,
+                defender_turn,
+                mods,
+            });
+        } else {
+            self.after_battle_effects(attacker, defender, clearing, rolled, defender_turn, mods);
+        }
+    }
+
+    fn after_battle_effects(
         &mut self,
         attacker: usize,
         defender: usize,

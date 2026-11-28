@@ -132,8 +132,8 @@ impl GameState {
         if self.leader(attacker) == Some(Leader::Commander) {
             attacker_hits += 1;
         }
-        attacker_hits += u32::from(mods.brutal);
-        defender_hits += u32::from(mods.sappers);
+        attacker_hits += u32::from(mods.brutal) + u32::from(mods.swift_strike[0]);
+        defender_hits += u32::from(mods.sappers) + u32::from(mods.swift_strike[1]);
         // Law 4.3.6: prima i guerrieri di entrambi; poi edifici e segnalini, prima quelli del
         // difensore (come nel gioco: i colpi dell'attaccante e poi quelli del difensore); le
         // reazioni alla rimozione (es. Ospedali da campo) a battaglia finita

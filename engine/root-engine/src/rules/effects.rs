@@ -35,6 +35,8 @@ pub(crate) struct BattleMods {
     pub(crate) attacker_armorers: bool,
     /// Armerie del difensore.
     pub(crate) defender_armorers: bool,
+    /// Law V.9.2: Colpo rapido del Ronin, attaccante e difensore.
+    pub(crate) swift_strike: [bool; 2],
 }
 
 impl GameState {

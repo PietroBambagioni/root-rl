@@ -49,8 +49,9 @@ const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
 /// turno del difensore.
 const STEP_FLAGS: usize = 5;
-/// Modificatori di battaglia: tattiche brutali, genieri, armerie di attaccante e difensore.
-const BATTLE_MODS: usize = 4;
+/// Modificatori di battaglia: tattiche brutali, genieri, armerie e Colpo rapido (Law V.9.2) di
+/// attaccante e difensore.
+const BATTLE_MODS: usize = 6;
 /// Alleanza: numero di sostenitori e ufficiali.
 const ALLIANCE: usize = 2;
 /// Law 9.2.9: casella Ostile e le quattro del tracciato.
@@ -555,16 +556,20 @@ impl GameState {
             }) => (*first, *bird_added, false, false, false),
             Some(Step::DecreeResolve { offered, .. }) => (false, false, *offered, false, false),
             Some(Step::MoveOrigin { optional, .. }) => (false, false, false, *optional, false),
-            Some(Step::BattleEffects { defender_turn, .. }) => {
-                (false, false, false, false, *defender_turn)
-            }
+            Some(
+                Step::BattleEffects { defender_turn, .. }
+                | Step::VagabondSwiftStrike { defender_turn, .. },
+            ) => (false, false, false, false, *defender_turn),
             _ => (false, false, false, false, false),
         };
         for b in [first, bird_added, offered, optional, defender_turn] {
             f.push(flag(b));
         }
         match step {
-            Some(Step::BattleEffects { rolled, mods, .. }) => {
+            Some(
+                Step::BattleEffects { rolled, mods, .. }
+                | Step::VagabondSwiftStrike { rolled, mods, .. },
+            ) => {
                 for &r in rolled {
                     f.push(f32::from(r) / 3.0);
                 }
@@ -572,6 +577,9 @@ impl GameState {
                 f.push(f32::from(mods.sappers));
                 f.push(flag(mods.attacker_armorers));
                 f.push(flag(mods.defender_armorers));
+                for s in mods.swift_strike {
+                    f.push(flag(s));
+                }
             }
             _ => f.skip(2 + BATTLE_MODS),
         }
@@ -591,6 +599,9 @@ impl GameState {
                     attacker, defender, ..
                 }
                 | Step::BattleEffects {
+                    attacker, defender, ..
+                }
+                | Step::VagabondSwiftStrike {
                     attacker, defender, ..
                 },
             ) => [Some(*attacker), Some(*defender)],

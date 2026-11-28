@@ -812,6 +812,7 @@ impl GameState {
                 Some(Character::Thief) => !self.steal_targets(player).is_empty(),
                 Some(Character::Tinker) => !self.day_labor_cards(player).is_empty(),
                 Some(Character::Ranger) => !v.damaged_slots().is_empty(),
+                Some(Character::Harrier) => true,
                 _ => false,
             }
     }
@@ -845,6 +846,20 @@ impl GameState {
         cards
     }
 
+    /// Law V.8.2: ogni altra radura, anche Ostile.
+    pub(crate) fn glide_targets(&self, player: usize) -> Vec<usize> {
+        let here = self.pawn(player);
+        (0..self.board.len()).filter(|&c| c != here).collect()
+    }
+
+    /// Law V.9.2: il Ronin con una S scoperta e integra.
+    pub(crate) fn can_swift_strike(&self, player: usize) -> bool {
+        self.players[player]
+            .state
+            .vagabond()
+            .is_some_and(|v| v.character == Some(Character::Ronin) && v.ready(Item::Sword) > 0)
+    }
+
     /// Law V.3.2: il Nascondiglio chiude il Giorno.
     pub(crate) fn ends_daylight(&self, player: usize, button: Button) -> bool {
         button == Button::Special && self.vagabond(player).character == Some(Character::Ranger)
@@ -863,6 +878,7 @@ impl GameState {
                 _ => self.stack.push(Step::VagabondSteal { player }),
             },
             Some(Character::Tinker) => self.stack.push(Step::VagabondDayLabor { player }),
+            Some(Character::Harrier) => self.stack.push(Step::VagabondGlide { player }),
             Some(Character::Ranger) => {
                 // Law V.3.2: tre oggetti, o quanti sono danneggiati
                 let damaged: u8 = self
@@ -2291,5 +2307,66 @@ mod tests {
             &mut h.quest_deck[0]
         )));
         assert!(changes(&|h| h.turn_state.aided[0] = 1));
+    }
+
+    #[test]
+    fn the_harrier_glides_to_any_clearing() {
+        // Law V.8.2: solo la pedina, senza adiacenza e senza M
+        let mut g = daylight(set_up(Character::Harrier), 3);
+        press(&mut g, Button::Special);
+        let others: Vec<usize> = (0..g.board().len()).filter(|&c| c != 3).collect();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Clearing(others)
+            }
+        );
+        g.apply(Action::Clearing(10)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.pawn, Some(10));
+        assert_eq!(v.item_count(Item::Torch, EXHAUSTED), 1);
+    }
+
+    #[test]
+    fn the_ronin_swift_strike_deals_an_extra_hit_after_the_roll() {
+        // Law V.9.2 (in difesa: 2 guerrieri della Marquise, una sola S)
+        let mut g = set_up(Character::Ronin);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 2);
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 2;
+        g.current = 0;
+        g.start(Step::BattleClearing { attacker: 0 });
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 2])).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::OptionalItem(vec![(Item::Sword, READY)])
+            }
+        );
+        g.apply(Action::Item(Item::Sword, READY)).unwrap();
+        // un colpo tirato più quello rapido
+        assert_eq!(g.board()[3].warriors[0], 0);
+    }
+
+    #[test]
+    fn the_swift_strike_can_be_declined() {
+        let mut g = set_up(Character::Ronin);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 2);
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 2;
+        g.current = 0;
+        g.start(Step::BattleClearing { attacker: 0 });
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 2])).unwrap();
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.board()[3].warriors[0], 1);
+        assert_eq!(g.vagabond(2).ready(Item::Sword), 1);
     }
 }
