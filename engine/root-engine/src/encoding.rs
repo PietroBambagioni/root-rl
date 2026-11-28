@@ -43,7 +43,7 @@ const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 const FACTIONS: usize = 5;
-const QUESTIONS: usize = 14;
+const QUESTIONS: usize = 15;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
@@ -380,6 +380,7 @@ impl GameState {
                 Question::Item(_) => 11,
                 Question::OptionalItem(_) => 12,
                 Question::Quest(_) => 13,
+                Question::OptionalPlayer(_) => 14,
             }),
             _ => None,
         };

@@ -137,6 +137,11 @@ impl GameState {
         // Law 4.3.6: prima i guerrieri di entrambi; poi edifici e segnalini, prima quelli del
         // difensore (come nel gioco: i colpi dell'attaccante e poi quelli del difensore); le
         // reazioni alla rimozione (es. Ospedali da campo) a battaglia finita
+        if self.turn_state.battle_ally.is_some() {
+            // Law 9.2.9.IId: si controlla dopo tutti i colpi
+            self.stack
+                .push(Step::VagabondAllyCheck { player: attacker });
+        }
         let to_defender = self.remove_warriors(defender, clearing, attacker_hits);
         let to_attacker = self.remove_warriors(attacker, clearing, defender_hits);
         self.vagabond_removed_in_battle(attacker, defender, to_defender.0);
@@ -163,9 +168,18 @@ impl GameState {
         // Law 9.2.7: il Vagabondo subisce i colpi danneggiando oggetti
         if self.players[taker].faction == Faction::Vagabond {
             if left > 0 {
-                self.stack.push(Step::VagabondDamage {
-                    player: taker,
-                    left: left as u8,
+                // Law 9.2.9.IId: con un Alleato, prima quanti colpi ai suoi guerrieri
+                let ally = self.turn_state.battle_ally;
+                let left = left as u8;
+                self.stack.push(match ally {
+                    Some(a) if self.board[clearing].warriors[a] > 0 => Step::VagabondAllyHits {
+                        player: taker,
+                        left,
+                    },
+                    _ => Step::VagabondDamage {
+                        player: taker,
+                        left,
+                    },
                 });
             }
             return;

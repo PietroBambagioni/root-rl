@@ -85,6 +85,8 @@ pub enum Question {
     Item(Vec<(Item, ItemState)>),
     /// Come `Item`, ma si può anche passare.
     OptionalItem(Vec<(Item, ItemState)>),
+    /// Come `Player`, ma si può anche passare.
+    OptionalPlayer(Vec<usize>),
     /// Scegli una missione scoperta (Law 9.5.5).
     Quest(Vec<QuestId>),
 }
@@ -519,6 +521,34 @@ pub(crate) enum Step {
         player: usize,
         target: usize,
     },
+    /// Law 9.2.9.IIb: Alleati che seguono la pedina...
+    VagabondAllyMove {
+        player: usize,
+        from: usize,
+        to: usize,
+    },
+    /// ...e quanti guerrieri.
+    VagabondAllyCount {
+        player: usize,
+        ally: usize,
+        from: usize,
+        to: usize,
+    },
+    /// Law 9.2.9.IIc: Alleato con cui attaccare.
+    VagabondBattleAlly {
+        player: usize,
+        defender: usize,
+        clearing: usize,
+    },
+    /// Law 9.2.9.IId: colpi da prendere con guerrieri dell'Alleato...
+    VagabondAllyHits {
+        player: usize,
+        left: u8,
+    },
+    /// ...e a fine battaglia l'eventuale Ostilità.
+    VagabondAllyCheck {
+        player: usize,
+    },
     /// Law 9.2.7: colpi ancora da subire danneggiando oggetti integri.
     VagabondDamage {
         player: usize,
@@ -649,7 +679,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 89;
+    pub(crate) const KINDS: usize = 94;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -745,6 +775,11 @@ impl Step {
             Step::VagabondQuest { .. } => (86, [None, None]),
             Step::VagabondQuestReward { .. } => (87, [None, None]),
             Step::VagabondDamage { .. } => (88, [None, None]),
+            Step::VagabondAllyMove { .. } => (89, [None, None]),
+            Step::VagabondAllyCount { .. } => (90, [None, None]),
+            Step::VagabondBattleAlly { clearing, .. } => (91, [Some(*clearing), None]),
+            Step::VagabondAllyHits { .. } => (92, [None, None]),
+            Step::VagabondAllyCheck { .. } => (93, [None, None]),
         }
     }
 }
@@ -771,6 +806,11 @@ pub(crate) struct TurnState {
     pub(crate) ferry_used: bool,
     /// Law 9.2.9.Ia: Aiuti del Vagabondo a ogni fazione in questo turno, verso il prossimo spazio.
     pub(crate) aided: [u8; MAX_PLAYERS],
+    /// Law 9.2.9.IIc–d: Alleato i cui guerrieri il Vagabondo tratta come propri in questa
+    /// battaglia, e colpi presi con i suoi guerrieri e con gli oggetti.
+    pub(crate) battle_ally: Option<usize>,
+    pub(crate) ally_hits: u8,
+    pub(crate) item_hits: u8,
     /// Decifratori già usati in questo Giorno.
     pub(crate) codebroken: bool,
 }
@@ -1035,6 +1075,15 @@ impl GameState {
                 ..
             } => q.iter().copied().map(Action::Quest).collect(),
             Pending::Decision {
+                question: Question::OptionalPlayer(p),
+                ..
+            } => p
+                .iter()
+                .copied()
+                .map(Action::Player)
+                .chain([Action::Pass])
+                .collect(),
+            Pending::Decision {
                 question: Question::OptionalItem(items),
                 ..
             } => items
@@ -1270,11 +1319,23 @@ impl GameState {
             }
             (Some(Step::BattleDefender { attacker, clearing }), Action::Player(defender)) => {
                 self.turn_state.despot_scored = false;
+                self.turn_state.battle_ally = None;
+                self.turn_state.ally_hits = 0;
+                self.turn_state.item_hits = 0;
                 self.stack.push(Step::BattleAmbush {
                     attacker,
                     defender,
                     clearing,
                 });
+                if self.players[attacker].faction == Faction::Vagabond
+                    && !self.allies_here(attacker, clearing, defender).is_empty()
+                {
+                    self.stack.push(Step::VagabondBattleAlly {
+                        player: attacker,
+                        defender,
+                        clearing,
+                    });
+                }
             }
             // Law 4.3.1: il difensore gioca un'imboscata (scartata subito: è giocata)
             (
@@ -1357,16 +1418,56 @@ impl GameState {
                 });
             }
             (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
+                let from = self.pawn(player);
                 self.move_pawn(player, node);
+                self.after_pawn_move(player, from, node);
             }
             (Some(Step::VagabondMove { player }), Action::Clearing(to)) => {
                 for _ in 0..self.boots_to_enter(player, to) {
                     self.vagabond_mut(player).exhaust(Item::Boot);
                 }
+                let from = self.pawn(player);
                 self.move_pawn(player, to);
+                self.after_pawn_move(player, from, to);
+            }
+            (Some(Step::VagabondAllyMove { player, from, to }), Action::Player(ally)) => {
+                self.stack.push(Step::VagabondAllyCount {
+                    player,
+                    ally,
+                    from,
+                    to,
+                });
+            }
+            (Some(Step::VagabondAllyCount { ally, from, to, .. }), Action::Number(n)) => {
+                if n > 0 {
+                    self.move_allies(ally, from, to, n as u8);
+                }
+            }
+            (Some(Step::VagabondBattleAlly { .. }), Action::Player(ally)) => {
+                self.turn_state.battle_ally = Some(ally);
+            }
+            (Some(Step::VagabondBattleAlly { .. }), Action::Pass) => {}
+            (Some(Step::VagabondAllyHits { player, left }), Action::Number(n)) => {
+                let n = n as u8;
+                if n > 0 {
+                    let c = self.pawn(player);
+                    let Some(ally) = self.turn_state.battle_ally else {
+                        unreachable!("colpi all'Alleato senza Alleato");
+                    };
+                    self.board[c].warriors[ally] -= n;
+                    self.turn_state.ally_hits += n;
+                    self.warriors_removed(ally, c, n);
+                }
+                if left > n {
+                    self.stack.push(Step::VagabondDamage {
+                        player,
+                        left: left - n,
+                    });
+                }
             }
             (Some(Step::VagabondDamage { player, left }), Action::Item(item, state)) => {
                 self.vagabond_mut(player).damage(item, state);
+                self.turn_state.item_hits += 1;
                 if left > 1 {
                     self.stack.push(Step::VagabondDamage {
                         player,
@@ -2109,6 +2210,69 @@ impl GameState {
                         };
                     }
                 }
+                Step::VagabondAllyMove { player, from, to } => {
+                    let allies = self.allies_to_move(player, from, to);
+                    match allies[..] {
+                        [] => {
+                            self.stack.pop();
+                        }
+                        [ally] => {
+                            self.stack.pop();
+                            self.stack.push(Step::VagabondAllyCount {
+                                player,
+                                ally,
+                                from,
+                                to,
+                            });
+                        }
+                        _ => {
+                            return Pending::Decision {
+                                player,
+                                question: Question::Player(allies),
+                            }
+                        }
+                    }
+                }
+                Step::VagabondAllyCount {
+                    player, ally, from, ..
+                } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Number {
+                            min: 0,
+                            max: u32::from(self.board[from].warriors[ally]),
+                        },
+                    };
+                }
+                Step::VagabondBattleAlly {
+                    player,
+                    defender,
+                    clearing,
+                } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::OptionalPlayer(
+                            self.allies_here(player, clearing, defender),
+                        ),
+                    };
+                }
+                Step::VagabondAllyHits { player, left } => {
+                    let Some(ally) = self.turn_state.battle_ally else {
+                        unreachable!("colpi all'Alleato senza Alleato");
+                    };
+                    let warriors = self.board[self.pawn(player)].warriors[ally];
+                    return Pending::Decision {
+                        player,
+                        question: Question::Number {
+                            min: 0,
+                            max: u32::from(left.min(warriors)),
+                        },
+                    };
+                }
+                Step::VagabondAllyCheck { player } => {
+                    self.stack.pop();
+                    self.ally_check(player);
+                }
                 Step::VagabondDamage { player, left } => {
                     let options = self.vagabond(player).undamaged_slots();
                     let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
@@ -2117,12 +2281,15 @@ impl GameState {
                         self.stack.pop();
                         let v = self.vagabond_mut(player);
                         let mut left = left;
+                        let mut damaged = 0;
                         for (item, state, n) in options {
                             for _ in 0..n.min(left) {
                                 v.damage(item, state);
+                                damaged += 1;
                             }
                             left -= n.min(left);
                         }
+                        self.turn_state.item_hits += damaged;
                     } else {
                         return Pending::Decision {
                             player,

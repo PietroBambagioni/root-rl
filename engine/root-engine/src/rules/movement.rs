@@ -4,7 +4,7 @@ use crate::state::GameState;
 
 impl GameState {
     /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe.
-    fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
+    pub(crate) fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
         self.ruler(from) == Some(player) || self.ruler(to) == Some(player)
     }
 

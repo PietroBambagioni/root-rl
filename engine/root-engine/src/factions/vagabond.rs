@@ -573,7 +573,14 @@ impl GameState {
     /// Law 4.3.3.I, 9.2.6: guerrieri nella radura, o S integre per il Vagabondo.
     pub(crate) fn battle_warriors(&self, player: usize, clearing: usize) -> u8 {
         match self.players[player].state.vagabond() {
-            Some(v) => v.undamaged_swords(),
+            // Law 9.2.9.IIc: più i guerrieri dell'Alleato trattati come propri
+            Some(v) => {
+                let ally = match self.turn_state.battle_ally {
+                    Some(a) if self.current == player => self.board[clearing].warriors[a],
+                    _ => 0,
+                };
+                v.undamaged_swords() + ally
+            }
             None => self.board[clearing].warriors[player],
         }
     }
@@ -609,6 +616,54 @@ impl GameState {
                 left: FULL_REMOVAL_DAMAGE,
             });
         }
+    }
+
+    /// Fazioni Alleate (9.2.9.II) con guerrieri nella radura, tranne `except`.
+    pub(crate) fn allies_here(&self, player: usize, clearing: usize, except: usize) -> Vec<usize> {
+        let v = self.vagabond(player);
+        (0..self.players.len())
+            .filter(|&p| p != except && v.relationships[p] == Relationship::Track(ALLIED))
+            .filter(|&p| self.board[clearing].warriors[p] > 0)
+            .collect()
+    }
+
+    /// Law 9.2.9.IIb: Alleati che possono seguire la pedina da `from` a `to` (movimento forzato,
+    /// come scelto dalla loro fazione: devono governare partenza o arrivo, Law 4.2.1).
+    pub(crate) fn allies_to_move(&self, player: usize, from: usize, to: usize) -> Vec<usize> {
+        self.allies_here(player, from, player)
+            .into_iter()
+            .filter(|&a| self.may_move_between(a, from, to))
+            .collect()
+    }
+
+    /// Law 9.2.9.IIb: i guerrieri Alleati seguono la pedina (col Traghetto anche il loro
+    /// giocatore pesca, M.3.5).
+    pub(crate) fn move_allies(&mut self, ally: usize, from: usize, to: usize, n: u8) {
+        self.board[from].warriors[ally] -= n;
+        self.board[to].warriors[ally] += n;
+        if !self.map.adjacent[from].contains(&to) {
+            self.stack.push(Step::Draw { player: ally, n: 1 });
+        }
+        self.check_outrage(ally, to);
+    }
+
+    /// Dopo un movimento della pedina fra due radure, gli Alleati possono seguirla.
+    pub(crate) fn after_pawn_move(&mut self, player: usize, from: usize, to: usize) {
+        if from < MAX_CLEARINGS && to < MAX_CLEARINGS {
+            self.stack.push(Step::VagabondAllyMove { player, from, to });
+        }
+    }
+
+    /// Law 9.2.9.IId: a fine battaglia l'Alleato diventa Ostile se ha perso più guerrieri di
+    /// quanti oggetti ha danneggiato il Vagabondo.
+    pub(crate) fn ally_check(&mut self, player: usize) {
+        let t = self.turn_state;
+        if let Some(ally) = t.battle_ally {
+            if t.ally_hits > t.item_hits {
+                self.vagabond_mut(player).relationships[ally] = Relationship::Hostile;
+            }
+        }
+        self.turn_state.battle_ally = None;
     }
 
     /// Law 9.2.9.III: togliere un guerriero di una fazione la rende Ostile.
@@ -1815,5 +1870,140 @@ mod tests {
         damages_three_items(&mut g);
         // la pedina resta (9.2.2)
         assert_eq!(g.vagabond(3).pawn, Some(4));
+    }
+
+    #[test]
+    fn allied_warriors_may_follow_a_move_if_their_faction_could_move() {
+        // Law 9.2.9.IIb (Autunno: in 5 e 4 edificio e guerriero della Marquise, che governa)
+        let mut g = set_up(Character::Thief);
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(ALLIED);
+        g.board[5].warriors[0] = 3;
+        let mut g = daylight(g, 5);
+        press(&mut g, Button::Move);
+        g.apply(Action::Clearing(4)).unwrap();
+        // un'unica fazione Alleata: quanti guerrieri (anche nessuno)
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Number { min: 0, max: 3 }
+            }
+        );
+        g.apply(Action::Number(2)).unwrap();
+        assert_eq!(g.board()[5].warriors[0], 1);
+        assert_eq!(g.board()[4].warriors[0], 3);
+        // l'Eyrie Alleata non governa né 4 né 5 (la Marquise sì): i suoi guerrieri non seguono
+        // (4.2.1, il movimento forzato è come scelto dalla fazione)
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(0);
+        g.vagabond_mut(2).relationships[1] = Relationship::Track(ALLIED);
+        g.board[4].warriors[1] = 1;
+        set(&mut g, Item::Boot, READY, 1);
+        g.refresh();
+        press(&mut g, Button::Move);
+        g.apply(Action::Clearing(5)).unwrap();
+        assert!(buttons(&g).contains(&Button::EndDaylight));
+        assert_eq!(g.board()[4].warriors[1], 1);
+    }
+
+    #[test]
+    fn allied_warriors_may_follow_a_slip_into_a_clearing_only() {
+        let mut g = set_up(Character::Thief);
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(ALLIED);
+        g.vagabond_mut(2).pawn = Some(5);
+        g.current = 2;
+        g.start(Step::VagabondSlip { player: 2 });
+        g.apply(Action::Clearing(4)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Number { min: 0, max: 1 }
+            }
+        );
+        g.apply(Action::Number(1)).unwrap();
+        assert_eq!(g.board()[4].warriors[0], 2);
+        // verso una foresta no
+        g.start(Step::VagabondSlip { player: 2 });
+        g.apply(Action::Clearing(MAX_CLEARINGS + 1)).unwrap();
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                question: Question::Number { .. },
+                ..
+            }
+        ));
+    }
+
+    /// Il Ladro attacca l'Eyrie in 3 con la Marquise Alleata (3 guerrieri dell'Eyrie, 2 suoi).
+    fn attack_with_the_marquise() -> GameState {
+        let mut g = set_up(Character::Thief);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(ALLIED);
+        g.board[3].warriors[0] = 2;
+        g.board[3].warriors[1] = 3;
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Battle);
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(1)).unwrap();
+        // Law 9.2.9.IIc: all'inizio della battaglia, i guerrieri di un Alleato come propri
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::OptionalPlayer(vec![0])
+            }
+        );
+        g.apply(Action::Player(0)).unwrap();
+        g
+    }
+
+    #[test]
+    fn allied_warriors_add_hits_and_may_take_them() {
+        let mut g = attack_with_the_marquise();
+        let vp = g.vp(2);
+        g.resolve_chance(ChanceOutcome::Dice([3, 2])).unwrap();
+        // colpi massimi: 2 guerrieri Alleati + 1 S integra
+        assert_eq!(g.board()[3].warriors[1], 0);
+        // Law 9.2.9.IId: i colpi subiti possono togliere guerrieri Alleati
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Number { min: 0, max: 2 }
+            }
+        );
+        g.apply(Action::Number(1)).unwrap();
+        g.apply(Action::Item(Item::Torch, READY)).unwrap();
+        assert_eq!(g.board()[3].warriors[0], 1);
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, DAMAGED), 1);
+        // tanti guerrieri Alleati quanti oggetti: l'Alleanza resta
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Track(ALLIED));
+        // Ostilità con l'Eyrie e Infamia per i due guerrieri dopo il primo
+        assert_eq!(g.vagabond(2).relationships[1], Relationship::Hostile);
+        assert_eq!(g.vp(2), vp + 2);
+    }
+
+    #[test]
+    fn an_ally_losing_more_warriors_than_items_becomes_hostile() {
+        let mut g = attack_with_the_marquise();
+        g.resolve_chance(ChanceOutcome::Dice([3, 2])).unwrap();
+        g.apply(Action::Number(2)).unwrap();
+        assert_eq!(g.board()[3].warriors[0], 0);
+        // a fine battaglia (9.2.9.IId)
+        assert_eq!(g.vagabond(2).relationships[0], Relationship::Hostile);
+    }
+
+    #[test]
+    fn an_ally_cannot_fight_against_itself() {
+        // Law 9.2.9.IIc: attaccando la Marquise Alleata, niente guerrieri Alleati
+        let mut g = set_up(Character::Thief);
+        clear_hand(&mut g, 0);
+        g.vagabond_mut(2).relationships[0] = Relationship::Track(ALLIED);
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Battle);
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        assert_eq!(g.pending(), &Pending::Chance(Chance::BattleDice));
     }
 }
