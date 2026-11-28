@@ -708,30 +708,90 @@ impl GameState {
         if c >= MAX_CLEARINGS {
             return Vec::new();
         }
-        let v = self.vagabond(player);
+        let improvise = self.can_improvise(player);
         self.quests
             .iter()
             .copied()
             .filter(|&q| {
-                let quest = &quests()[usize::from(q)];
-                let need = |i: Item| quest.items.iter().filter(|&&x| x == i).count();
-                self.map.clearings[c].suit == Some(quest.suit)
-                    && quest
-                        .items
-                        .iter()
-                        .all(|&i| usize::from(v.ready(i)) >= need(i))
+                let (missing, spare) = self.quest_shortfall(player, q);
+                self.map.clearings[c].suit == Some(quests()[usize::from(q)].suit)
+                    && (missing == 0 || (improvise && missing == 1 && !spare.is_empty()))
             })
             .collect()
     }
 
-    /// Law 9.5.5: esaurisce i due oggetti e mette la missione fra le completate.
-    pub(crate) fn complete_quest(&mut self, player: usize, quest: QuestId) {
+    /// Law V.7.2: l'Avventuriero improvvisa una volta per turno.
+    fn can_improvise(&self, player: usize) -> bool {
+        self.vagabond(player).character == Some(Character::Adventurer)
+            && !self.turn_state.improvised
+    }
+
+    /// Oggetti della missione che mancano fra quelli scoperti e integri, e i tipi scoperti che
+    /// la missione non usa (Law V.7.2: possono fare da oggetto mancante).
+    pub(crate) fn quest_shortfall(&self, player: usize, quest: QuestId) -> (usize, Vec<Item>) {
+        let v = self.vagabond(player);
+        let items = quests()[usize::from(quest)].items;
+        let need = |i: Item| items.iter().filter(|&&x| x == i).count();
+        let missing = ITEMS
+            .iter()
+            .map(|&i| need(i).saturating_sub(usize::from(v.ready(i))))
+            .sum();
+        let spare = ITEMS
+            .iter()
+            .copied()
+            .filter(|&i| usize::from(v.ready(i)) > need(i))
+            .collect();
+        (missing, spare)
+    }
+
+    /// Law 9.5.5: esaurisce i due oggetti e mette la missione fra le completate. Law V.7.2: con
+    /// `improvised` quell'oggetto fa da quello che manca, e si esaurisce e danneggia.
+    pub(crate) fn complete_quest(
+        &mut self,
+        player: usize,
+        quest: QuestId,
+        improvised: Option<Item>,
+    ) {
+        let items = quests()[usize::from(quest)].items;
         let v = self.vagabond_mut(player);
-        for item in quests()[usize::from(quest)].items {
+        let mut used = Vec::new();
+        for item in items {
+            if v.ready(item) > used.iter().filter(|&&u| u == item).count() as u8 {
+                used.push(item);
+            }
+        }
+        for &item in &used {
             v.exhaust(item);
         }
+        if let Some(item) = improvised {
+            self.turn_state.improvised = true;
+            let v = self.vagabond_mut(player);
+            v.exhaust(item);
+            v.damage(
+                item,
+                ItemState {
+                    exhausted: true,
+                    damaged: false,
+                },
+            );
+        }
+        let v = self.vagabond_mut(player);
         v.completed.push(quest);
         self.quests.retain(|&q| q != quest);
+    }
+
+    /// Law 9.5.5, V.7.2: completa la missione, chiedendo prima con che cosa improvvisare.
+    pub(crate) fn start_quest(&mut self, player: usize, quest: QuestId) {
+        let (missing, spare) = self.quest_shortfall(player, quest);
+        match (missing, &spare[..]) {
+            (0, _) => self.complete_quest(player, quest, None),
+            (_, [item]) => self.complete_quest(player, quest, Some(*item)),
+            _ => {
+                self.stack.push(Step::VagabondImprovise { player, quest });
+                return;
+            }
+        }
+        self.stack.push(Step::VagabondQuestReward { player, quest });
     }
 
     /// Law 9.5.5: un punto per missione completata del seme (compresa questa) o due carte,
@@ -2368,5 +2428,36 @@ mod tests {
         g.apply(Action::Pass).unwrap();
         assert_eq!(g.board()[3].warriors[0], 1);
         assert_eq!(g.vagabond(2).ready(Item::Sword), 1);
+    }
+
+    #[test]
+    fn the_adventurer_improvises_one_missing_item_once_per_turn() {
+        // Law V.7.2 (Autunno: 5 è volpe; scoperte "commissione" T+M e "discorso" F+T)
+        let mut g = daylight(set_up(Character::Adventurer), 5);
+        press(&mut g, Button::Quest);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Quest(vec![0, 2])
+            }
+        );
+        g.apply(Action::Quest(0)).unwrap();
+        // la T manca: la fa un oggetto scoperto che la missione non usa
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Item(vec![(Item::Hammer, READY), (Item::Torch, READY)])
+            }
+        );
+        g.apply(Action::Item(Item::Hammer, READY)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Boot, EXHAUSTED), 1);
+        assert_eq!(v.item_count(Item::Hammer, DAMAGED_EXHAUSTED), 1);
+        assert_eq!(v.completed, vec![0]);
+        g.apply(Action::Button(0)).unwrap();
+        // una volta per turno: il "discorso" ora richiederebbe un'altra improvvisazione
+        assert!(!buttons(&g).contains(&Button::Quest));
     }
 }

@@ -565,6 +565,11 @@ pub(crate) enum Step {
     VagabondDayLabor {
         player: usize,
     },
+    /// Law V.7.2: con quale oggetto scoperto improvvisare quello mancante.
+    VagabondImprovise {
+        player: usize,
+        quest: QuestId,
+    },
     /// Law V.8.2: dove planare.
     VagabondGlide {
         player: usize,
@@ -711,7 +716,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 99;
+    pub(crate) const KINDS: usize = 100;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -817,6 +822,7 @@ impl Step {
             Step::VagabondDayLabor { .. } => (96, [None, None]),
             Step::VagabondGlide { .. } => (97, [None, None]),
             Step::VagabondSwiftStrike { clearing, .. } => (98, [Some(*clearing), None]),
+            Step::VagabondImprovise { .. } => (99, [None, None]),
         }
     }
 }
@@ -850,6 +856,8 @@ pub(crate) struct TurnState {
     pub(crate) item_hits: u8,
     /// Decifratori già usati in questo Giorno.
     pub(crate) codebroken: bool,
+    /// Law V.7.2: Improvvisare già usato in questo turno.
+    pub(crate) improvised: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1527,7 +1535,10 @@ impl GameState {
                 }
             }
             (Some(Step::VagabondQuest { player }), Action::Quest(quest)) => {
-                self.complete_quest(player, quest);
+                self.start_quest(player, quest);
+            }
+            (Some(Step::VagabondImprovise { player, quest }), Action::Item(item, _)) => {
+                self.complete_quest(player, quest, Some(item));
                 self.stack.push(Step::VagabondQuestReward { player, quest });
             }
             (Some(Step::VagabondQuestReward { player, quest }), Action::Button(i)) => {
@@ -2400,6 +2411,15 @@ impl GameState {
                         question: Question::Player(self.steal_targets(player)),
                     };
                 }
+                Step::VagabondImprovise { player, quest } => {
+                    let (_, spare) = self.quest_shortfall(player, quest);
+                    return Pending::Decision {
+                        player,
+                        question: Question::Item(
+                            spare.into_iter().map(|i| (i, ItemState::READY)).collect(),
+                        ),
+                    };
+                }
                 Step::VagabondGlide { player } => {
                     return Pending::Decision {
                         player,
@@ -2462,8 +2482,7 @@ impl GameState {
                     let options = self.completable_quests(player);
                     if let [quest] = options[..] {
                         self.stack.pop();
-                        self.complete_quest(player, quest);
-                        self.stack.push(Step::VagabondQuestReward { player, quest });
+                        self.start_quest(player, quest);
                     } else {
                         return Pending::Decision {
                             player,

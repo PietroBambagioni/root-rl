@@ -259,7 +259,7 @@ impl GameState {
             + Item::COUNT
             + SUITS
             + MAX_PLAYERS
-            + 11
+            + 12
             + QUEST_CARDS
             + 1
             + 2 * MAX_PLAYERS
@@ -446,6 +446,7 @@ impl GameState {
             t.tax_collected,
             t.stood_and_delivered,
             t.codebroken,
+            t.improvised,
         ] {
             f.push(f32::from(u8::from(used)));
         }
