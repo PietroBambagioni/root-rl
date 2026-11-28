@@ -44,6 +44,39 @@ impl GameState {
             .collect()
     }
 
+    /// Inizio della battaglia, scelto il difensore. `instigator`: il Vagrant che la istiga
+    /// (Law V.4.2).
+    pub(crate) fn begin_battle(
+        &mut self,
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        instigator: Option<usize>,
+    ) {
+        let t = &mut self.turn_state;
+        t.despot_scored = false;
+        t.battle_ally = None;
+        t.ally_hits = 0;
+        t.item_hits = 0;
+        t.arbiter_offered = false;
+        t.arbiter = None;
+        t.instigator = instigator;
+        self.stack.push(Step::BattleAmbush {
+            attacker,
+            defender,
+            clearing,
+        });
+        if self.players[attacker].faction == Faction::Vagabond
+            && !self.allies_here(attacker, clearing, defender).is_empty()
+        {
+            self.stack.push(Step::VagabondBattleAlly {
+                player: attacker,
+                defender,
+                clearing,
+            });
+        }
+    }
+
     /// Il giocatore può combattere? Le azioni di fazione che combattono vanno offerte solo così.
     pub fn can_battle(&self, attacker: usize) -> bool {
         !self.battle_clearings(attacker).is_empty()
@@ -274,8 +307,9 @@ impl GameState {
         self.score(dealer, 1);
     }
 
-    /// Come `remove_piece`, in battaglia. Law 7.8.4: il Despota segna un punto in più, una
-    /// volta per battaglia.
+    /// Come `remove_piece`, in battaglia, con l'Infamia (Law 9.2.9.IIIa). Law 7.8.4: il
+    /// Despota segna un punto in più, una volta per battaglia. Law V.4.2: in una battaglia
+    /// istigata il pezzo lo toglie il Vagrant (punti, Oltraggio, Infamia).
     pub(crate) fn battle_remove_piece(
         &mut self,
         dealer: usize,
@@ -283,11 +317,13 @@ impl GameState {
         clearing: usize,
         piece: Piece,
     ) {
-        self.remove_piece(dealer, taker, clearing, piece);
+        let remover = self.turn_state.instigator.unwrap_or(dealer);
+        self.remove_piece(remover, taker, clearing, piece);
         if self.leader(dealer) == Some(Leader::Despot) && !self.turn_state.despot_scored {
             self.turn_state.despot_scored = true;
             self.score(dealer, 1);
         }
+        self.infamy(remover, taker, 1);
     }
 
     /// Toglie senza chiedere: tutti i pezzi se i colpi bastano, altrimenti `left` dello stesso tipo.
@@ -301,7 +337,6 @@ impl GameState {
         let pieces = self.pieces_of(taker, clearing);
         for piece in pieces.into_iter().take(usize::from(left)) {
             self.battle_remove_piece(dealer, taker, clearing, piece);
-            self.infamy(dealer, taker, 1);
         }
     }
 }

@@ -621,6 +621,10 @@ impl GameState {
     /// Law 9.2.9.III–IIIa: guerrieri tolti dal Vagabondo in battaglia. Il primo rende Ostile
     /// la fazione; gli altri, nel turno del Vagabondo, valgono l'Infamia.
     pub(crate) fn vagabond_removed_in_battle(&mut self, dealer: usize, taker: usize, warriors: u8) {
+        // Law V.4.2: in una battaglia istigata, l'Infamia del Vagrant senza nuove Ostilità
+        if let Some(v) = self.turn_state.instigator.filter(|&v| v != dealer) {
+            self.infamy(v, taker, u32::from(warriors));
+        }
         if warriors == 0 || self.players[dealer].faction != Faction::Vagabond {
             return;
         }
@@ -876,6 +880,7 @@ impl GameState {
                 Some(Character::Ranger) => !v.damaged_slots().is_empty(),
                 Some(Character::Harrier) => true,
                 Some(Character::Scoundrel) => self.pawn(player) < MAX_CLEARINGS,
+                Some(Character::Vagrant) => !self.instigate_attackers(player).is_empty(),
                 _ => false,
             }
     }
@@ -907,6 +912,17 @@ impl GameState {
         cards.sort_unstable();
         cards.dedup();
         cards
+    }
+
+    /// Law V.4.2: chi può combattere nella radura del Vagrant (anche lui).
+    pub(crate) fn instigate_attackers(&self, player: usize) -> Vec<usize> {
+        let c = self.pawn(player);
+        if c >= MAX_CLEARINGS {
+            return Vec::new();
+        }
+        (0..self.players.len())
+            .filter(|&p| self.battle_clearings(p).contains(&c))
+            .collect()
     }
 
     /// Law V.8.2: ogni altra radura, anche Ostile (non quella della Terra bruciata, V.6.2).
@@ -963,6 +979,7 @@ impl GameState {
             },
             Some(Character::Tinker) => self.stack.push(Step::VagabondDayLabor { player }),
             Some(Character::Harrier) => self.stack.push(Step::VagabondGlide { player }),
+            Some(Character::Vagrant) => self.stack.push(Step::VagabondInstigate { player }),
             Some(Character::Scoundrel) => {
                 // Law V.6.2: la F esaurita resta nella radura per sempre
                 let c = self.pawn(player);
@@ -2422,6 +2439,57 @@ mod tests {
         let v = g.vagabond(2);
         assert_eq!(v.pawn, Some(10));
         assert_eq!(v.item_count(Item::Torch, EXHAUSTED), 1);
+    }
+
+    #[test]
+    fn the_vagrant_instigates_and_scores_the_removed_pieces() {
+        // Law V.4.2: i punti per edifici e segnalini vanno al Vagrant, con l'Infamia; il Despota
+        // dell'attaccante segna lo stesso (7.8.4); nessuna nuova Ostilità
+        let mut g = set_up(Character::Vagrant);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        g.board[3] = Default::default();
+        g.board[3].warriors[0] = 1;
+        g.board[3].warriors[1] = 2;
+        place_buildings(&mut g, 3, 0, BuildingKind::Sawmill, 1);
+        g.vagabond_mut(2).relationships[0] = Relationship::Hostile;
+        let vp = [g.players[0].vp, g.players[1].vp, g.players[2].vp];
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Special);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Player(vec![0, 1, 2])
+            }
+        );
+        g.apply(Action::Player(1)).unwrap();
+        // il difensore lo sceglie il Vagrant, anche sé stesso
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Player(vec![0, 2])
+            }
+        );
+        g.apply(Action::Player(0)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([2, 0])).unwrap();
+        assert_eq!(g.board()[3].warriors[0], 0);
+        assert!(g.board()[3].buildings.is_empty());
+        // segheria + Infamia per segheria e guerriero
+        assert_eq!(g.players[2].vp, vp[2] + 3);
+        assert_eq!(g.players[1].vp, vp[1] + 1);
+        assert_eq!(g.players[0].vp, vp[0]);
+        assert_eq!(g.vagabond(2).relationships[1], Relationship::Track(0));
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+    }
+
+    #[test]
+    fn instigate_needs_a_battle_in_the_clearing() {
+        let mut g = set_up(Character::Vagrant);
+        g.board[3] = Default::default();
+        let g = daylight(g, 3);
+        assert!(!buttons(&g).contains(&Button::Special));
     }
 
     #[test]

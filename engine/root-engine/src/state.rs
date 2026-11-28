@@ -579,6 +579,15 @@ pub(crate) enum Step {
     VagabondGlide {
         player: usize,
     },
+    /// Law V.4.2: chi il Vagrant costringe ad attaccare nella sua radura (anche sé stesso).
+    VagabondInstigate {
+        player: usize,
+    },
+    /// Law V.4.2: chi deve difendersi (anche il Vagrant).
+    VagabondInstigateDefender {
+        player: usize,
+        attacker: usize,
+    },
     /// Law V.9.2: dopo il tiro, il Ronin può esaurire una S per un colpo in più (poi gli effetti
     /// di battaglia proseguono come da `BattleEffects`).
     VagabondSwiftStrike {
@@ -721,7 +730,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 101;
+    pub(crate) const KINDS: usize = 103;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -829,6 +838,8 @@ impl Step {
             Step::VagabondSwiftStrike { clearing, .. } => (98, [Some(*clearing), None]),
             Step::VagabondImprovise { .. } => (99, [None, None]),
             Step::VagabondEnlist { .. } => (100, [None, None]),
+            Step::VagabondInstigate { .. } => (101, [None, None]),
+            Step::VagabondInstigateDefender { .. } => (102, [None, None]),
         }
     }
 }
@@ -867,6 +878,8 @@ pub(crate) struct TurnState {
     /// Law V.5.2: in questa battaglia l'Arbitro è già stato offerto al difensore, e se arruolato.
     pub(crate) arbiter_offered: bool,
     pub(crate) arbiter: Option<usize>,
+    /// Law V.4.2: il Vagrant che ha istigato la battaglia in corso.
+    pub(crate) instigator: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1386,26 +1399,18 @@ impl GameState {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
             }
             (Some(Step::BattleDefender { attacker, clearing }), Action::Player(defender)) => {
-                self.turn_state.despot_scored = false;
-                self.turn_state.battle_ally = None;
-                self.turn_state.ally_hits = 0;
-                self.turn_state.item_hits = 0;
-                self.turn_state.arbiter_offered = false;
-                self.turn_state.arbiter = None;
-                self.stack.push(Step::BattleAmbush {
-                    attacker,
-                    defender,
-                    clearing,
-                });
-                if self.players[attacker].faction == Faction::Vagabond
-                    && !self.allies_here(attacker, clearing, defender).is_empty()
-                {
-                    self.stack.push(Step::VagabondBattleAlly {
-                        player: attacker,
-                        defender,
-                        clearing,
-                    });
-                }
+                self.begin_battle(attacker, defender, clearing, None);
+            }
+            (Some(Step::VagabondInstigate { player }), Action::Player(attacker)) => {
+                self.stack
+                    .push(Step::VagabondInstigateDefender { player, attacker });
+            }
+            (
+                Some(Step::VagabondInstigateDefender { player, attacker }),
+                Action::Player(defender),
+            ) => {
+                let clearing = self.pawn(player);
+                self.begin_battle(attacker, defender, clearing, Some(player));
             }
             // Law 4.3.1: il difensore gioca un'imboscata (scartata subito: è giocata)
             (
@@ -1838,7 +1843,6 @@ impl GameState {
                 Action::Piece(piece),
             ) => {
                 self.battle_remove_piece(dealer, taker, clearing, piece);
-                self.infamy(dealer, taker, 1);
                 if left > 1 {
                     self.stack.push(Step::RemovePieces {
                         dealer,
@@ -2460,6 +2464,19 @@ impl GameState {
                     return Pending::Decision {
                         player,
                         question: Question::Clearing(self.glide_targets(player)),
+                    };
+                }
+                Step::VagabondInstigate { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.instigate_attackers(player)),
+                    };
+                }
+                Step::VagabondInstigateDefender { player, attacker } => {
+                    let clearing = self.pawn(player);
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.battle_defenders(attacker, clearing)),
                     };
                 }
                 Step::VagabondSwiftStrike {
