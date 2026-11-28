@@ -7,8 +7,8 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_engine::{
-    CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS, CLEARING_FEATURES,
-    MAX_CLEARINGS,
+    clearing_feature_names, CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS,
+    CLEARING_FEATURES, MAX_CLEARINGS,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -24,7 +24,7 @@ struct Game {
 #[pymethods]
 impl Game {
     /// `map_json` e `cards_json` sono il contenuto di `data/maps/<mappa>.json` e
-    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie");
+    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance");
     /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1).
     #[new]
     #[pyo3(signature = (map_json, cards_json, factions, seed, random_suits = false))]
@@ -42,6 +42,7 @@ impl Game {
             .map(|f| match f.as_str() {
                 "marquise" => Ok(Faction::Marquise),
                 "eyrie" => Ok(Faction::Eyrie),
+                "alliance" => Ok(Faction::Alliance),
                 other => Err(PyValueError::new_err(format!(
                     "fazione sconosciuta: {other}"
                 ))),
@@ -62,6 +63,13 @@ impl Game {
     const MAX_CLEARINGS: usize = MAX_CLEARINGS;
     #[classattr]
     const CLEARING_ACTIONS: usize = CLEARING_ACTIONS;
+
+    /// Nome di ogni colonna delle radure in `observe` (es. `p1:warriors`, `p2:token:Sympathy`).
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn CLEARING_FEATURE_NAMES() -> Vec<String> {
+        clearing_feature_names()
+    }
 
     #[getter]
     fn num_players(&self) -> usize {

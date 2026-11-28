@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from oracle_replay import Entity  # noqa: E402
-from oracle_to_replay import convert, project, suits  # noqa: E402
+from oracle_to_replay import convert, project, suits, sympathy_bonus  # noqa: E402
 
 LOG = Path(__file__).resolve().parent.parent / "extracted/oracle_logs/a3fedc4c-23fe-461c-82f9-9d0df39efdd9.jsonl"
 
@@ -63,6 +63,30 @@ def test_map_pieces_and_suits_are_projected():
     assert project(tiny_table(), "root")["closed_paths"] == [] and project(tiny_table(), "root")["ferry"] is None
 
 
+def test_alliance_pieces_supporters_and_officers_are_projected():
+    # Law 8.2.3-8.2.4: base del seme della radura, simpatia; sostenitori e ufficiali
+    e = tiny_table()
+    e["root"].children.append("wa")
+    e["c0"].children += ["base", "sym"]
+    e["base"] = Entity("Base", "c0", {500009: "Building", 500008: "Base", 500001: "Fox", 500011: "WoodlandAlliance"})
+    e["sym"] = Entity("Sympathy", "c0", {500009: "Token", 500010: "Sympathy", 500011: "WoodlandAlliance"})
+    e["wa"] = Entity("WoodlandAlliancePlayer", "root", {500011: "WoodlandAlliance", 500017: 1},
+                     ["wahand", "waitems", "wapersist", "sup", "off"])
+    e["wahand"] = Entity("Hand", "wa")
+    e["waitems"] = Entity("ItemArea", "wa")
+    e["wapersist"] = Entity("PersistentArea", "wa")
+    e["sup"] = Entity("Supporters", "wa", children=["s1", "s2"])
+    e["s1"] = Entity("Playable", "sup", {10020: "mouse_ambush"})
+    e["s2"] = Entity("Playable", "sup", {10020: "bird_armorers"})
+    e["off"] = Entity("OfficerPile", "wa", children=["o1"])
+    e["o1"] = Entity("Warrior", "off", {500009: "Warrior", 500011: "WoodlandAlliance"})
+    p = project(e, "root")
+    assert p["board"][0]["buildings"] == [["Base(Fox)", 1], ["Sawmill", 0]]
+    assert p["board"][0]["tokens"] == [["Sympathy", 1], ["Wood", 0]]
+    assert p["alliance"] == [None, {"supporters": ["bird_armorers", "mouse_ambush"], "officers": 1}]
+    assert p["eyrie"] == [None, None]
+
+
 @pytest.mark.skipif(not LOG.exists(), reason="log dell'oracolo solo in locale")
 def test_converts_a_logged_game():
     r = convert(LOG)
@@ -99,3 +123,21 @@ def test_late_refill_with_other_discards_truncates():
     # Law 2.1: il motore rimescola appena il mazzo è vuoto, il gioco alla pesca successiva
     r = convert(LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl")
     assert r["truncated"]["seq"] == 24816 and r["refills"] == []
+
+
+def test_sympathy_bonus_is_law_minus_digital_track():
+    # Law 8.4.2.III + plancia: 1,1,1,2,2,3,4,4,4,4; gioco digitale: 0,1,1,1,2,2,3,4,4
+    assert [sympathy_bonus(n) for n in range(9)] == [1, 0, 0, 1, 0, 1, 1, 0, 0]
+    assert sympathy_bonus(9) is None  # decima casella del gioco digitale mai vista
+
+
+ALLIANCE_LOG = LOG.parent.parent / "oracle_logs_alliance/10e9b7c6-ac9f-46ef-b715-886000cbc7c2.jsonl"
+
+
+@pytest.mark.skipif(not ALLIANCE_LOG.exists(), reason="log solo in locale")
+def test_alliance_vp_follow_the_law_track():
+    # la prima simpatia (seq 988) vale 1 per la Law, 0 nel gioco digitale
+    r = convert(ALLIANCE_LOG)
+    a = r["factions"].index("Alliance")
+    first = next(c for c in r["checkpoints"] if any(t == ["Sympathy", a] for b in c["state"]["board"] for t in b["tokens"]))
+    assert first["seq"] == 1016 and first["state"]["vp"][a] == 1

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::board::{Building, BuildingKind};
 use crate::cards::{CardDb, CardId};
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::Map;
 use crate::state::{Config, GameState, Step};
 

@@ -7,27 +7,41 @@
 
 use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::Item;
-use crate::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
+use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
 /// Numeri che si possono chiedere: da 0 a 25 (i guerrieri della Marquise).
 pub const MAX_NUMBER: u32 = 25;
 
-const PIECES: [Piece; 6] = [
-    Piece::Building(BuildingKind::Sawmill),
-    Piece::Building(BuildingKind::Workshop),
-    Piece::Building(BuildingKind::Recruiter),
-    Piece::Building(BuildingKind::Roost),
-    Piece::Token(TokenKind::Keep),
-    Piece::Token(TokenKind::Wood),
+const BUILDING_KINDS: [BuildingKind; 7] = [
+    BuildingKind::Sawmill,
+    BuildingKind::Workshop,
+    BuildingKind::Recruiter,
+    BuildingKind::Roost,
+    BuildingKind::Base(Suit::Fox),
+    BuildingKind::Base(Suit::Rabbit),
+    BuildingKind::Base(Suit::Mouse),
 ];
-const BUILDINGS: usize = 4;
-const TOKENS: usize = 2;
+const TOKEN_KINDS: [TokenKind; 3] = [TokenKind::Keep, TokenKind::Wood, TokenKind::Sympathy];
+const PIECES: [Piece; 10] = [
+    Piece::Building(BUILDING_KINDS[0]),
+    Piece::Building(BUILDING_KINDS[1]),
+    Piece::Building(BUILDING_KINDS[2]),
+    Piece::Building(BUILDING_KINDS[3]),
+    Piece::Building(BUILDING_KINDS[4]),
+    Piece::Building(BUILDING_KINDS[5]),
+    Piece::Building(BUILDING_KINDS[6]),
+    Piece::Token(TOKEN_KINDS[0]),
+    Piece::Token(TOKEN_KINDS[1]),
+    Piece::Token(TOKEN_KINDS[2]),
+];
+const BUILDINGS: usize = BUILDING_KINDS.len();
+const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
-const FACTIONS: usize = 3;
+const FACTIONS: usize = 4;
 const QUESTIONS: usize = 10;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
@@ -36,6 +50,8 @@ const STARTING_BUILDINGS: usize = 3;
 const STEP_FLAGS: usize = 5;
 /// Modificatori di battaglia: tattiche brutali, genieri, armerie di attaccante e difensore.
 const BATTLE_MODS: usize = 4;
+/// Alleanza: numero di sostenitori e ufficiali.
+const ALLIANCE: usize = 2;
 
 // Spazio delle azioni: segmenti uno dopo l'altro; le carte per ultime (dipendono dal mazzo).
 const PASS: usize = 0;
@@ -53,7 +69,35 @@ const CARD: usize = PIECE + PIECES.len();
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (2 + BUILDINGS + TOKENS) + 1 + 3;
+pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (3 + BUILDINGS + TOKENS) + 1 + 3;
+
+/// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
+/// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
+/// e non gli offset. Stesso ordine di `GameState::observe`.
+pub fn clearing_feature_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "suit:fox",
+        "suit:rabbit",
+        "suit:mouse",
+        "slots",
+        "free_slots",
+        "ruin",
+        "corner",
+        "focus:0",
+        "focus:1",
+    ]
+    .map(String::from)
+    .to_vec();
+    for rel in 0..MAX_PLAYERS {
+        names.push(format!("p{rel}:warriors"));
+        names.push(format!("p{rel}:ruler"));
+        names.push(format!("p{rel}:crafters_used"));
+        names.extend(BUILDING_KINDS.map(|k| format!("p{rel}:building:{k:?}")));
+        names.extend(TOKEN_KINDS.map(|k| format!("p{rel}:token:{k:?}")));
+    }
+    names.extend(["placed", "tower", "ferry", "closed_paths"].map(String::from));
+    names
+}
 
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
 /// vettore globale.
@@ -141,16 +185,24 @@ impl GameState {
 
     pub fn global_features(&self) -> usize {
         let k = self.cards.kinds;
-        let per_player = 1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS;
-        MAX_PLAYERS * per_player
+        let per_player = 1
+            + FACTIONS
+            + 2
+            + Item::COUNT
+            + SUITS
             + 2 * k
+            + LEADERS * 2
+            + COLUMNS * SUITS
+            + ALLIANCE;
+        MAX_PLAYERS * per_player
+            + 3 * k
             + 1
             + Item::COUNT
             + SUITS
             + MAX_PLAYERS
-            + 5
+            + 11
             + QUESTIONS
-            + Step::KINDS
+            + 2 * Step::KINDS
             + Self::step_features(k)
     }
 
@@ -167,6 +219,7 @@ impl GameState {
             + STEP_FLAGS
             + 2
             + BATTLE_MODS
+            + 2 * MAX_PLAYERS
     }
 
     pub fn observe(&self, viewer: usize) -> Observation {
@@ -197,25 +250,22 @@ impl GameState {
             let ruler = self.ruler(c);
             for rel in 0..MAX_PLAYERS {
                 if rel >= n {
-                    f.skip(2 + BUILDINGS + TOKENS);
+                    f.skip(3 + BUILDINGS + TOKENS);
                     continue;
                 }
                 let p = seat(rel);
                 f.push(f32::from(state.warriors[p]) / 10.0);
                 f.push(f32::from(u8::from(ruler == Some(p))));
-                for kind in [
-                    BuildingKind::Sawmill,
-                    BuildingKind::Workshop,
-                    BuildingKind::Recruiter,
-                    BuildingKind::Roost,
-                ] {
+                // Law 4.1.1: pezzi per il crafting già usati in questo turno
+                f.push(f32::from(state.crafters_used[p]) / 3.0);
+                for kind in BUILDING_KINDS {
                     let count = state
                         .buildings
                         .iter()
                         .filter(|b| b.owner == p && b.kind == kind);
                     f.push(count.count() as f32);
                 }
-                for kind in [TokenKind::Keep, TokenKind::Wood] {
+                for kind in TOKEN_KINDS {
                     let count = state
                         .tokens
                         .iter()
@@ -238,7 +288,16 @@ impl GameState {
         let mut f = Features(&mut global, 0);
         for rel in 0..MAX_PLAYERS {
             if rel >= n {
-                f.skip(1 + FACTIONS + 2 + Item::COUNT + 1 + 2 * k + LEADERS * 2 + COLUMNS * SUITS);
+                f.skip(
+                    1 + FACTIONS
+                        + 2
+                        + Item::COUNT
+                        + SUITS
+                        + 2 * k
+                        + LEADERS * 2
+                        + COLUMNS * SUITS
+                        + ALLIANCE,
+                );
                 continue;
             }
             let p = &self.players[seat(rel)];
@@ -249,7 +308,11 @@ impl GameState {
             for item in 0..Item::COUNT {
                 f.push(p.items.iter().filter(|&&i| i as usize == item).count() as f32);
             }
-            f.push(f32::from(u8::from(p.dominance.is_some())));
+            // Law 3.3.1: seme del Dominio attivato (decide la condizione di vittoria)
+            let dominance = p
+                .dominance
+                .map(|c| self.cards.cards[usize::from(c)].suit as usize);
+            f.one_hot(SUITS, dominance);
             f.counts(k, p.crafted.iter().map(|&c| self.kind_of(c)));
             // carte note (`knowledge.rs`): degli altri, quelle che chi osserva ha visto; di sé,
             // quelle che ha visto qualcun altro
@@ -258,7 +321,7 @@ impl GameState {
                 _ => mask & (1 << viewer) != 0,
             });
             f.counts(k, known.map(|&(c, _)| self.kind_of(c)));
-            match &p.eyrie {
+            match p.state.eyrie() {
                 Some(e) => {
                     f.one_hot(LEADERS, e.leader.map(|l| l as usize));
                     let available = e.available.iter().map(|&l| l as usize);
@@ -270,12 +333,17 @@ impl GameState {
                 }
                 None => f.skip(LEADERS * 2 + COLUMNS * SUITS),
             }
+            // Law 8.2.3: i Sostenitori sono coperti, se ne vede solo il numero
+            f.push(self.supporters(seat(rel)).len() as f32 / 10.0);
+            f.push(f32::from(self.officers(seat(rel))) / 5.0);
         }
         // la propria mano; gli scarti sono pubblici
         f.counts(
             k,
             self.players[viewer].hand.iter().map(|&c| self.kind_of(c)),
         );
+        // i propri Sostenitori (Law 8.2.3: l'Alleanza può guardarli)
+        f.counts(k, self.supporters(viewer).iter().map(|&c| self.kind_of(c)));
         f.counts(k, self.discard.iter().map(|&c| self.kind_of(c)));
         f.push(self.deck.len() as f32 / 54.0);
         for &left in &self.item_supply {
@@ -292,6 +360,18 @@ impl GameState {
         f.push(f32::from(u8::from(self.turn_state.crafted)));
         f.push(f32::from(u8::from(self.turn_state.opened_path)));
         f.push(f32::from(u8::from(self.turn_state.ferry_used)));
+        // azioni e abilità già usate nel turno (es. Law 6.5.3: Reclutamento una volta)
+        let t = &self.turn_state;
+        for used in [
+            t.acted,
+            t.recruited,
+            t.despot_scored,
+            t.tax_collected,
+            t.stood_and_delivered,
+            t.codebroken,
+        ] {
+            f.push(f32::from(u8::from(used)));
+        }
         let question = match self.pending() {
             Pending::Decision { question, .. } => Some(match question {
                 Question::Buttons(_) => 0,
@@ -309,12 +389,15 @@ impl GameState {
         };
         f.one_hot(QUESTIONS, question);
         f.one_hot(Step::KINDS, top.map(|(kind, _)| kind));
-        self.encode_step(&mut f);
+        // passi in attesa sotto la domanda (es. altri Ospedali da campo o Oltraggi da risolvere)
+        let below = self.stack.iter().rev().skip(1).map(|s| s.kind().0);
+        f.counts(Step::KINDS, below);
+        self.encode_step(&mut f, viewer);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
 
-    fn encode_step(&self, f: &mut Features) {
+    fn encode_step(&self, f: &mut Features, viewer: usize) {
         let step = self.stack.last();
         let card = match step {
             Some(
@@ -362,7 +445,9 @@ impl GameState {
                 | Step::CraftPayAny { left, .. }
                 | Step::MarquisePlace { left, .. }
                 | Step::MarquisePayWood { left, .. }
-                | Step::FieldHospital { warriors: left, .. },
+                | Step::FieldHospital { warriors: left, .. }
+                | Step::SpendSupporters { left, .. }
+                | Step::MilitaryOperations { left, .. },
             ) => f32::from(*left) / 10.0,
             _ => 0.0,
         };
@@ -396,6 +481,35 @@ impl GameState {
                 f.push(flag(mods.defender_armorers));
             }
             _ => f.skip(2 + BATTLE_MODS),
+        }
+        // i giocatori coinvolti oltre a chi decide (es. il difensore negli effetti di battaglia)
+        let players = match step {
+            Some(Step::BattleClearing { attacker } | Step::BattleDefender { attacker, .. }) => {
+                [Some(*attacker), None]
+            }
+            Some(
+                Step::BattleAmbush {
+                    attacker, defender, ..
+                }
+                | Step::BattleFoil {
+                    attacker, defender, ..
+                }
+                | Step::BattleRoll {
+                    attacker, defender, ..
+                }
+                | Step::BattleEffects {
+                    attacker, defender, ..
+                },
+            ) => [Some(*attacker), Some(*defender)],
+            Some(Step::RemovePieces { dealer, taker, .. }) => [Some(*dealer), Some(*taker)],
+            Some(Step::StealCard { player, from }) => [Some(*player), Some(*from)],
+            Some(Step::Outrage {
+                player, alliance, ..
+            }) => [Some(*player), Some(*alliance)],
+            _ => [None, None],
+        };
+        for p in players {
+            f.one_hot(MAX_PLAYERS, p.map(|p| self.relative(viewer, p)));
         }
     }
 
@@ -444,12 +558,13 @@ mod tests {
     use std::sync::Arc;
 
     use super::CLEARING_FEATURES;
-    use crate::board::MAX_CLEARINGS;
+    use crate::board::{BuildingKind, Token, TokenKind, MAX_CLEARINGS};
     use crate::cards::CardDb;
-    use crate::faction::Faction;
-    use crate::map::Map;
+    use crate::factions::Faction;
+    use crate::map::{Map, Suit};
     use crate::rng::Rng;
     use crate::state::{Action, Config, GameState, Pending, Question, Step};
+    use crate::testutil::place_buildings;
 
     fn data(path: &str) -> String {
         let full = format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR"));
@@ -463,8 +578,13 @@ mod tests {
     fn new_game_on(name: &str, seed: u64) -> GameState {
         let map = Arc::new(Map::from_json(&data(&format!("maps/{name}.json"))).unwrap());
         let cards = Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap());
+        // seed dispari: anche l'Alleanza
+        let mut factions = vec![Faction::Marquise, Faction::Eyrie];
+        if seed % 2 == 1 {
+            factions.push(Faction::Alliance);
+        }
         let config = Config {
-            factions: vec![Faction::Marquise, Faction::Eyrie],
+            factions,
             seed,
             random_suits: false,
         };
@@ -517,18 +637,30 @@ mod tests {
 
     #[test]
     fn observations_have_a_fixed_shape() {
-        play(0, |g| {
-            for viewer in 0..2 {
-                let o = g.observe(viewer);
-                assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
-                assert_eq!(o.global.len(), g.global_features());
-                assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
-            }
-        });
+        for seed in 0..2 {
+            play(seed, |g| {
+                for viewer in 0..g.num_players() {
+                    let o = g.observe(viewer);
+                    assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
+                    assert_eq!(o.global.len(), g.global_features());
+                    assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
+                }
+            });
+        }
     }
 
     /// Il passo in cima alla pila, con le carte sostituite dalla prima carta dello stesso tipo:
     /// due carte uguali sono indistinguibili anche per chi gioca.
+    /// Ciò che chi decide deve poter distinguere: il passo, le azioni legali, le reazioni in
+    /// attesa e i contatori del turno.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        step: Option<Step>,
+        mask: Vec<u8>,
+        stack: Vec<usize>,
+        turn: crate::state::TurnState,
+    }
+
     fn top_step(g: &GameState) -> Option<Step> {
         let mut step = *g.stack.last()?;
         let kind = |c: crate::cards::CardId| g.cards.cards[usize::from(c)].kind_index;
@@ -560,22 +692,37 @@ mod tests {
                     return;
                 };
                 let player = *player;
-                let mut seen: Vec<(super::Observation, Option<Step>)> = Vec::new();
+                let mut seen: Vec<(super::Observation, Seen)> = Vec::new();
                 for a in g.legal_actions() {
                     let mut child = g.clone();
                     child.apply(a).unwrap();
+                    // il caso con un esito fisso (stesso generatore in ogni figlio), per
+                    // controllare anche i passi dopo i dadi (es. gli effetti di battaglia)
+                    for _ in 0..10 {
+                        if !matches!(child.pending(), Pending::Chance(_)) {
+                            break;
+                        }
+                        let outcome = child.sample_chance().unwrap();
+                        child.resolve_chance(outcome).unwrap();
+                    }
                     if !matches!(child.pending(), Pending::Decision { player: p, .. } if *p == player)
                     {
                         continue;
                     }
-                    let (obs, step) = (child.observe(player), top_step(&child));
+                    let obs = child.observe(player);
+                    let now = Seen {
+                        step: top_step(&child),
+                        mask: child.action_mask(),
+                        stack: child.stack.iter().map(|s| s.kind().0).collect(),
+                        turn: child.turn_state,
+                    };
                     for (o, s) in &seen {
                         if *o == obs {
-                            assert_eq!(*s, step, "stessa osservazione, passi diversi");
+                            assert_eq!(*s, now, "stessa osservazione, stati diversi");
                             checked += 1;
                         }
                     }
-                    seen.push((obs, step));
+                    seen.push((obs, now));
                 }
             });
         }
@@ -639,6 +786,69 @@ mod tests {
             });
         }
         assert!(checked > 1000);
+    }
+
+    #[test]
+    fn every_clearing_feature_has_the_name_of_what_it_encodes() {
+        let names = super::clearing_feature_names();
+        assert_eq!(names.len(), CLEARING_FEATURES);
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+        let index = |name: &str| names.iter().position(|n| n == name).unwrap();
+        // seed dispari: Marquise, Eyrie e Alleanza
+        let g = new_game(1);
+        let row = |o: &super::Observation| {
+            o.clearings[4 * CLEARING_FEATURES..5 * CLEARING_FEATURES].to_vec()
+        };
+        let changed = |h: &GameState| -> Vec<usize> {
+            let (a, b) = (row(&g.observe(0)), row(&h.observe(0)));
+            (0..CLEARING_FEATURES).filter(|&i| a[i] != b[i]).collect()
+        };
+        let mut h = g.clone();
+        h.board[4].warriors[1] += 1;
+        assert!(changed(&h).contains(&index("p1:warriors")));
+        let mut h = g.clone();
+        h.board[4].tokens.push(Token {
+            owner: 2,
+            kind: TokenKind::Sympathy,
+        });
+        assert_eq!(changed(&h), vec![index("p2:token:Sympathy")]);
+        let mut h = g.clone();
+        place_buildings(&mut h, 4, 2, BuildingKind::Base(Suit::Mouse), 1);
+        assert!(changed(&h).contains(&index("p2:building:Base(Mouse)")));
+    }
+
+    #[test]
+    fn turn_counters_and_pending_reactions_are_observed() {
+        // Law 6.5.3: Reclutamento una volta per turno; Ospedali da campo (6.2.3) ancora da risolvere
+        let g = new_game(0);
+        let mut h = g.clone();
+        h.turn_state.recruited = true;
+        assert_ne!(g.observe(0), h.observe(0));
+        let mut h = g.clone();
+        let top = h.stack.len() - 1;
+        h.stack.insert(
+            top,
+            Step::FieldHospital {
+                player: 0,
+                clearing: 0,
+                warriors: 1,
+            },
+        );
+        assert_ne!(g.observe(0), h.observe(0));
+    }
+
+    #[test]
+    fn the_suit_of_an_activated_dominance_is_observed() {
+        // Law 3.3.1: la carta attivata è pubblica e il seme decide la condizione di vittoria
+        let g = new_game(0);
+        let with = |kind: &str| {
+            let mut h = g.clone();
+            h.players[1].dominance = Some(crate::testutil::card(&h, kind));
+            h
+        };
+        let (fox, mouse) = (with("fox_dominance"), with("mouse_dominance"));
+        assert_ne!(fox.observe(0), mouse.observe(0));
+        assert_ne!(fox.observe(0), g.observe(0));
     }
 
     #[test]

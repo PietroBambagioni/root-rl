@@ -2,7 +2,7 @@
 
 use crate::board::{Building, BuildingKind, Token, TokenKind, MAX_CLEARINGS};
 use crate::cards::CardId;
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
@@ -175,7 +175,8 @@ impl GameState {
     pub(crate) fn marquise_daylight_buttons(&self, player: usize) -> Vec<Button> {
         let t = &self.turn_state;
         let mut buttons = Vec::new();
-        if !t.acted && !t.crafted && !self.craftable(player).is_empty() {
+        // Law 6.5: anche in più volte, finché non si prende la prima azione
+        if !t.acted && !self.craftable(player).is_empty() {
             buttons.push(Button::Craft);
         }
         if t.actions > 0 {
@@ -272,7 +273,9 @@ impl GameState {
             BuildingKind::Sawmill => SAWMILL_VP[space],
             BuildingKind::Workshop => WORKSHOP_VP[space],
             BuildingKind::Recruiter => RECRUITER_VP[space],
-            BuildingKind::Roost => unreachable!("la Marquise non costruisce posatoi"),
+            BuildingKind::Roost | BuildingKind::Base(_) => {
+                unreachable!("la Marquise costruisce solo i suoi edifici")
+            }
         };
         // piazzare prima di pagare non cambia le radure governate: l'edificio rafforza solo
         // il governo della radura scelta
@@ -422,7 +425,7 @@ mod tests {
     use crate::board::{BuildingKind, TokenKind};
     use crate::board::{Piece, Token};
     use crate::cards::CardDb;
-    use crate::faction::Faction;
+    use crate::factions::Faction;
     use crate::map::Map;
     use crate::state::{
         Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
@@ -430,8 +433,8 @@ mod tests {
     use crate::testutil::{clear_hand, give, place_buildings};
 
     fn marquise_vs_generic() -> GameState {
-        let map = Map::from_json(include_str!("../../../data/maps/fall.json")).unwrap();
-        let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
+        let map = Map::from_json(include_str!("../../../../data/maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Generic],
             seed: 1,
@@ -673,6 +676,70 @@ mod tests {
     }
 
     #[test]
+    fn a_favor_asks_field_hospitals_clearing_by_clearing() {
+        // Favore delle volpi (Autunno: volpe 0, 5, 7, 10). Come nel gioco, si toglie una radura
+        // alla volta e gli Ospedali da campo (Law 6.2.3) si chiedono prima della radura dopo
+        let mut g = set_up();
+        let fox = give(&mut g, 0, "fox_anvil");
+        let favor = give(&mut g, 1, "fox_favorofthefoxes");
+        for (c, w) in [(0, 1), (5, 2), (7, 0), (10, 1)] {
+            g.board[c].warriors[0] = w;
+        }
+        let pieces_in_5 = g.board[5].buildings.len() + g.board[5].tokens.len();
+        assert!(pieces_in_5 > 0);
+        assert!(g.favor(1, favor));
+        g.refresh();
+        let hospital = Pending::Decision {
+            player: 0,
+            question: Question::Card {
+                cards: vec![fox],
+                optional: true,
+            },
+        };
+        assert_eq!(g.pending(), &hospital);
+        assert_eq!(g.board()[0].warriors[0], 0);
+        assert_eq!(g.board()[5].warriors[0], 2);
+        assert_eq!(g.vp(1), 0);
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.pending(), &hospital);
+        assert_eq!(g.board()[5].warriors[0], 0);
+        assert!(g.board()[5].buildings.is_empty() && g.board()[5].tokens.is_empty());
+        assert_eq!(g.vp(1), pieces_in_5 as u32);
+        assert_eq!(g.board()[10].warriors[0], 1);
+        g.apply(Action::Card(fox)).unwrap();
+        assert_eq!(g.board()[11].warriors[0], 3);
+        // senza carte non si chiede più nulla: il Favore finisce
+        assert_eq!(g.board()[10].warriors[0], 0);
+        assert_ne!(g.pending(), &hospital);
+    }
+
+    #[test]
+    fn an_ambush_removing_the_keep_leaves_no_field_hospitals() {
+        // Law 4.3.1.II e 4.3.6: due colpi d'imboscata, il guerriero e poi il Mastio (Autunno 11,
+        // coniglio); Law 1.5.4: tolti tutti i pezzi, gli Ospedali (6.2.3) non hanno più Mastio
+        let mut g = set_up();
+        g.board[11].buildings.retain(|b| b.owner != 0);
+        g.board[11].tokens.retain(|t| t.kind == TokenKind::Keep);
+        g.board[11].warriors[..2].copy_from_slice(&[1, 1]);
+        let cobbler = give(&mut g, 0, "bunny_cobbler");
+        let ambush = give(&mut g, 1, "bunny_ambush");
+        g.start(Step::BattleClearing { attacker: 0 });
+        g.apply(Action::Clearing(11)).unwrap();
+        g.apply(Action::Player(1)).unwrap();
+        g.apply(Action::Card(ambush)).unwrap();
+        assert_eq!(g.keep_clearing(0), None);
+        assert_eq!(g.board()[11].warriors[0], 0);
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                player: 0,
+                question: Question::Card { .. }
+            }
+        ));
+        assert_eq!(g.hand(0), &[cobbler]);
+    }
+
+    #[test]
     fn field_hospitals_are_optional_and_need_the_keep() {
         let mut g = set_up();
         give(&mut g, 0, "fox_anvil");
@@ -697,7 +764,7 @@ mod tests {
     fn tax_collector_draws_before_field_hospitals() {
         // come nel gioco: la carta pescata con l'Esattore serve già per gli Ospedali da campo
         let mut g = set_up();
-        crate::effects::tests::craft_for(&mut g, 0, crate::effects::TAX_COLLECTOR);
+        crate::rules::effects::tests::craft_for(&mut g, 0, crate::rules::effects::TAX_COLLECTOR);
         let i = g
             .deck
             .iter()
@@ -769,6 +836,24 @@ mod tests {
         give(&mut g, 0, "fox_anvil");
         g.refresh();
         assert_eq!(buttons(&g)[1], Button::Craft);
+        press(&mut g, Button::Recruit);
+        assert!(!buttons(&g).contains(&Button::Craft));
+    }
+
+    #[test]
+    fn crafting_can_resume_until_the_first_action() {
+        // Law 6.5: il crafting viene prima delle azioni, anche in più volte (es. dopo una carta
+        // pescata con l'Esattore); officine volpe in 5 e 0
+        let mut g = set_up();
+        place_buildings(&mut g, 0, 0, BuildingKind::Workshop, 1);
+        let anvil = give(&mut g, 0, "fox_anvil");
+        g.refresh();
+        press(&mut g, Button::Craft);
+        g.apply(Action::Card(anvil)).unwrap();
+        assert!(!buttons(&g).contains(&Button::Craft));
+        give(&mut g, 0, "mouse_crossbow");
+        g.refresh();
+        assert!(buttons(&g).contains(&Button::Craft));
         press(&mut g, Button::Recruit);
         assert!(!buttons(&g).contains(&Button::Craft));
     }

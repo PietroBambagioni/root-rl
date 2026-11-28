@@ -2,7 +2,7 @@
 
 use crate::board::{BuildingKind, TokenKind};
 use crate::cards::CardId;
-use crate::faction::Faction;
+use crate::factions::{Faction, FactionState};
 use crate::map::Suit;
 use crate::state::{GameState, Step};
 
@@ -100,21 +100,21 @@ impl EyrieState {
 
 impl GameState {
     pub(crate) fn eyrie(&self, player: usize) -> &EyrieState {
-        let Some(e) = &self.players[player].eyrie else {
+        let Some(e) = self.players[player].state.eyrie() else {
             unreachable!("stato dell'Eyrie chiesto per un'altra fazione");
         };
         e
     }
 
     pub(crate) fn eyrie_mut(&mut self, player: usize) -> &mut EyrieState {
-        let Some(e) = &mut self.players[player].eyrie else {
+        let FactionState::Eyrie(e) = &mut self.players[player].state else {
             unreachable!("stato dell'Eyrie chiesto per un'altra fazione");
         };
         e
     }
 
     pub fn leader(&self, player: usize) -> Option<Leader> {
-        self.players[player].eyrie.as_ref().and_then(|e| e.leader)
+        self.players[player].state.eyrie().and_then(|e| e.leader)
     }
 
     pub fn decree(&self, player: usize) -> &[Vec<DecreeCard>; 4] {
@@ -405,15 +405,15 @@ mod tests {
     use super::{DecreeAction, DecreeCard, Leader, LEADERS, WARRIORS};
     use crate::board::BuildingKind;
     use crate::cards::CardDb;
-    use crate::faction::Faction;
+    use crate::factions::Faction;
     use crate::map::Map;
     use crate::map::Suit;
     use crate::state::{Action, Button, ChanceOutcome, Config, GameState, Pending, Question, Step};
     use crate::testutil::{clear_hand, give, place_buildings};
 
     pub(crate) fn marquise_vs_eyrie() -> GameState {
-        let map = Map::from_json(include_str!("../../../data/maps/fall.json")).unwrap();
-        let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
+        let map = Map::from_json(include_str!("../../../../data/maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
         let config = Config {
             factions: vec![Faction::Marquise, Faction::Eyrie],
             seed: 1,
@@ -463,6 +463,36 @@ mod tests {
         g.apply(Action::Leader(leader)).unwrap();
         g.apply(Action::Button(0)).unwrap(); // fine del Giorno della Marquise
         g
+    }
+
+    #[test]
+    fn birdsong_cards_come_before_adding_to_the_decree() {
+        // Stand and Deliver vale "in Alba"; l'ordine lo sceglie chi è di turno (Law 1.1.3) e il
+        // gioco la offre prima del Decreto (oracolo 99bea7e8): la carta rubata si può aggiungere
+        let mut g = eyrie_birdsong(Leader::Charismatic);
+        clear_hand(&mut g, 0);
+        clear_hand(&mut g, 1);
+        give(&mut g, 1, "fox_anvil");
+        let deliver = give(&mut g, 1, "fox_standanddeliver");
+        g.players[1].hand.retain(|&c| c != deliver);
+        g.players[1].crafted.push(deliver);
+        let sword = give(&mut g, 0, "mouse_sword");
+        g.stack.clear();
+        g.start(Step::Birdsong);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Buttons(vec![Button::EndBirdsong, Button::StandAndDeliver])
+            }
+        );
+        g.apply(Action::Button(1)).unwrap();
+        g.resolve_chance(ChanceOutcome::Index(0)).unwrap();
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision { player: 1, question: Question::Card { cards, .. } }
+                if cards.contains(&sword)
+        ));
     }
 
     #[test]
@@ -641,7 +671,7 @@ mod tests {
             "mouse_favorofthemice",
             DecreeAction::Move,
         );
-        crate::effects::tests::craft_for(&mut g, 1, crate::effects::TAX_COLLECTOR);
+        crate::rules::effects::tests::craft_for(&mut g, 1, crate::rules::effects::TAX_COLLECTOR);
         g.refresh();
         // dal menu del crafting si passa al Decreto senza richiedere le abilità
         g.apply(Action::Button(0)).unwrap();
@@ -660,6 +690,47 @@ mod tests {
         assert_eq!(g.board()[2].warriors[1], 7);
         assert_eq!(g.hand(1).len(), hand + 1);
         // usato una volta: si torna al seme della prossima carta
+        assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Mouse)]);
+    }
+
+    #[test]
+    fn dominance_is_offered_between_decree_cards() {
+        // Law 3.3.1 e 3.3.4: durante il Giorno, quindi anche mentre si risolve il Decreto
+        let mut g = eyrie_daylight(
+            Leader::Charismatic,
+            "mouse_favorofthemice",
+            DecreeAction::Move,
+        );
+        // a due giocatori il Dominio è fuori dal mazzo (Law 5.1.3): lo si mette a mano
+        let fox = crate::testutil::card(&g, "fox_dominance");
+        let mouse = crate::testutil::card(&g, "mouse_dominance");
+        g.players[1].hand.push(fox);
+        g.available_dominance.push(mouse);
+        let crossbow = give(&mut g, 1, "mouse_crossbow");
+        g.players[1].vp = 10;
+        g.refresh();
+        g.apply(Action::Button(0)).unwrap();
+        g.apply(Action::Suit(Suit::Bird)).unwrap();
+        g.apply(Action::Clearing(2)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 1,
+                question: Question::Buttons(vec![
+                    Button::ResolveDecree,
+                    Button::ActivateDominance,
+                    Button::TakeDominance
+                ])
+            }
+        );
+        g.apply(Action::Button(1)).unwrap();
+        g.apply(Action::Card(fox)).unwrap();
+        assert_eq!(g.active_dominance(1), Some(fox));
+        g.apply(Action::Button(1)).unwrap();
+        g.apply(Action::Card(mouse)).unwrap();
+        g.apply(Action::Card(crossbow)).unwrap();
+        assert_eq!(g.hand(1), &[mouse]);
+        // usate: si torna al seme della prossima carta
         assert_eq!(g.legal_actions(), vec![Action::Suit(Suit::Mouse)]);
     }
 

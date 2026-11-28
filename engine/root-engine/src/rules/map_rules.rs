@@ -93,7 +93,7 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use crate::eyrie::DecreeAction;
+    use crate::factions::eyrie::DecreeAction;
     use crate::state::{Action, Button, Pending, Question, Step};
     use crate::testutil::{clear_hand, game, game_on, give};
 

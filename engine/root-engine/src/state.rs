@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
-use crate::effects::BattleMods;
-use crate::eyrie::DECREE_COLUMNS;
-use crate::eyrie::{DecreeAction, DecreeCard, EyrieState, Leader};
-use crate::faction::Faction;
+use crate::factions::eyrie::DECREE_COLUMNS;
+use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
+use crate::factions::{alliance, marquise};
+use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
-use crate::marquise;
 use crate::rng::Rng;
+use crate::rules::effects::BattleMods;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -115,11 +115,21 @@ pub enum Button {
     OpenPath,
     /// Decifratori: una volta nel Giorno guarda la mano di un altro giocatore.
     Codebreakers,
+    /// Law 8.5.2: Mobilitazione.
+    Mobilize,
+    /// Law 8.5.3: Addestramento.
+    Train,
+    /// Law 8.6.1: fine delle Operazioni Militari.
+    EndOperations,
+    /// Law 8.6.1.I: un movimento.
+    Move,
+    /// Law 8.6.1.IV: Organizzare.
+    Organize,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 17] = [
+    pub const ALL: [Button; 22] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -137,6 +147,11 @@ impl Button {
         Button::SpendBird,
         Button::OpenPath,
         Button::Codebreakers,
+        Button::Mobilize,
+        Button::Train,
+        Button::EndOperations,
+        Button::Move,
+        Button::Organize,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -400,6 +415,12 @@ pub(crate) enum Step {
     Codebreakers {
         player: usize,
     },
+    /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
+    Favor {
+        player: usize,
+        card: CardId,
+        from: usize,
+    },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
         player: usize,
@@ -435,6 +456,70 @@ pub(crate) enum Step {
     EyrieNewRoost {
         player: usize,
     },
+    /// Come `Draw`, ma le carte vanno nei Sostenitori dell'Alleanza (Law 8.3.4, 8.2.6).
+    SupporterDraw {
+        player: usize,
+        n: u8,
+    },
+    /// Law 8.4.1: Rivolta, facoltativa e ripetibile: radura...
+    AllianceRevolt {
+        player: usize,
+    },
+    /// ...poi, pagati i sostenitori, l'effetto (automatico).
+    Revolt {
+        player: usize,
+        clearing: usize,
+    },
+    /// Law 8.4.2: Diffondere la Simpatia, facoltativa e ripetibile: radura...
+    AllianceSpread {
+        player: usize,
+    },
+    /// ...poi, pagati i sostenitori, il segnalino (automatico).
+    Sympathize {
+        player: usize,
+        clearing: usize,
+    },
+    /// Law 8.4.1.II, 8.4.2.II: spendi ancora `left` sostenitori del seme della radura.
+    SpendSupporters {
+        player: usize,
+        clearing: usize,
+        left: u8,
+    },
+    /// Law 8.5.2: carta della mano da aggiungere ai Sostenitori.
+    Mobilize {
+        player: usize,
+    },
+    /// Law 8.5.3: carta da spendere per un ufficiale.
+    Train {
+        player: usize,
+    },
+    /// Law 8.6.1: Operazioni Militari, ne restano `left`.
+    MilitaryOperations {
+        player: usize,
+        left: u8,
+    },
+    /// Law 8.6.1.III: radura con una Base in cui reclutare.
+    AllianceRecruit {
+        player: usize,
+    },
+    /// Law 8.6.1.IV: radura da organizzare.
+    Organize {
+        player: usize,
+    },
+    /// Law 8.6.2: pesca della Sera, contata a operazioni finite (automatico).
+    AllianceDraw {
+        player: usize,
+    },
+    /// Law 8.2.6: Oltraggio, `player` dà a `alliance` una carta del seme della radura.
+    Outrage {
+        player: usize,
+        alliance: usize,
+        clearing: usize,
+    },
+    /// Law 8.2.4: senza Basi, l'Alleanza scarta sostenitori fino a cinque.
+    DiscardSupporters {
+        player: usize,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -446,7 +531,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 56;
+    pub(crate) const KINDS: usize = 71;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -509,6 +594,21 @@ impl Step {
             Step::OpenPathTo { from, .. } => (53, [Some(*from), None]),
             Step::OpenPathCard { from, to, .. } => (54, [Some(*from), Some(*to)]),
             Step::Codebreakers { .. } => (55, [None, None]),
+            Step::SupporterDraw { .. } => (56, [None, None]),
+            Step::AllianceRevolt { .. } => (57, [None, None]),
+            Step::Revolt { clearing, .. } => (58, [Some(*clearing), None]),
+            Step::AllianceSpread { .. } => (59, [None, None]),
+            Step::Sympathize { clearing, .. } => (60, [Some(*clearing), None]),
+            Step::SpendSupporters { clearing, .. } => (61, [Some(*clearing), None]),
+            Step::Mobilize { .. } => (62, [None, None]),
+            Step::Train { .. } => (63, [None, None]),
+            Step::MilitaryOperations { .. } => (64, [None, None]),
+            Step::AllianceRecruit { .. } => (65, [None, None]),
+            Step::Organize { .. } => (66, [None, None]),
+            Step::AllianceDraw { .. } => (67, [None, None]),
+            Step::Outrage { clearing, .. } => (68, [Some(*clearing), None]),
+            Step::DiscardSupporters { .. } => (69, [None, None]),
+            Step::Favor { .. } => (70, [None, None]),
         }
     }
 }
@@ -551,7 +651,7 @@ pub(crate) struct Player {
     pub(crate) items: Vec<Item>,
     /// Law 3.3.1: carta Dominio attivata (nell'area di gioco).
     pub(crate) dominance: Option<CardId>,
-    pub(crate) eyrie: Option<EyrieState>,
+    pub(crate) state: FactionState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -588,7 +688,7 @@ impl Player {
             crafted: Vec::new(),
             items: Vec::new(),
             dominance: None,
-            eyrie: (faction == Faction::Eyrie).then(EyrieState::new),
+            state: FactionState::new(faction),
         }
     }
 }
@@ -602,6 +702,11 @@ impl GameState {
     pub fn new(map: Arc<Map>, cards: Arc<CardDb>, config: Config) -> Result<Self, EngineError> {
         let n = config.factions.len();
         if !(2..=MAX_PLAYERS).contains(&n) || map.clearings.len() > MAX_CLEARINGS {
+            return Err(EngineError::InvalidConfig);
+        }
+        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test)
+        let f = &config.factions;
+        if (0..n).any(|i| f[i] != Faction::Generic && f[..i].contains(&f[i])) {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
@@ -820,12 +925,17 @@ impl GameState {
                     Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
                         unreachable!("bottone dell'Alba nel menu del Giorno")
                     }
+                    Button::EndOperations | Button::Move | Button::Organize => {
+                        unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
+                    }
                     Button::ActivateDominance => {
                         self.stack.push(Step::ActivateDominance { player });
                     }
                     Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
                     Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
                     Button::Codebreakers => self.stack.push(Step::Codebreakers { player }),
+                    Button::Mobilize => self.stack.push(Step::Mobilize { player }),
+                    Button::Train => self.stack.push(Step::Train { player }),
                     Button::Craft => {
                         self.turn_state.crafted = true;
                         self.stack.push(Step::Craft {
@@ -1128,6 +1238,24 @@ impl GameState {
                     },
                     Step::Codebreakers { player },
                 ]),
+                Button::ActivateDominance => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::ActivateDominance { player },
+                ]),
+                Button::TakeDominance => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::TakeDominance { player },
+                ]),
                 // fine del Giorno
                 _ => {}
             },
@@ -1236,7 +1364,7 @@ impl GameState {
                 }),
                 Action::Piece(piece),
             ) => {
-                self.remove_piece(dealer, taker, clearing, piece);
+                self.battle_remove_piece(dealer, taker, clearing, piece);
                 if left > 1 {
                     self.stack.push(Step::RemovePieces {
                         dealer,
@@ -1246,6 +1374,83 @@ impl GameState {
                     });
                 }
             }
+            (Some(Step::AllianceRevolt { player }), Action::Clearing(clearing)) => {
+                self.stack.extend([
+                    Step::AllianceRevolt { player },
+                    Step::Revolt { player, clearing },
+                    Step::SpendSupporters {
+                        player,
+                        clearing,
+                        left: alliance::REVOLT_COST,
+                    },
+                ]);
+            }
+            (Some(Step::AllianceSpread { player }), Action::Clearing(clearing)) => {
+                let left = self.spread_cost(player, clearing);
+                self.stack.extend([
+                    Step::AllianceSpread { player },
+                    Step::Sympathize { player, clearing },
+                    Step::SpendSupporters {
+                        player,
+                        clearing,
+                        left,
+                    },
+                ]);
+            }
+            (Some(Step::AllianceRevolt { .. } | Step::AllianceSpread { .. }), Action::Pass) => {}
+            (
+                Some(Step::SpendSupporters {
+                    player,
+                    clearing,
+                    left,
+                }),
+                Action::Card(card),
+            ) => {
+                self.spend_supporter(player, card);
+                if left > 1 {
+                    self.stack.push(Step::SpendSupporters {
+                        player,
+                        clearing,
+                        left: left - 1,
+                    });
+                }
+            }
+            (Some(Step::MilitaryOperations { player, left }), Action::Button(i)) => {
+                let button = self.military_operations(player)[i];
+                if button != Button::EndOperations {
+                    self.stack.push(Step::MilitaryOperations {
+                        player,
+                        left: left - 1,
+                    });
+                }
+                match button {
+                    Button::EndOperations => {}
+                    Button::Move => self.stack.push(Step::MoveOrigin {
+                        player,
+                        optional: false,
+                    }),
+                    Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
+                    Button::Recruit => self.stack.push(Step::AllianceRecruit { player }),
+                    Button::Organize => self.stack.push(Step::Organize { player }),
+                    _ => unreachable!("bottone fuori dalle Operazioni Militari"),
+                }
+            }
+            (Some(Step::AllianceRecruit { player }), Action::Clearing(c)) => {
+                self.board[c].warriors[player] += 1;
+            }
+            (Some(Step::Organize { player }), Action::Clearing(c)) => self.organize(player, c),
+            (
+                Some(Step::Outrage {
+                    player, alliance, ..
+                }),
+                Action::Card(card),
+            ) => self.give_supporter(player, alliance, card),
+            (Some(Step::DiscardSupporters { player }), Action::Card(card)) => {
+                self.spend_supporter(player, card);
+                self.stack.push(Step::DiscardSupporters { player });
+            }
+            (Some(Step::Mobilize { player }), Action::Card(card)) => self.mobilize(player, card),
+            (Some(Step::Train { player }), Action::Card(card)) => self.train(player, card),
             (Some(Step::DiscardDown { player }), Action::Card(card)) => {
                 self.play_card(player, card);
                 self.stack.push(Step::DiscardDown { player });
@@ -1621,6 +1826,11 @@ impl GameState {
                         self.stack.push(match self.players[player].faction {
                             Faction::Marquise => Step::MarquiseKeep { player },
                             Faction::Eyrie => Step::EyrieCorner { player },
+                            // Law 8.3.4: tre carte coperte nei Sostenitori
+                            Faction::Alliance => Step::SupporterDraw {
+                                player,
+                                n: alliance::STARTING_SUPPORTERS,
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -1720,6 +1930,10 @@ impl GameState {
                         question: Question::Clearing(self.closed_path_ends(player, Some(from))),
                     };
                 }
+                Step::Favor { player, card, from } => {
+                    self.stack.pop();
+                    self.favor_from(player, card, from);
+                }
                 Step::Codebreakers { player } => {
                     return Pending::Decision {
                         player,
@@ -1788,6 +2002,151 @@ impl GameState {
                             // Law 2.1: il rimescolamento è immediato
                             self.reshuffle();
                         }
+                    }
+                }
+                Step::SupporterDraw { player, n } => {
+                    if n == 0 || (self.deck.is_empty() && self.discard.is_empty()) {
+                        self.stack.pop();
+                    } else if self.deck.is_empty() {
+                        self.reshuffle();
+                    } else {
+                        let card = self.deck.remove(0);
+                        self.stack.pop();
+                        self.stack.push(Step::SupporterDraw { player, n: n - 1 });
+                        self.gain_supporter(player, card);
+                        if self.deck.is_empty() && !self.discard.is_empty() {
+                            // Law 2.1: il rimescolamento è immediato
+                            self.reshuffle();
+                        }
+                    }
+                }
+                Step::MilitaryOperations { player, left } => {
+                    let menu = self.military_operations(player);
+                    if left == 0 || menu.len() == 1 {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Buttons(menu),
+                        };
+                    }
+                }
+                Step::Outrage {
+                    player,
+                    alliance,
+                    clearing,
+                } => {
+                    let cards = self.outrage_choices(player, clearing);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.outrage_auto(player, alliance, clearing);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
+                Step::DiscardSupporters { player } => {
+                    let cards = self.excess_supporters(player);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.discard_supporters_auto(player);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
+                Step::AllianceDraw { player } => {
+                    self.stack.pop();
+                    let n = self.alliance_evening_draw(player);
+                    self.stack.push(Step::Draw { player, n });
+                }
+                Step::AllianceRecruit { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.alliance_recruit_options(player)),
+                    };
+                }
+                Step::Organize { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.organize_options(player)),
+                    };
+                }
+                Step::Mobilize { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.players[player].hand.clone(),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::Train { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.train_cards(player),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::AllianceRevolt { player } => {
+                    let options = self.revolt_options(player);
+                    if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalClearing(options),
+                        };
+                    }
+                }
+                Step::AllianceSpread { player } => {
+                    let options = self.spread_options(player);
+                    if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalClearing(options),
+                        };
+                    }
+                }
+                Step::Revolt { player, clearing } => {
+                    self.stack.pop();
+                    self.revolt(player, clearing);
+                }
+                Step::Sympathize { player, clearing } => {
+                    self.stack.pop();
+                    self.place_sympathy(player, clearing);
+                }
+                Step::SpendSupporters {
+                    player,
+                    clearing,
+                    left,
+                } => {
+                    let cards = self.supporter_choices(player, clearing, left);
+                    if cards.is_empty() {
+                        self.stack.pop();
+                        self.spend_supporters_auto(player, clearing, left);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
                     }
                 }
                 Step::DiscardDown { player } => {
@@ -1883,11 +2242,18 @@ impl GameState {
                         self.winner = Some(self.current);
                     }
                     let player = self.current;
-                    // le abilità dell'Alba si offrono dopo i passi di fazione
+                    // le abilità dell'Alba si offrono anche dopo i passi di fazione
                     self.stack.push(Step::BirdsongCards { player });
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.4: un legno per segheria
                         self.start_placement(player, marquise::Placement::Wood);
+                    }
+                    if self.players[player].faction == Faction::Alliance {
+                        // Law 8.4: prima le Rivolte, poi Diffondere la Simpatia
+                        self.stack.extend([
+                            Step::AllianceSpread { player },
+                            Step::AllianceRevolt { player },
+                        ]);
                     }
                     if self.players[player].faction == Faction::Eyrie {
                         // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)
@@ -1903,6 +2269,9 @@ impl GameState {
                             self.stack.push(Step::Draw { player, n: 1 });
                         }
                     }
+                    // le carte "in Alba" si usano quando si vuole (Law 1.1.3: sceglie chi è di
+                    // turno): anche prima dei passi di fazione, come nel gioco
+                    self.stack.push(Step::BirdsongCards { player });
                 }
                 Step::Evening => {
                     self.stack.pop();
@@ -1920,6 +2289,16 @@ impl GameState {
                         let n = self.eyrie_evening_draw(player);
                         self.stack
                             .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                    }
+                    if self.players[player].faction == Faction::Alliance {
+                        // Law 8.6: Operazioni Militari, poi pesca e scarto fino a cinque. La
+                        // pesca si conta dopo le operazioni (le Basi possono cambiare)
+                        let left = self.officers(player);
+                        self.stack.extend([
+                            Step::DiscardDown { player },
+                            Step::AllianceDraw { player },
+                            Step::MilitaryOperations { player, left },
+                        ]);
                     }
                 }
                 Step::Daylight => {

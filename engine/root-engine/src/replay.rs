@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::cards::{CardDb, CardId, Item};
-use crate::faction::Faction;
+use crate::factions::Faction;
 use crate::map::{Map, Suit};
 use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending, SUIT_MARKERS};
 
@@ -49,6 +49,13 @@ pub(crate) struct EyrieProjection {
     decree: Vec<Vec<String>>,
 }
 
+/// Law 8.2.3: sostenitori (ordinati) e ufficiali.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct AllianceProjection {
+    supporters: Vec<String>,
+    officers: u8,
+}
+
 /// Stato visibile, uguale campo per campo a `project` in `tools/oracle_to_replay.py`.
 /// Le liste senza ordine sono ordinate; il mazzo è nell'ordine di pesca.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -62,6 +69,8 @@ pub(crate) struct Projection {
     player_items: Vec<Vec<String>>,
     persistent: Vec<Vec<String>>,
     eyrie: Vec<Option<EyrieProjection>>,
+    #[serde(default)]
+    alliance: Vec<Option<AllianceProjection>>,
     /// Law M.4.2: sentieri chiusi rimasti, ogni coppia e la lista ordinate.
     #[serde(default)]
     closed_paths: Vec<[usize; 2]>,
@@ -106,7 +115,8 @@ const MAX_SKIPPED: usize = 2;
 
 struct Miss {
     closest: Projection,
-    ended: Option<usize>,
+    /// Vincitori delle partite finite incontrate nella ricerca, anche oltre `SLACK`.
+    ended: Vec<usize>,
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -191,7 +201,7 @@ impl GameState {
                 .players
                 .iter()
                 .map(|p| {
-                    p.eyrie.as_ref().map(|e| EyrieProjection {
+                    p.state.eyrie().map(|e| EyrieProjection {
                         leader: e.leader.map(|l| format!("{l:?}")),
                         available: sorted(e.available.iter().map(|l| format!("{l:?}")).collect()),
                         decree: e
@@ -201,13 +211,27 @@ impl GameState {
                                 sorted(
                                     col.iter()
                                         .map(|&c| match c {
-                                            crate::eyrie::DecreeCard::Vizier => "vizier".into(),
-                                            crate::eyrie::DecreeCard::Card(id) => self.kind(id),
+                                            crate::factions::eyrie::DecreeCard::Vizier => {
+                                                "vizier".into()
+                                            }
+                                            crate::factions::eyrie::DecreeCard::Card(id) => {
+                                                self.kind(id)
+                                            }
                                         })
                                         .collect(),
                                 )
                             })
                             .collect(),
+                    })
+                })
+                .collect(),
+            alliance: self
+                .players
+                .iter()
+                .map(|p| {
+                    p.state.alliance().map(|a| AllianceProjection {
+                        supporters: self.kinds(&a.supporters),
+                        officers: a.officers,
                     })
                 })
                 .collect(),
@@ -282,6 +306,12 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
             d += lists(&x.decree, &y.decree);
         }
     }
+    for (x, y) in a.alliance.iter().zip(&b.alliance) {
+        if let (Some(x), Some(y)) = (x, y) {
+            d += multiset_distance(&x.supporters, &y.supporters);
+            d += u32::from(x.officers.abs_diff(y.officers));
+        }
+    }
     d
 }
 
@@ -313,6 +343,7 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
     field!(player_items);
     field!(persistent);
     field!(eyrie);
+    field!(alliance);
     field!(closed_paths);
     field!(ferry);
     out.join("\n  ")
@@ -410,13 +441,13 @@ fn search(
         .collect();
     let limit = level.iter().map(|(d, _)| *d).min().unwrap_or(0) + SLACK;
     let mut best = level[0].clone();
-    let mut ended = None;
+    let mut ended = Vec::new();
     let mut explored = 0;
     for _ in 0..=MAX_DEPTH {
         let mut found: Vec<Node> = Vec::new();
         for (d, n) in &level {
             if let Pending::GameOver { winner } = n.game.pending() {
-                ended.get_or_insert(*winner);
+                ended.push(*winner);
             }
             if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
                 found.push(n.clone());
@@ -426,10 +457,17 @@ fn search(
             found.truncate(MAX_CANDIDATES);
             return Ok(found);
         }
+        // il limite si controlla qui, dopo aver guardato l'ultimo livello generato
+        if explored > MAX_NODES {
+            break;
+        }
         let mut next_level = Vec::new();
         for (_, n) in &level {
             for next in successors(n, shuffles) {
                 let d = distance(&next.game.project(), target);
+                if let Pending::GameOver { winner } = next.game.pending() {
+                    ended.push(*winner);
+                }
                 if d < best.0 {
                     best = (d, next.clone());
                 }
@@ -439,7 +477,7 @@ fn search(
             }
         }
         explored += next_level.len();
-        if next_level.is_empty() || explored > MAX_NODES {
+        if next_level.is_empty() {
             break;
         }
         level = next_level;
@@ -459,6 +497,7 @@ fn faction(name: &str) -> Faction {
     match name {
         "Marquise" => Faction::Marquise,
         "Eyrie" => Faction::Eyrie,
+        "Alliance" => Faction::Alliance,
         other => panic!("fazione {other} non ancora nel motore"),
     }
 }
@@ -531,7 +570,7 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
                     // Law 3.1: il motore chiude appena si arriva a 30, il gioco finisce prima
                     // l'azione in corso; i punti successivi non contano se il vincitore è lo
                     // stesso
-                    _ if miss.ended.is_some() && miss.ended == r.winner => return Ok(skipped),
+                    _ if r.winner.is_some_and(|w| miss.ended.contains(&w)) => return Ok(skipped),
                     _ => {
                         return Err(format!(
                             "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
@@ -571,10 +610,14 @@ mod tests {
     }
 
     fn record_random_game_on(name: &str, seed: u64) -> Replay {
+        record_random_game_with(name, &["Eyrie", "Marquise"], seed)
+    }
+
+    fn record_random_game_with(name: &str, factions: &[&str], seed: u64) -> Replay {
         let map = Map::from_json(&data(&format!("maps/{name}.json"))).unwrap();
         let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
         let config = Config {
-            factions: vec![Faction::Eyrie, Faction::Marquise],
+            factions: factions.iter().map(|f| faction(f)).collect(),
             seed,
             random_suits: false,
         };
@@ -613,7 +656,7 @@ mod tests {
         Replay {
             game: format!("casuale {name} {seed}"),
             map: name.into(),
-            factions: vec!["Eyrie".into(), "Marquise".into()],
+            factions: factions.iter().map(|f| f.to_string()).collect(),
             suits: g.map().clearings.iter().map(|c| c.suit.unwrap()).collect(),
             deck: shuffles.next().unwrap(),
             refills: shuffles.collect(),
@@ -634,6 +677,17 @@ mod tests {
                 let r = record_random_game_on(name, seed);
                 replay(&r).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn three_faction_games_with_the_alliance_replay_through_their_own_projections() {
+        // T3.7: basi, simpatia, sostenitori e ufficiali nella proiezione
+        for seed in 0..5 {
+            let r = record_random_game_with("fall", &["Marquise", "Eyrie", "Alliance"], seed);
+            let last = &r.checkpoints.last().unwrap().state;
+            assert!(last.alliance[2].is_some(), "seme {seed}");
+            replay(&r).unwrap();
         }
     }
 
@@ -660,6 +714,65 @@ mod tests {
         assert_eq!(distance(&engine, &oracle), 0);
         oracle.discard.pop();
         assert_ne!(distance(&engine, &oracle), 0);
+    }
+
+    #[test]
+    fn an_engine_end_past_the_slack_is_still_seen() {
+        // 95d425f6: dal punto di partenza la Marquise vince in rami vicini al bersaglio,
+        // l'Eyrie (il vincitore dell'oracolo) solo in un ramo oltre `SLACK`, che va registrato
+        for seed in 0..20 {
+            let r = record_random_game(seed);
+            let map = Map::from_json(&data("maps/fall.json")).unwrap();
+            let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+            let config = Config {
+                factions: vec![Faction::Eyrie, Faction::Marquise],
+                seed,
+                random_suits: false,
+            };
+            let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
+            let mut pick = Rng::new(seed);
+            let mut before = None;
+            let winner = loop {
+                match g.pending().clone() {
+                    Pending::Chance(_) => {
+                        let outcome = g.sample_chance().unwrap();
+                        g.resolve_chance(outcome).unwrap();
+                        continue;
+                    }
+                    Pending::GameOver { winner } => break winner,
+                    Pending::Decision { .. } => {}
+                }
+                before = Some(g.clone());
+                let actions = g.legal_actions();
+                g.apply(actions[pick.below(actions.len() as u64) as usize])
+                    .unwrap();
+            };
+            let start = before.unwrap();
+            // bersaglio: lo stato prima della fine, con i punti del vincitore allontanati
+            let mut target = start.project();
+            target.vp[winner] -= 1;
+            let limit = distance(&start.project(), &target) + SLACK;
+            if distance(&g.project(), &target) <= limit {
+                continue;
+            }
+            let shuffles: Vec<Vec<String>> = std::iter::once(r.deck.clone())
+                .chain(r.refills.iter().cloned())
+                .collect();
+            let starts = vec![Node {
+                game: start,
+                shuffle: shuffles.len(),
+            }];
+            let Err(miss) = search(starts, &target, &shuffles) else {
+                panic!("seed {seed}: bersaglio raggiunto");
+            };
+            assert!(
+                miss.ended.contains(&winner),
+                "seed {seed}: {:?}",
+                miss.ended
+            );
+            return;
+        }
+        panic!("nessuna partita con la fine oltre SLACK");
     }
 
     #[test]

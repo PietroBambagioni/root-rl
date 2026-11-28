@@ -72,3 +72,30 @@ def test_random_suits_change_the_observed_clearings():
     assert (suits(1, True).sum(axis=0) == 4).all()
     assert not np.array_equal(suits(1, True), suits(2, True))
     assert np.array_equal(suits(1, False), suits(2, False))
+
+
+def test_three_factions_with_the_alliance():
+    # T3.7: l'env accetta l'Alleanza (Law 8) come terza fazione
+    env = RootEnv(factions=("marquise", "eyrie", "alliance"))
+    api_test(env, num_cycles=1_000)
+    finished = 0
+    for seed in range(20):
+        play_random_game(env, seed)
+        finished += env.game.winner is not None
+    assert finished > 10
+
+
+def test_adjacency_follows_opened_paths():
+    """Law M.4.3: aprire un sentiero della Montagna cambia l'adiacenza che vede l'agente."""
+    env = RootEnv(map_name="mountain")
+    env.reset(seed=0)
+    start = env.game.adjacency().copy()
+    rng = np.random.default_rng(0)
+    for agent in env.agent_iter():
+        obs, _, terminated, truncated, _ = env.last()
+        np.testing.assert_array_equal(obs["adjacency"], env.game.adjacency())
+        if terminated or truncated:
+            env.step(None)
+            continue
+        env.step(int(rng.choice(np.flatnonzero(obs["action_mask"]))))
+    assert not np.array_equal(start, env.game.adjacency())

@@ -43,6 +43,7 @@ impl GameState {
         if !self.map.adjacent[from].contains(&to) {
             self.use_ferry(player, to);
         }
+        self.check_outrage(player, to);
     }
 }
 

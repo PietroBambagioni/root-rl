@@ -4,9 +4,10 @@
 
 use crate::board::Piece;
 use crate::cards::CardId;
-use crate::effects::BattleMods;
-use crate::eyrie::Leader;
+use crate::factions::eyrie::Leader;
+use crate::factions::Faction;
 use crate::map::Suit;
+use crate::rules::effects::BattleMods;
 use crate::state::{GameState, Step};
 
 /// Colpi inflitti da un'imboscata non sventata (Law 4.3.1.II).
@@ -74,7 +75,11 @@ impl GameState {
         dice: [u8; 2],
     ) {
         let c = &self.board[clearing];
-        let (high, low) = (dice[0].max(dice[1]), dice[0].min(dice[1]));
+        let (mut high, mut low) = (dice[0].max(dice[1]), dice[0].min(dice[1]));
+        // Law 8.2.2: Guerriglia, l'Alleanza in difesa usa il tiro più alto
+        if self.players[defender].faction == Faction::Alliance {
+            std::mem::swap(&mut high, &mut low);
+        }
         let rolled = [
             high.min(c.warriors[attacker]),
             low.min(c.warriors[defender]),
@@ -153,14 +158,15 @@ impl GameState {
     /// segnalini, nell'ordine scelto da chi subisce i colpi (passo `RemovePieces`).
     fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
         let (warriors, left) = self.remove_warriors(taker, clearing, hits);
-        self.push_remove_pieces(dealer, taker, clearing, left);
+        // Law 1.5.4: prima si tolgono tutti i pezzi (`RemovePieces` in cima), poi le reazioni
         if warriors > 0 {
             self.warriors_removed(taker, clearing, warriors);
         }
+        self.push_remove_pieces(dealer, taker, clearing, left);
     }
 
     /// Edifici e segnalini del giocatore nella radura, un elemento per pezzo.
-    fn pieces_of(&self, player: usize, clearing: usize) -> Vec<Piece> {
+    pub(crate) fn pieces_of(&self, player: usize, clearing: usize) -> Vec<Piece> {
         let c = &self.board[clearing];
         let buildings = c.buildings.iter().filter(|b| b.owner == player);
         let tokens = c.tokens.iter().filter(|t| t.owner == player);
@@ -218,8 +224,20 @@ impl GameState {
                 c.tokens.remove(i);
             }
         }
+        self.piece_removed(dealer, taker, clearing, piece);
         self.score(dealer, 1);
-        // Law 7.8.4: il Despota segna un punto in più, una volta per battaglia
+    }
+
+    /// Come `remove_piece`, in battaglia. Law 7.8.4: il Despota segna un punto in più, una
+    /// volta per battaglia.
+    pub(crate) fn battle_remove_piece(
+        &mut self,
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        piece: Piece,
+    ) {
+        self.remove_piece(dealer, taker, clearing, piece);
         if self.leader(dealer) == Some(Leader::Despot) && !self.turn_state.despot_scored {
             self.turn_state.despot_scored = true;
             self.score(dealer, 1);
@@ -236,7 +254,7 @@ impl GameState {
     ) {
         let pieces = self.pieces_of(taker, clearing);
         for piece in pieces.into_iter().take(usize::from(left)) {
-            self.remove_piece(dealer, taker, clearing, piece);
+            self.battle_remove_piece(dealer, taker, clearing, piece);
         }
     }
 }

@@ -3,7 +3,7 @@
 //! battaglia, inizio fase, attivabili nell'Alba o nel Giorno.
 
 use crate::cards::CardId;
-use crate::eyrie::DecreeAction;
+use crate::factions::eyrie::DecreeAction;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
@@ -112,36 +112,45 @@ impl GameState {
         }
     }
 
-    /// Favori (immediati): tolgono tutti i pezzi nemici nelle radure del seme. Un punto per
-    /// edificio o segnalino tolto (Law 3.2.1); i guerrieri tolti attivano le reazioni (es.
-    /// Ospedali da campo, 6.2.3), dopo edifici e segnalini.
+    /// Favori (immediati): tolgono tutti i pezzi nemici nelle radure del seme (`Step::Favor`).
     pub(crate) fn favor(&mut self, player: usize, card: CardId) -> bool {
         if !FAVORS.contains(&self.card_kind(card)) {
             return false;
         }
-        let suit: Suit = self.cards.cards[usize::from(card)].suit;
-        let mut removed_warriors = Vec::new();
-        for c in 0..self.board.len() {
-            if self.map.clearings[c].suit != Some(suit) {
-                continue;
-            }
-            let clearing = &mut self.board[c];
-            let before = clearing.buildings.len() + clearing.tokens.len();
-            clearing.buildings.retain(|b| b.owner == player);
-            clearing.tokens.retain(|t| t.owner == player);
-            let pieces = before - clearing.buildings.len() - clearing.tokens.len();
-            for enemy in (0..self.players.len()).filter(|&p| p != player) {
-                let w = std::mem::take(&mut self.board[c].warriors[enemy]);
-                if w > 0 {
-                    removed_warriors.push((enemy, c, w));
-                }
-            }
-            self.score(player, pieces as u32);
-        }
-        for (enemy, c, w) in removed_warriors.into_iter().rev() {
-            self.warriors_removed(enemy, c, w);
-        }
+        self.stack.push(Step::Favor {
+            player,
+            card,
+            from: 0,
+        });
         true
+    }
+
+    /// Prossima radura del seme del Favore, da `from` in poi. Come nel gioco, una radura alla
+    /// volta: le reazioni ai guerrieri tolti (es. Ospedali da campo, Law 6.2.3) si risolvono
+    /// prima della radura dopo. Un punto per edificio o segnalino tolto (Law 3.2.1), con le
+    /// reazioni alla rimozione (es. Oltraggio e Basi dell'Alleanza, Law 8.2.6 e 8.2.4).
+    pub(crate) fn favor_from(&mut self, player: usize, card: CardId, from: usize) {
+        let suit: Suit = self.cards.cards[usize::from(card)].suit;
+        let Some(c) = (from..self.board.len()).find(|&c| self.map.clearings[c].suit == Some(suit))
+        else {
+            return;
+        };
+        self.stack.push(Step::Favor {
+            player,
+            card,
+            from: c + 1,
+        });
+        for enemy in self.others(player) {
+            for piece in self.pieces_of(enemy, c) {
+                self.remove_piece(player, enemy, c, piece);
+            }
+        }
+        for enemy in self.others(player) {
+            let w = std::mem::take(&mut self.board[c].warriors[enemy]);
+            if w > 0 {
+                self.warriors_removed(enemy, c, w);
+            }
+        }
     }
 
     pub(crate) fn others(&self, player: usize) -> Vec<usize> {
@@ -292,6 +301,8 @@ impl GameState {
         } else {
             Button::ResolveDecree
         }];
+        // Law 3.3.1 e 3.3.4: il Dominio si usa in tutto il Giorno, anche a metà Decreto
+        menu.extend(self.dominance_buttons(player));
         if self.tax_collector_usable(player) {
             menu.push(Button::TaxCollector);
         }
@@ -535,6 +546,7 @@ pub(crate) mod tests {
         place_buildings(&mut g, 5, 0, BuildingKind::Workshop, 1);
         g.board[1].warriors = [0, 4, 0, 0, 0];
         assert!(g.favor(0, favor));
+        g.refresh();
         assert_eq!(g.board()[5].warriors[..2], [2, 0]);
         assert_eq!(g.board()[5].buildings.len(), 1);
         assert_eq!(g.board()[1].warriors[1], 4);
