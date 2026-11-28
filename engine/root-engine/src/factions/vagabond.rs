@@ -101,37 +101,46 @@ pub enum Relationship {
 }
 
 /// Stato di un oggetto sulla plancia (Law 9.2.5): scoperto o esausto (coperto), danneggiato o no.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Law 9.7.2: con due Vagabondi conta anche se è un oggetto "R" preso da una rovina.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ItemState {
     pub exhausted: bool,
     pub damaged: bool,
+    pub ruin: bool,
 }
+
+/// Numero degli stati di un oggetto.
+const STATE_COUNT: usize = 8;
 
 impl ItemState {
     pub const READY: ItemState = ItemState {
         exhausted: false,
         damaged: false,
+        ruin: false,
     };
 
     /// Gli stati nell'ordine di `index`.
-    pub const STATES: [ItemState; 4] = [
-        ItemState::READY,
-        ItemState {
-            exhausted: true,
-            damaged: false,
-        },
-        ItemState {
-            exhausted: false,
-            damaged: true,
-        },
-        ItemState {
-            exhausted: true,
-            damaged: true,
-        },
-    ];
+    pub const STATES: [ItemState; STATE_COUNT] = {
+        let mut states = [ItemState::READY; STATE_COUNT];
+        let mut i = 0;
+        while i < STATE_COUNT {
+            states[i] = ItemState {
+                exhausted: i & 1 != 0,
+                damaged: i & 2 != 0,
+                ruin: i & 4 != 0,
+            };
+            i += 1;
+        }
+        states
+    };
 
     pub(crate) fn index(self) -> usize {
-        usize::from(self.exhausted) + 2 * usize::from(self.damaged)
+        usize::from(self.exhausted) + 2 * usize::from(self.damaged) + 4 * usize::from(self.ruin)
+    }
+
+    /// Scoperto e integro.
+    pub(crate) fn is_ready(self) -> bool {
+        !self.exhausted && !self.damaged
     }
 }
 
@@ -166,7 +175,7 @@ pub(crate) struct VagabondState {
     pub(crate) pawn: Option<usize>,
     /// Oggetti per tipo e stato (`ItemState::index`). I tracciati di T, X e B (9.2.5.I) non
     /// servono: un oggetto scoperto e integro di quei tipi ci sta finché ce n'è posto.
-    pub(crate) items: [[u8; 4]; Item::COUNT],
+    pub(crate) items: [[u8; STATE_COUNT]; Item::COUNT],
     /// Law 9.5.5: missioni completate.
     pub(crate) completed: Vec<QuestId>,
     /// Law 9.2.9: relazione con ogni seggio (quella del proprio non conta).
@@ -180,7 +189,7 @@ impl Default for VagabondState {
         VagabondState {
             character: None,
             pawn: None,
-            items: [[0; 4]; Item::COUNT],
+            items: [[0; STATE_COUNT]; Item::COUNT],
             completed: Vec::new(),
             relationships: [Relationship::Track(0); MAX_PLAYERS],
             coalition: None,
@@ -200,9 +209,7 @@ impl VagabondState {
     /// Law 9.2.5.I: T, X e B scoperti e integri stanno sul loro tracciato, fino a tre.
     pub(crate) fn on_track(&self, item: Item) -> u8 {
         match item {
-            Item::Teapot | Item::Goldstack | Item::Sack => {
-                self.item_count(item, ItemState::READY).min(TRACK_SIZE)
-            }
+            Item::Teapot | Item::Goldstack | Item::Sack => self.ready(item).min(TRACK_SIZE),
             _ => 0,
         }
     }
@@ -230,11 +237,13 @@ impl VagabondState {
 
     /// Law 9.6.4: oggetti nella Satchel e nel Damaged box (non sui tracciati).
     pub(crate) fn carried_slots(&self) -> Vec<(Item, ItemState, u8)> {
+        // sul tracciato prima quelli non "R" (quali non conta)
         self.slots(|i, s| {
-            let tracked = if s == ItemState::READY {
-                self.on_track(i)
-            } else {
-                0
+            let plain = self.item_count(i, ItemState::READY);
+            let tracked = match (s.is_ready(), s.ruin) {
+                (false, _) => 0,
+                (true, false) => self.on_track(i).min(plain),
+                (true, true) => self.on_track(i) - self.on_track(i).min(plain),
             };
             self.item_count(i, s) - tracked
         })
@@ -250,20 +259,36 @@ impl VagabondState {
         ITEM_LIMIT + 2 * usize::from(self.on_track(Item::Sack))
     }
 
-    /// Law 9.2.5: esaurisce un oggetto scoperto e integro (dal tracciato passa nella Satchel).
-    pub(crate) fn exhaust(&mut self, item: Item) {
-        self.items[item as usize][ItemState::READY.index()] -= 1;
-        self.items[item as usize][ItemState::STATES[1].index()] += 1;
+    /// Law 9.2.5: esaurisce un oggetto scoperto e integro (dal tracciato passa nella Satchel),
+    /// prima uno non "R"; ne rende lo stato.
+    pub(crate) fn exhaust(&mut self, item: Item) -> ItemState {
+        let ruin = self.item_count(item, ItemState::READY) == 0;
+        let ready = ItemState {
+            ruin,
+            ..ItemState::READY
+        };
+        let exhausted = ItemState {
+            exhausted: true,
+            ..ready
+        };
+        self.items[item as usize][ready.index()] -= 1;
+        self.items[item as usize][exhausted.index()] += 1;
+        exhausted
     }
 
+    /// Scoperti e integri, "R" o no.
     pub(crate) fn ready(&self, item: Item) -> u8 {
-        self.item_count(item, ItemState::READY)
+        ItemState::STATES
+            .iter()
+            .filter(|s| s.is_ready())
+            .map(|&s| self.item_count(item, s))
+            .sum()
     }
 
     /// Oggetti scoperti e integri (si possono esaurire).
     pub(crate) fn ready_slots(&self) -> Vec<(Item, ItemState, u8)> {
         self.slots(|i, s| {
-            if s == ItemState::READY {
+            if s.is_ready() {
                 self.item_count(i, s)
             } else {
                 0
@@ -288,8 +313,11 @@ impl VagabondState {
 
     /// Law 9.2.6: S integre, scoperte o no.
     pub(crate) fn undamaged_swords(&self) -> u8 {
-        self.item_count(Item::Sword, ItemState::READY)
-            + self.item_count(Item::Sword, ItemState::STATES[1])
+        ItemState::STATES
+            .iter()
+            .filter(|s| !s.damaged)
+            .map(|&s| self.item_count(Item::Sword, s))
+            .sum()
     }
 
     /// Law 9.5.7: oggetti nel Damaged box.
@@ -325,8 +353,12 @@ impl VagabondState {
     /// Law 9.6.1: i danneggiati tornano nella Satchel, scoperti.
     pub(crate) fn rest(&mut self) {
         for counts in &mut self.items {
-            for damaged in &ItemState::STATES[2..] {
-                counts[ItemState::READY.index()] += counts[damaged.index()];
+            for damaged in ItemState::STATES.iter().filter(|s| s.damaged) {
+                let up = ItemState {
+                    ruin: damaged.ruin,
+                    ..ItemState::READY
+                };
+                counts[up.index()] += counts[damaged.index()];
                 counts[damaged.index()] = 0;
             }
         }
@@ -772,14 +804,8 @@ impl GameState {
         if let Some(item) = improvised {
             self.turn_state.improvised = true;
             let v = self.vagabond_mut(player);
-            v.exhaust(item);
-            v.damage(
-                item,
-                ItemState {
-                    exhausted: true,
-                    damaged: false,
-                },
-            );
+            let exhausted = v.exhaust(item);
+            v.damage(item, exhausted);
         }
         let v = self.vagabond_mut(player);
         v.completed.push(quest);
@@ -967,7 +993,7 @@ impl GameState {
 
     /// Law 9.5.9: esaurisce la F e prepara l'azione del personaggio.
     pub(crate) fn special_action(&mut self, player: usize) {
-        self.vagabond_mut(player).exhaust(Item::Torch);
+        let torch = self.vagabond_mut(player).exhaust(Item::Torch);
         match self.vagabond(player).character {
             Some(Character::Thief) => match self.steal_targets(player)[..] {
                 [from] => self.stack.push(Step::StealCard {
@@ -983,12 +1009,7 @@ impl GameState {
             Some(Character::Scoundrel) => {
                 // Law V.6.2: la F esaurita resta nella radura per sempre
                 let c = self.pawn(player);
-                let exhausted = ItemState {
-                    exhausted: true,
-                    damaged: false,
-                };
-                self.vagabond_mut(player)
-                    .remove_item(Item::Torch, exhausted);
+                self.vagabond_mut(player).remove_item(Item::Torch, torch);
                 self.board[c].scorched = true;
                 self.remove_enemy_pieces(player, c);
             }
@@ -1035,18 +1056,9 @@ mod tests {
     use crate::testutil::{clear_hand, give, place_buildings};
 
     const READY: ItemState = ItemState::READY;
-    const EXHAUSTED: ItemState = ItemState {
-        exhausted: true,
-        damaged: false,
-    };
-    const DAMAGED: ItemState = ItemState {
-        exhausted: false,
-        damaged: true,
-    };
-    const DAMAGED_EXHAUSTED: ItemState = ItemState {
-        exhausted: true,
-        damaged: true,
-    };
+    const EXHAUSTED: ItemState = ItemState::STATES[1];
+    const DAMAGED: ItemState = ItemState::STATES[2];
+    const DAMAGED_EXHAUSTED: ItemState = ItemState::STATES[3];
 
     fn set(g: &mut GameState, item: Item, state: ItemState, n: u8) {
         g.vagabond_mut(2).items[item as usize][state.index()] = n;
@@ -2406,7 +2418,9 @@ mod tests {
             edit(&mut h);
             h.observe(0).global != g.observe(0).global
         };
-        assert!(changes(&|h| h.vagabond_mut(2).exhaust(Item::Torch)));
+        assert!(changes(&|h| {
+            h.vagabond_mut(2).exhaust(Item::Torch);
+        }));
         assert!(changes(&|h| h.vagabond_mut(2).damage(Item::Boot, READY)));
         assert!(changes(
             &|h| h.vagabond_mut(2).relationships[0] = Relationship::Hostile

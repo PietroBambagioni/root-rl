@@ -218,11 +218,16 @@ impl GameState {
         }));
         names.extend(CHARACTERS.iter().map(|c| format!("character:{c:?}")));
         for item in ITEMS {
-            names.extend(
-                ["ready", "exhausted", "damaged", "damaged_exhausted"]
-                    .iter()
-                    .map(|s| format!("item:{item:?}:{s}")),
-            );
+            names.extend(ItemState::STATES.iter().map(|s| {
+                let name = match (s.damaged, s.exhausted) {
+                    (false, false) => "ready",
+                    (false, true) => "exhausted",
+                    (true, false) => "damaged",
+                    (true, true) => "damaged_exhausted",
+                };
+                // Law 9.7.2: oggetto "R" (solo con due Vagabondi)
+                format!("item:{item:?}:{name}{}", if s.ruin { ":ruin" } else { "" })
+            }));
         }
         names.extend((0..QUEST_CARDS).map(|q| format!("quest:{q}")));
         let mut kinds = vec![String::new(); self.cards.kinds];

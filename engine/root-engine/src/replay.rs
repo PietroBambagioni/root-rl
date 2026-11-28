@@ -300,7 +300,8 @@ impl GameState {
             for state in ItemState::STATES {
                 let name = item_name(item)
                     + if state.damaged { ":damaged" } else { "" }
-                    + if state.exhausted { ":exhausted" } else { "" };
+                    + if state.exhausted { ":exhausted" } else { "" }
+                    + if state.ruin { ":ruin" } else { "" };
                 let n = v.items[item as usize][state.index()];
                 items.extend(std::iter::repeat_n(name, usize::from(n)));
             }
