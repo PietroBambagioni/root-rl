@@ -368,3 +368,15 @@ def test_no_checkpoint_between_the_roll_and_the_end_of_the_battle():
     # richiesta di carte dopo il tiro (23932) il motore la raggiunge anche con un'altra battaglia
     for log, seq in zip(MID_BATTLE_LOGS, (26112, 23932)):
         assert seq not in [c["seq"] for c in convert(log)["checkpoints"]]
+
+
+COALITION_WIN_LOG = TWO_VAGABONDS_LOG.parent / "8ecba404-79cc-4646-b58c-eee684f10bc3.jsonl"
+
+
+@pytest.mark.skipif(not COALITION_WIN_LOG.exists(), reason="log dell'oracolo solo in locale")
+def test_the_coalition_partner_is_the_winner():
+    # Law 9.2.8: il gioco dà vincitori l'Harrier (seggio 0) e l'Eyrie (seggio 3), in coalizione;
+    # il vincitore è l'Eyrie arrivata a 30 (Law 3.1)
+    r = convert(COALITION_WIN_LOG)
+    assert r["factions"] == ["Vagabond", "Vagabond", "Marquise", "Eyrie"]
+    assert r["winner"] == 3

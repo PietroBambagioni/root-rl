@@ -434,7 +434,11 @@ def convert(path: Path) -> dict[str, Any]:
             revolt_bases = None
         if msg["name"] == "GameResults":
             won = [r["faction"] for r in msg["value"]["results"] if r["didWin"]]
-            out["winner"] = out["factions"].index(FACTIONS[won[0]]) if won else None
+            # Law 9.2.8: il Vagabondo in coalizione vince con il partner, che per il motore è il
+            # vincitore; il seggio dal nome della fazione del gioco (due Vagabondi, Law 9.7)
+            won = [f for f in won if f not in VAGABONDS] or won
+            raw = [state[p].attrs[500011] for p in seats(state, root)]
+            out["winner"] = raw.index(won[0]) if won else None
         if (emptied is not None and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == discard
                 and msg["value"]["destinationID"] != deck):
             # Law 2.1: per il motore gli scarti sono già nel mazzo rimescolato (es. Lavoro a giornata)
