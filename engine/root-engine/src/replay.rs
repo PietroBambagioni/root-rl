@@ -425,8 +425,8 @@ fn search(
     for _ in 0..=MAX_DEPTH {
         let mut found: Vec<Node> = Vec::new();
         for (d, n) in &level {
-            if let Pending::GameOver { winner } = n.game.pending() {
-                ended.push(*winner);
+            if let Pending::GameOver { winners } = n.game.pending() {
+                ended.push(winners[0]);
             }
             if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
                 found.push(n.clone());
@@ -440,8 +440,8 @@ fn search(
         for (_, n) in &level {
             for next in successors(n, shuffles) {
                 let d = distance(&next.game.project(), target);
-                if let Pending::GameOver { winner } = next.game.pending() {
-                    ended.push(*winner);
+                if let Pending::GameOver { winners } = next.game.pending() {
+                    ended.push(winners[0]);
                 }
                 if d < best.0 {
                     best = (d, next.clone());
@@ -633,7 +633,7 @@ mod tests {
             checkpoints,
             truncated: None,
             winner: match g.pending() {
-                Pending::GameOver { winner } => Some(*winner),
+                Pending::GameOver { winners } => Some(winners[0]),
                 _ => None,
             },
         }
@@ -698,7 +698,7 @@ mod tests {
                         g.resolve_chance(outcome).unwrap();
                         continue;
                     }
-                    Pending::GameOver { winner } => break winner,
+                    Pending::GameOver { winners } => break winners[0],
                     Pending::Decision { .. } => {}
                 }
                 before = Some(g.clone());

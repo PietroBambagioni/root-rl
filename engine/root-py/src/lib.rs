@@ -105,8 +105,17 @@ impl Game {
     #[getter]
     fn winner(&self) -> Option<usize> {
         match self.g.pending() {
-            Pending::GameOver { winner } => Some(*winner),
+            Pending::GameOver { winners } => Some(winners[0]),
             _ => None,
+        }
+    }
+
+    /// Vincitori, compreso il Vagabondo in coalizione (Law 9.2.8); vuoto se la partita continua.
+    #[getter]
+    fn winners(&self) -> Vec<usize> {
+        match self.g.pending() {
+            Pending::GameOver { winners } => winners.clone(),
+            _ => Vec::new(),
         }
     }
 

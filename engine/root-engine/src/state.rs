@@ -47,7 +47,8 @@ pub enum Pending {
     Chance(Chance),
     /// Partita finita (Law 3.1, 3.3.1).
     GameOver {
-        winner: usize,
+        /// Chi vince e, dopo, il Vagabondo in coalizione con lui (Law 9.2.8).
+        winners: Vec<usize>,
     },
 }
 
@@ -549,6 +550,10 @@ pub(crate) enum Step {
     VagabondAllyCheck {
         player: usize,
     },
+    /// Law 9.2.8: scegli con chi formare la coalizione.
+    VagabondCoalition {
+        player: usize,
+    },
     /// Law 9.2.7: colpi ancora da subire danneggiando oggetti integri.
     VagabondDamage {
         player: usize,
@@ -679,7 +684,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 94;
+    pub(crate) const KINDS: usize = 95;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -780,6 +785,7 @@ impl Step {
             Step::VagabondBattleAlly { clearing, .. } => (91, [Some(*clearing), None]),
             Step::VagabondAllyHits { .. } => (92, [None, None]),
             Step::VagabondAllyCheck { .. } => (93, [None, None]),
+            Step::VagabondCoalition { .. } => (94, [None, None]),
         }
     }
 }
@@ -1194,6 +1200,12 @@ impl GameState {
             (Some(Step::ActivateDominance { player }), Action::Card(card)) => {
                 self.players[player].hand.retain(|&c| c != card);
                 self.players[player].dominance = Some(card);
+                if self.players[player].faction == Faction::Vagabond {
+                    self.stack.push(Step::VagabondCoalition { player });
+                }
+            }
+            (Some(Step::VagabondCoalition { player }), Action::Player(partner)) => {
+                self.form_coalition(player, partner);
             }
             (Some(Step::TakeDominance { player }), Action::Card(target)) => {
                 self.stack.push(Step::SpendForDominance { player, target });
@@ -1899,7 +1911,9 @@ impl GameState {
             // Law 3.1: la vittoria è immediata, anche a metà di un'azione
             if let Some(winner) = self.winner.or_else(|| self.points_winner()) {
                 self.winner = Some(winner);
-                return Pending::GameOver { winner };
+                return Pending::GameOver {
+                    winners: self.winners(winner),
+                };
             }
             let Some(&step) = self.stack.last() else {
                 unreachable!("pila vuota: ogni turno ne prepara un altro");
@@ -2272,6 +2286,12 @@ impl GameState {
                 Step::VagabondAllyCheck { player } => {
                     self.stack.pop();
                     self.ally_check(player);
+                }
+                Step::VagabondCoalition { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.coalition_partners(player)),
+                    };
                 }
                 Step::VagabondDamage { player, left } => {
                     let options = self.vagabond(player).undamaged_slots();

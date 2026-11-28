@@ -11,6 +11,8 @@ const WIN_VP: u32 = 30;
 const DOMINANCE_MIN_VP: u32 = 10;
 /// Law 3.3.1.I: radure del seme da governare.
 const DOMINANCE_CLEARINGS: usize = 3;
+/// Law 9.2.8: giocatori minimi per una coalizione.
+const COALITION_MIN_PLAYERS: usize = 4;
 
 impl GameState {
     /// Assegna punti. Law 3.3.1: con un Dominio attivo non si segnano più punti.
@@ -37,11 +39,27 @@ impl GameState {
         })
     }
 
+    /// Il vincitore e i Vagabondi in coalizione con lui (Law 9.2.8).
+    pub(crate) fn winners(&self, winner: usize) -> Vec<usize> {
+        let mut winners = vec![winner];
+        winners.extend((0..self.players.len()).filter(|&p| {
+            self.players[p]
+                .state
+                .vagabond()
+                .is_some_and(|v| v.coalition == Some(winner))
+        }));
+        winners
+    }
+
     /// Law 3.3.1.I–II: condizione di vittoria del Dominio attivo, all'inizio dell'Alba.
     pub(crate) fn dominance_win(&self, player: usize) -> bool {
         let Some(card) = self.players[player].dominance else {
             return false;
         };
+        // Law 9.2.8: il Dominio del Vagabondo è una coalizione
+        if self.players[player].faction == Faction::Vagabond {
+            return false;
+        }
         let rules = |c: usize| self.ruler(c) == Some(player);
         match self.cards.cards[usize::from(card)].suit {
             Suit::Bird => self
@@ -100,9 +118,11 @@ impl GameState {
             Button::EndDaylight
         }];
         // Law 3.3.1: almeno 10 punti, e il Dominio attivato non si sostituisce (3.3.2)
-        // Law 9.2.8: il Vagabondo non attiva il Dominio per vincere (coalizioni con 4+ giocatori)
+        // Law 9.2.8: il Vagabondo lo attiva solo per una coalizione, con 4 o più giocatori
         if p.dominance.is_none()
-            && p.faction != Faction::Vagabond
+            && (p.faction != Faction::Vagabond
+                || (self.players.len() >= COALITION_MIN_PLAYERS
+                    && !self.coalition_partners(player).is_empty()))
             && p.vp >= DOMINANCE_MIN_VP
             && !self.dominance_in_hand(player).is_empty()
         {
@@ -168,7 +188,7 @@ mod tests {
         g.apply(Action::Clearing(0)).unwrap();
         g.apply(Action::Player(1)).unwrap();
         g.resolve_chance(ChanceOutcome::Dice([0, 0])).unwrap();
-        assert_eq!(g.pending(), &Pending::GameOver { winner: 0 });
+        assert_eq!(g.pending(), &Pending::GameOver { winners: vec![0] });
         assert!(g.legal_actions().is_empty());
         assert!(g.apply(Action::Button(0)).is_err());
         assert!(g.sample_chance().is_err());
@@ -235,7 +255,7 @@ mod tests {
         assert!(matches!(g.pending(), Pending::Decision { player: 0, .. }));
         g.board[7].warriors[0] = 1;
         pass_until(&mut g, 0);
-        assert_eq!(g.pending(), &Pending::GameOver { winner: 0 });
+        assert_eq!(g.pending(), &Pending::GameOver { winners: vec![0] });
     }
 
     #[test]

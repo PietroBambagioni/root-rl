@@ -169,6 +169,8 @@ pub(crate) struct VagabondState {
     pub(crate) completed: Vec<QuestId>,
     /// Law 9.2.9: relazione con ogni seggio (quella del proprio non conta).
     pub(crate) relationships: [Relationship; MAX_PLAYERS],
+    /// Law 9.2.8: giocatore con cui è in coalizione.
+    pub(crate) coalition: Option<usize>,
 }
 
 impl Default for VagabondState {
@@ -179,6 +181,7 @@ impl Default for VagabondState {
             items: [[0; 4]; Item::COUNT],
             completed: Vec::new(),
             relationships: [Relationship::Track(0); MAX_PLAYERS],
+            coalition: None,
         }
     }
 }
@@ -341,6 +344,32 @@ impl GameState {
             unreachable!("stato del Vagabondo chiesto per un'altra fazione");
         };
         v
+    }
+
+    /// Law 9.2.8: chi ha meno punti di ogni altro giocatore (Vagabondo escluso) e non è già in
+    /// una coalizione; a parità, tutti i pari.
+    pub(crate) fn coalition_partners(&self, player: usize) -> Vec<usize> {
+        let others = || (0..self.players.len()).filter(move |&p| p != player);
+        let Some(min) = others().map(|p| self.players[p].vp).min() else {
+            return Vec::new();
+        };
+        let in_coalition = |p: usize| {
+            self.players
+                .iter()
+                .any(|q| q.state.vagabond().is_some_and(|v| v.coalition == Some(p)))
+        };
+        others()
+            .filter(|&p| self.players[p].vp == min && !in_coalition(p))
+            .collect()
+    }
+
+    /// Law 9.2.8 e 9.2.9.IIId: la coalizione con un'Ostile la rende Indifferente.
+    pub(crate) fn form_coalition(&mut self, player: usize, partner: usize) {
+        let v = self.vagabond_mut(player);
+        v.coalition = Some(partner);
+        if v.relationships[partner] == Relationship::Hostile {
+            v.relationships[partner] = Relationship::Track(0);
+        }
     }
 
     /// Law 9.3.2: le foreste, come nodi del grafo.
@@ -2005,5 +2034,54 @@ mod tests {
         g.apply(Action::Clearing(3)).unwrap();
         g.apply(Action::Player(0)).unwrap();
         assert_eq!(g.pending(), &Pending::Chance(Chance::BattleDice));
+    }
+
+    #[test]
+    fn a_coalition_with_the_lowest_player_shares_its_victory() {
+        // Law 9.2.8 (con 3.3.1: almeno 10 punti), 9.2.9.IIId
+        let mut g = with_the_alliance();
+        for (p, vp) in [(0, 5), (1, 2), (2, 2), (3, 10)] {
+            g.players[p].vp = vp;
+        }
+        g.vagabond_mut(3).relationships[1] = Relationship::Hostile;
+        let dom = give(&mut g, 3, "fox_dominance");
+        g.vagabond_mut(3).pawn = Some(MAX_CLEARINGS + 3);
+        g.current = 3;
+        g.start(Step::Daylight);
+        let Pending::Decision {
+            player: 3,
+            question: Question::Buttons(b),
+        } = g.pending()
+        else {
+            panic!("non è il menu del Giorno del Vagabondo");
+        };
+        let i = b
+            .iter()
+            .position(|&b| b == Button::ActivateDominance)
+            .unwrap();
+        g.apply(Action::Button(i)).unwrap();
+        g.apply(Action::Card(dom)).unwrap();
+        // parità per il minimo: sceglie il Vagabondo
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 3,
+                question: Question::Player(vec![1, 2])
+            }
+        );
+        g.apply(Action::Player(1)).unwrap();
+        assert_eq!(g.vagabond(3).coalition, Some(1));
+        assert_eq!(g.vagabond(3).relationships[1], Relationship::Track(0));
+        // il Vagabondo non segna più punti
+        g.score(3, 1);
+        assert_eq!(g.vp(3), 10);
+        g.players[1].vp = 30;
+        g.refresh();
+        assert_eq!(
+            g.pending(),
+            &Pending::GameOver {
+                winners: vec![1, 3]
+            }
+        );
     }
 }
