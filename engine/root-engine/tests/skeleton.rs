@@ -81,6 +81,18 @@ fn player_count_out_of_range_is_rejected() {
 }
 
 #[test]
+fn duplicate_factions_are_rejected() {
+    // Law 5.1.1: una fazione per giocatore (Generic solo per i test)
+    let config = Config {
+        factions: vec![Faction::Eyrie, Faction::Marquise, Faction::Eyrie],
+        seed: 1,
+        random_suits: false,
+    };
+    let err = GameState::new(fall(), base_deck(), config).unwrap_err();
+    assert_eq!(err, EngineError::InvalidConfig);
+}
+
+#[test]
 fn injected_shuffle_sets_deck_order_then_deals_three() {
     // Law 5.1.3: si mescola il mazzo, poi ogni giocatore pesca tre carte
     let mut g = new_game(2, 1);

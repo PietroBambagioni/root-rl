@@ -23,10 +23,13 @@ impl GameState {
         }
     }
 
-    /// Toglie punti, senza scendere sotto zero.
+    /// Toglie punti, senza scendere sotto zero. Law 3.3.1: con un Dominio attivo il segnalino
+    /// non è sul tracciato, quindi non se ne perdono.
     pub(crate) fn lose_vp(&mut self, player: usize, vp: u32) {
         let p = &mut self.players[player];
-        p.vp = p.vp.saturating_sub(vp);
+        if p.dominance.is_none() {
+            p.vp = p.vp.saturating_sub(vp);
+        }
     }
 
     /// Law 3.1 e 3.1.1: chi ha almeno 30 punti; a parità vince il più vicino in senso orario
@@ -108,15 +111,10 @@ impl GameState {
             .collect()
     }
 
-    /// Opzioni comuni del Giorno e azioni di fazione. La prima chiude il Giorno (per l'Eyrie
-    /// passa al Decreto, Law 7.5.2).
-    pub(crate) fn daylight_buttons(&self, player: usize) -> Vec<Button> {
+    /// Opzioni del Dominio nel Giorno (anche fra le carte del Decreto dell'Eyrie).
+    pub(crate) fn dominance_buttons(&self, player: usize) -> Vec<Button> {
         let p = &self.players[player];
-        let mut buttons = vec![if p.faction == Faction::Eyrie {
-            Button::ResolveDecree
-        } else {
-            Button::EndDaylight
-        }];
+        let mut buttons = Vec::new();
         // Law 3.3.1: almeno 10 punti, e il Dominio attivato non si sostituisce (3.3.2)
         // Law 9.2.8: il Vagabondo lo attiva solo per una coalizione, con 4 o più giocatori
         if p.dominance.is_none()
@@ -128,9 +126,23 @@ impl GameState {
         {
             buttons.push(Button::ActivateDominance);
         }
+        // Law 3.3.4
         if !self.takeable_dominance(player).is_empty() {
             buttons.push(Button::TakeDominance);
         }
+        buttons
+    }
+
+    /// Opzioni comuni del Giorno e azioni di fazione. La prima chiude il Giorno (per l'Eyrie
+    /// passa al Decreto, Law 7.5.2).
+    pub(crate) fn daylight_buttons(&self, player: usize) -> Vec<Button> {
+        let p = &self.players[player];
+        let mut buttons = vec![if p.faction == Faction::Eyrie {
+            Button::ResolveDecree
+        } else {
+            Button::EndDaylight
+        }];
+        buttons.extend(self.dominance_buttons(player));
         if p.faction == Faction::Marquise {
             buttons.extend(self.marquise_daylight_buttons(player));
         }
@@ -214,6 +226,17 @@ mod tests {
         g.score(0, 2);
         assert_eq!(g.vp(0), 31);
         assert_eq!(g.points_winner(), None);
+    }
+
+    #[test]
+    fn an_active_dominance_neither_scores_nor_loses_points() {
+        // Law 3.3.1: il segnalino lascia il tracciato (es. niente punti persi nel Tumulto, 7.7.1)
+        let mut g = game(3);
+        g.players[0].vp = 12;
+        g.players[0].dominance = Some(card(&g, "fox_dominance"));
+        g.score(0, 2);
+        g.lose_vp(0, 3);
+        assert_eq!(g.vp(0), 12);
     }
 
     #[test]

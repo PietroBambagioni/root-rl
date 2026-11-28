@@ -127,7 +127,8 @@ impl GameState {
 
     /// Prossima radura del seme del Favore, da `from` in poi. Come nel gioco, una radura alla
     /// volta: le reazioni ai guerrieri tolti (es. Ospedali da campo, Law 6.2.3) si risolvono
-    /// prima della radura dopo. Un punto per edificio o segnalino tolto (Law 3.2.1).
+    /// prima della radura dopo. Un punto per edificio o segnalino tolto (Law 3.2.1), con le
+    /// reazioni alla rimozione (es. Oltraggio e Basi dell'Alleanza, Law 8.2.6 e 8.2.4).
     pub(crate) fn favor_from(&mut self, player: usize, card: CardId, from: usize) {
         let suit: Suit = self.cards.cards[usize::from(card)].suit;
         let Some(c) = (from..self.board.len()).find(|&c| self.map.clearings[c].suit == Some(suit))
@@ -139,12 +140,11 @@ impl GameState {
             card,
             from: c + 1,
         });
-        let clearing = &mut self.board[c];
-        let before = clearing.buildings.len() + clearing.tokens.len();
-        clearing.buildings.retain(|b| b.owner == player);
-        clearing.tokens.retain(|t| t.owner == player);
-        let pieces = before - clearing.buildings.len() - clearing.tokens.len();
-        self.score(player, pieces as u32);
+        for enemy in self.others(player) {
+            for piece in self.pieces_of(enemy, c) {
+                self.remove_piece(player, enemy, c, piece);
+            }
+        }
         for enemy in self.others(player) {
             let w = std::mem::take(&mut self.board[c].warriors[enemy]);
             if w > 0 {
@@ -302,6 +302,8 @@ impl GameState {
         } else {
             Button::ResolveDecree
         }];
+        // Law 3.3.1 e 3.3.4: il Dominio si usa in tutto il Giorno, anche a metà Decreto
+        menu.extend(self.dominance_buttons(player));
         if self.tax_collector_usable(player) {
             menu.push(Button::TaxCollector);
         }

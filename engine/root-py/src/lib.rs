@@ -7,8 +7,8 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_engine::{
-    CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS, CLEARING_FEATURES,
-    MAX_CLEARINGS, MAX_NODES,
+    clearing_feature_names, CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS,
+    CLEARING_FEATURES, MAX_CLEARINGS, MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -66,6 +66,13 @@ impl Game {
     const MAX_NODES: usize = MAX_NODES;
     #[classattr]
     const CLEARING_ACTIONS: usize = CLEARING_ACTIONS;
+
+    /// Nome di ogni colonna delle radure in `observe` (es. `p1:warriors`, `p2:token:Sympathy`).
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn CLEARING_FEATURE_NAMES() -> Vec<String> {
+        clearing_feature_names()
+    }
 
     #[getter]
     fn num_players(&self) -> usize {

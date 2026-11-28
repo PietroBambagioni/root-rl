@@ -237,3 +237,22 @@ def test_train_viewer_league_by_seat_with_nulls(tmp_path: Path) -> None:
     assert metrics[3]["league_by_seat"] == [0.75, 0.53]
     assert "league_by_seat" not in metrics[4]
 
+
+
+def test_decode_clearings_reads_every_player_with_three_factions() -> None:
+    """Gli offset vengono dai nomi del motore: anche a 3 fazioni ogni giocatore si legge giusto."""
+    import root_rs
+
+    g = root_rs.Game((DATA / "maps" / "fall.json").read_text(), (DATA / "cards" / "base.json").read_text(),
+                     ["marquise", "eyrie", "alliance"], 1)
+    g.resolve_chances()
+    # setup: Mastio e tre edifici della Marquise, leader dell'Eyrie
+    for _ in range(5):
+        g.step(g.describe_legal()[0][0])
+        g.resolve_chances()
+    clearings = decode_clearings_from_obs(g)
+    totals = [sum(c["warriors"][p] for c in clearings) for p in range(3)]
+    # Law 6.3.3: un guerriero in ogni radura tranne l'angolo opposto al Mastio; Law 7.3.2: sei guerrieri
+    assert totals == [11, 6, 0]
+    assert sum(c["tokens"][0].get("Keep", 0) for c in clearings) == 1
+    assert sum(c["buildings"][1].get("Roost", 0) for c in clearings) == 1

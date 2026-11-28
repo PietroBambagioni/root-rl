@@ -199,10 +199,11 @@ impl GameState {
     fn deal_hits(&mut self, dealer: usize, taker: usize, clearing: usize, hits: u32) {
         let (warriors, left) = self.remove_warriors(taker, clearing, hits);
         self.vagabond_removed_in_battle(dealer, taker, warriors);
-        self.push_remove_pieces(dealer, taker, clearing, left);
+        // Law 1.5.4: prima si tolgono tutti i pezzi (`RemovePieces` in cima), poi le reazioni
         if warriors > 0 {
             self.warriors_removed(taker, clearing, warriors);
         }
+        self.push_remove_pieces(dealer, taker, clearing, left);
     }
 
     /// Edifici e segnalini del giocatore nella radura, un elemento per pezzo.
@@ -266,7 +267,18 @@ impl GameState {
         }
         self.piece_removed(dealer, taker, clearing, piece);
         self.score(dealer, 1);
-        // Law 7.8.4: il Despota segna un punto in più, una volta per battaglia
+    }
+
+    /// Come `remove_piece`, in battaglia. Law 7.8.4: il Despota segna un punto in più, una
+    /// volta per battaglia.
+    pub(crate) fn battle_remove_piece(
+        &mut self,
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        piece: Piece,
+    ) {
+        self.remove_piece(dealer, taker, clearing, piece);
         if self.leader(dealer) == Some(Leader::Despot) && !self.turn_state.despot_scored {
             self.turn_state.despot_scored = true;
             self.score(dealer, 1);
@@ -283,7 +295,7 @@ impl GameState {
     ) {
         let pieces = self.pieces_of(taker, clearing);
         for piece in pieces.into_iter().take(usize::from(left)) {
-            self.remove_piece(dealer, taker, clearing, piece);
+            self.battle_remove_piece(dealer, taker, clearing, piece);
             self.infamy(dealer, taker, 1);
         }
     }

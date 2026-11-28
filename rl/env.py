@@ -32,11 +32,10 @@ class RootEnv(AECEnv):
         self.game = self._new_game(0)
         n, g = self.game.action_space_size, self.game.global_features
         shape = (root_rs.Game.MAX_NODES, root_rs.Game.CLEARING_FEATURES)
-        self._adjacency = self.game.adjacency()
         space = spaces.Dict({
             "clearings": spaces.Box(0.0, np.inf, shape=shape, dtype=np.float32),
             "global": spaces.Box(0.0, np.inf, shape=(g,), dtype=np.float32),
-            "adjacency": spaces.Box(0.0, 1.0, shape=self._adjacency.shape, dtype=np.float32),
+            "adjacency": spaces.Box(0.0, 1.0, shape=self.game.adjacency().shape, dtype=np.float32),
             "action_mask": spaces.Box(0, 1, shape=(n,), dtype=np.int8),
         })
         self.observation_spaces = {a: space for a in self.possible_agents}
@@ -73,7 +72,9 @@ class RootEnv(AECEnv):
             mask = self.game.action_mask().view(np.int8)
         else:
             mask = np.zeros(self.game.action_space_size, dtype=np.int8)
-        return {"clearings": clearings, "global": global_, "adjacency": self._adjacency, "action_mask": mask}
+        # Law M.4.3: i sentieri aperti sulla Montagna cambiano l'adiacenza durante la partita
+        adjacency = self.game.adjacency()
+        return {"clearings": clearings, "global": global_, "adjacency": adjacency, "action_mask": mask}
 
     def step(self, action: int | None) -> None:
         agent = self.agent_selection

@@ -25,8 +25,15 @@ from rl.ppo import new_game
 from vision.board import get_clearing_coords
 
 SUIT_NAMES: tuple[str, str, str] = ("fox", "rabbit", "mouse")
-BUILDING_NAMES: tuple[str, str, str, str] = ("Sawmill", "Workshop", "Recruiter", "Roost")
-TOKEN_NAMES: tuple[str, str] = ("Keep", "Wood")
+# Colonne delle radure per nome, dal motore (`encoding::clearing_feature_names`): niente offset
+# cablati, così nuove fazioni o pezzi non rompono il viewer.
+FEATURE_INDEX: dict[str, int] = {n: i for i, n in enumerate(root_rs.Game.CLEARING_FEATURE_NAMES)}
+BUILDING_NAMES: tuple[str, ...] = tuple(
+    n.removeprefix("p0:building:") for n in root_rs.Game.CLEARING_FEATURE_NAMES if n.startswith("p0:building:")
+)
+TOKEN_NAMES: tuple[str, ...] = tuple(
+    n.removeprefix("p0:token:") for n in root_rs.Game.CLEARING_FEATURE_NAMES if n.startswith("p0:token:")
+)
 
 # Default dei filtri: ultime 20 valutazioni per run (~8-10 MB per 3 run da 1000 iterazioni)
 DEFAULT_GAMES_EVERY: int = 1
@@ -50,22 +57,11 @@ _PAYLOAD_END = "<!-- VIEWER_DATA_END -->"
 
 
 def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
-    """Decodifica lo stato pubblico delle 12 radure da `game.observe(0)[0]` (`CLEARING_FEATURES = 50`).
+    """Decodifica lo stato pubblico delle 12 radure da `game.observe(0)[0]`.
 
-    Layout di ogni riga in `engine/root-engine/src/encoding.rs`:
-    - `0..3`: one-hot del seme (`fox`, `rabbit`, `mouse`)
-    - `3`: `slots / 3.0`
-    - `4`: `free_slots / 3.0`
-    - `5`: `ruin` (0 o 1)
-    - `6`: `corner` (0 o 1)
-    - `7..9`: flag radure di riferimento della domanda corrente
-    - Per ciascun giocatore `p in 0..num_players` (con `viewer = 0`, `seat(rel) == rel`),
-      blocco di 8 float a `base = 9 + p * 8`:
-      - `base + 0`: `warriors[p] / 10.0`
-      - `base + 1`: `ruler == Some(p)`
-      - `base + 2..6`: conteggio edifici (`Sawmill`, `Workshop`, `Recruiter`, `Roost`)
-      - `base + 6..8`: conteggio segnalini (`Keep`, `Wood`)
-    - `49`: pezzi già piazzati nella radura nel passo corrente (`placed[c] / 3.0`)
+    Le colonne si leggono per nome (`FEATURE_INDEX`); con `viewer = 0` il giocatore relativo `p`
+    è il giocatore `p` del motore. Guerrieri `/ 10`, slot `/ 3`, flag e conteggi di edifici e
+    segnalini così come sono.
     """
     clearings_arr, _ = game.observe(0)
     n_players = game.num_players
@@ -74,16 +70,16 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
     for cid in range(root_rs.Game.MAX_CLEARINGS):
         row = clearings_arr[cid]
         suit: str | None = None
-        for s_idx, s_name in enumerate(SUIT_NAMES):
-            if float(row[s_idx]) > 0.5:
+        for s_name in SUIT_NAMES:
+            if float(row[FEATURE_INDEX[f"suit:{s_name}"]]) > 0.5:
                 suit = s_name
                 break
 
-        slots = int(round(float(row[3]) * 3.0))
-        free_slots = int(round(float(row[4]) * 3.0))
-        ruin = bool(float(row[5]) > 0.5)
-        corner = bool(float(row[6]) > 0.5)
-        highlighted = bool(float(row[7]) > 0.5 or float(row[8]) > 0.5)
+        slots = int(round(float(row[FEATURE_INDEX["slots"]]) * 3.0))
+        free_slots = int(round(float(row[FEATURE_INDEX["free_slots"]]) * 3.0))
+        ruin = bool(float(row[FEATURE_INDEX["ruin"]]) > 0.5)
+        corner = bool(float(row[FEATURE_INDEX["corner"]]) > 0.5)
+        highlighted = bool(float(row[FEATURE_INDEX["focus:0"]]) > 0.5 or float(row[FEATURE_INDEX["focus:1"]]) > 0.5)
 
         ruler: int | None = None
         warriors: list[int] = []
@@ -91,22 +87,21 @@ def decode_clearings_from_obs(game: root_rs.Game) -> list[dict[str, Any]]:
         tokens: list[dict[str, int]] = []
 
         for p in range(n_players):
-            base = 9 + p * 8
-            w = int(round(float(row[base + 0]) * 10.0))
+            w = int(round(float(row[FEATURE_INDEX[f"p{p}:warriors"]]) * 10.0))
             warriors.append(w)
-            if float(row[base + 1]) > 0.5:
+            if float(row[FEATURE_INDEX[f"p{p}:ruler"]]) > 0.5:
                 ruler = p
 
             b_map: dict[str, int] = {}
-            for b_i, b_name in enumerate(BUILDING_NAMES):
-                cnt = int(round(float(row[base + 2 + b_i])))
+            for b_name in BUILDING_NAMES:
+                cnt = int(round(float(row[FEATURE_INDEX[f"p{p}:building:{b_name}"]])))
                 if cnt > 0:
                     b_map[b_name] = cnt
             buildings.append(b_map)
 
             t_map: dict[str, int] = {}
-            for t_i, t_name in enumerate(TOKEN_NAMES):
-                cnt = int(round(float(row[base + 6 + t_i])))
+            for t_name in TOKEN_NAMES:
+                cnt = int(round(float(row[FEATURE_INDEX[f"p{p}:token:{t_name}"]])))
                 if cnt > 0:
                     t_map[t_name] = cnt
             tokens.append(t_map)
@@ -162,8 +157,9 @@ def _unpack_clearing_row(row: list[int], n_players: int) -> dict[str, Any]:
     warriors: list[int] = []
     buildings: list[dict[str, int]] = []
     tokens: list[dict[str, int]] = []
+    nb, nt = len(BUILDING_NAMES), len(TOKEN_NAMES)
     for p in range(n_players):
-        off = 6 + p * 7
+        off = 6 + p * (1 + nb + nt)
         warriors.append(int(row[off]))
         b_map = {
             b_name: int(row[off + 1 + i])
@@ -171,9 +167,9 @@ def _unpack_clearing_row(row: list[int], n_players: int) -> dict[str, Any]:
             if int(row[off + 1 + i]) > 0
         }
         t_map = {
-            t_name: int(row[off + 5 + i])
+            t_name: int(row[off + 1 + nb + i])
             for i, t_name in enumerate(TOKEN_NAMES)
-            if int(row[off + 5 + i]) > 0
+            if int(row[off + 1 + nb + i]) > 0
         }
         buildings.append(b_map)
         tokens.append(t_map)
@@ -450,7 +446,7 @@ def build_viewer(
         run["games"] = [_pack_game(g) for g in run["games"]]
         runs.append(run)
 
-    payload = {"runs": runs}
+    payload = {"runs": runs, "building_names": list(BUILDING_NAMES), "token_names": list(TOKEN_NAMES)}
     payload_json = json.dumps(payload, separators=(",", ":"))
 
     html = _HTML_TEMPLATE.replace("__VIEWER_PAYLOAD__", f"{_PAYLOAD_START}\n{payload_json}\n{_PAYLOAD_END}")
@@ -681,21 +677,23 @@ __VIEWER_PAYLOAD__
   // Ordine categorico fisso (skill dataviz, modo scuro); le prime 3 passano la validazione CVD tra tutte le coppie
   const RUN_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
   const SUITS = ["fox", "rabbit", "mouse"];
-  const BUILDINGS = ["Sawmill", "Workshop", "Recruiter", "Roost"];
-  const TOKENS = ["Keep", "Wood"];
+  // nomi dei pezzi dal motore (`BUILDING_NAMES`, `TOKEN_NAMES` in Python)
+  const BUILDINGS = DATA.building_names;
+  const TOKENS = DATA.token_names;
 
   function unpackClearingRow(row, nPlayers) {
     const cid = row[0], suitIdx = row[1], slots = row[2], freeSlots = row[3], flags = row[4], rulerVal = row[5];
     const warriors = [], buildings = [], tokens = [];
     for (let p = 0; p < nPlayers; p++) {
-      const off = 6 + p * 7;
+      const nb = BUILDINGS.length, nt = TOKENS.length;
+      const off = 6 + p * (1 + nb + nt);
       warriors.push(row[off]);
       const bMap = {}, tMap = {};
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < nb; i++) {
         if (row[off + 1 + i] > 0) bMap[BUILDINGS[i]] = row[off + 1 + i];
       }
-      for (let i = 0; i < 2; i++) {
-        if (row[off + 5 + i] > 0) tMap[TOKENS[i]] = row[off + 5 + i];
+      for (let i = 0; i < nt; i++) {
+        if (row[off + 1 + nb + i] > 0) tMap[TOKENS[i]] = row[off + 1 + nb + i];
       }
       buildings.push(bMap);
       tokens.push(tMap);

@@ -894,6 +894,11 @@ impl GameState {
         {
             return Err(EngineError::InvalidConfig);
         }
+        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test)
+        let f = &config.factions;
+        if (0..n).any(|i| f[i] != Faction::Generic && f[..i].contains(&f[i])) {
+            return Err(EngineError::InvalidConfig);
+        }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
         let random_suits = config.random_suits || map.clearings.iter().any(|c| c.suit.is_none());
         if random_suits && map.clearings.len() != SUIT_MARKERS.len() {
@@ -1599,6 +1604,24 @@ impl GameState {
                     },
                     Step::Codebreakers { player },
                 ]),
+                Button::ActivateDominance => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::ActivateDominance { player },
+                ]),
+                Button::TakeDominance => self.stack.extend([
+                    Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    },
+                    Step::TakeDominance { player },
+                ]),
                 // fine del Giorno
                 _ => {}
             },
@@ -1707,7 +1730,7 @@ impl GameState {
                 }),
                 Action::Piece(piece),
             ) => {
-                self.remove_piece(dealer, taker, clearing, piece);
+                self.battle_remove_piece(dealer, taker, clearing, piece);
                 self.infamy(dealer, taker, 1);
                 if left > 1 {
                     self.stack.push(Step::RemovePieces {
@@ -2886,7 +2909,7 @@ impl GameState {
                         self.winner = Some(self.current);
                     }
                     let player = self.current;
-                    // le abilità dell'Alba si offrono dopo i passi di fazione
+                    // le abilità dell'Alba si offrono anche dopo i passi di fazione
                     self.stack.push(Step::BirdsongCards { player });
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.4: un legno per segheria
@@ -2921,6 +2944,9 @@ impl GameState {
                             self.stack.push(Step::Draw { player, n: 1 });
                         }
                     }
+                    // le carte "in Alba" si usano quando si vuole (Law 1.1.3: sceglie chi è di
+                    // turno): anche prima dei passi di fazione, come nel gioco
+                    self.stack.push(Step::BirdsongCards { player });
                 }
                 Step::Evening => {
                     self.stack.pop();
