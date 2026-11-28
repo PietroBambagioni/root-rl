@@ -36,7 +36,7 @@ impl GameState {
         let c = &self.board[clearing];
         (0..self.players.len())
             .filter(|&p| {
-                p != attacker
+                self.is_enemy(attacker, p)
                     && (c.warriors[p] > 0
                         || c.buildings_of(p) + c.tokens_of(p) > 0
                         || self.pawn_in(p, clearing))

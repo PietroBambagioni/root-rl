@@ -397,6 +397,17 @@ impl GameState {
             .collect()
     }
 
+    /// Glossario "Enemy": ogni altro giocatore con cui non sei in coalizione (Law 9.2.8).
+    pub(crate) fn is_enemy(&self, player: usize, other: usize) -> bool {
+        let partner = |a: usize, b: usize| {
+            self.players[a]
+                .state
+                .vagabond()
+                .is_some_and(|v| v.coalition == Some(b))
+        };
+        other != player && !partner(player, other) && !partner(other, player)
+    }
+
     /// Law 9.2.8 e 9.2.9.IIId: la coalizione con un'Ostile la rende Indifferente.
     pub(crate) fn form_coalition(&mut self, player: usize, partner: usize) {
         let v = self.vagabond_mut(player);
@@ -597,7 +608,8 @@ impl GameState {
         }
     }
 
-    /// Fazioni con pezzi nella radura della pedina (Law 9.5.4, 9.5.6).
+    /// Fazioni con pezzi nella radura della pedina (Law 9.5.4, V.1.2); per il glossario
+    /// ("Faction Piece") conta anche la pedina dell'altro Vagabondo (Law 9.7).
     pub(crate) fn factions_here(&self, player: usize) -> Vec<usize> {
         let c = self.pawn(player);
         if c >= MAX_CLEARINGS {
@@ -605,7 +617,24 @@ impl GameState {
         }
         self.others(player)
             .into_iter()
-            .filter(|&p| self.board[c].warriors[p] > 0 || !self.pieces_of(p, c).is_empty())
+            .filter(|&p| {
+                self.board[c].warriors[p] > 0
+                    || !self.pieces_of(p, c).is_empty()
+                    || self.pawn_in(p, c)
+            })
+            .collect()
+    }
+
+    /// Law 9.5.6: si colpisce un nemico con guerrieri o altri pezzi rimovibili; la pedina
+    /// dell'altro Vagabondo non si rimuove (Law 9.2.2).
+    pub(crate) fn strike_targets(&self, player: usize) -> Vec<usize> {
+        let c = self.pawn(player);
+        self.factions_here(player)
+            .into_iter()
+            .filter(|&p| {
+                self.is_enemy(player, p)
+                    && (self.board[c].warriors[p] > 0 || !self.pieces_of(p, c).is_empty())
+            })
             .collect()
     }
 
@@ -942,7 +971,7 @@ impl GameState {
         if v.ready(Item::Hammer) > 0 && !v.damaged_slots().is_empty() {
             buttons.push(Button::Repair);
         }
-        if v.ready(Item::Crossbow) > 0 && !self.factions_here(player).is_empty() {
+        if v.ready(Item::Crossbow) > 0 && !self.strike_targets(player).is_empty() {
             buttons.push(Button::Strike);
         }
         if self.can_aid(player) {
@@ -1357,6 +1386,26 @@ mod tests {
         assert_eq!(g.vagabond(2).relationships[1], Relationship::Track(0));
         assert!(!g.has_relationship(2, 1));
         assert!(g.has_relationship(2, 0));
+    }
+
+    #[test]
+    fn the_other_vagabond_pawn_can_be_aided_and_robbed_but_not_struck() {
+        // Glossario "Faction Piece": anche la pedina è un pezzo di fazione, quindi chi ha solo
+        // la pedina nella radura si aiuta (Law 9.5.4) e si deruba (Law V.1.2); il Colpo invece
+        // rimuove un pezzo e la pedina non si rimuove (Law 9.2.2, 9.5.6)
+        let mut g = two_vagabonds();
+        g.board[5].warriors[0] = 0;
+        g.board[5].buildings.clear();
+        assert!(g.pieces_of(0, 5).is_empty());
+        g.vagabond_mut(1).pawn = Some(5);
+        give(&mut g, 2, "fox_anvil");
+        set(&mut g, Item::Crossbow, READY, 1);
+        let g = daylight(g, 5);
+        assert_eq!(g.factions_here(2), vec![1]);
+        assert_eq!(g.steal_targets(1), vec![2]);
+        let b = buttons(&g);
+        assert!(b.contains(&Button::Aid));
+        assert!(!b.contains(&Button::Strike));
     }
 
     #[test]
@@ -2527,6 +2576,26 @@ mod tests {
                 winners: vec![1, 3]
             }
         );
+    }
+
+    #[test]
+    fn coalition_partners_are_not_enemies_in_battle_or_strike() {
+        // Glossario "Enemy": ogni altro giocatore con cui non sei in coalizione (Law 9.2.8);
+        // si combatte solo un nemico (Law 4.3) e si colpisce solo un nemico (Law 9.5.6)
+        let mut g = with_the_alliance();
+        let c = 5;
+        g.board[c].warriors.iter_mut().for_each(|w| *w = 0);
+        g.board[c].buildings.clear();
+        g.board[c].tokens.clear();
+        g.board[c].warriors[1] = 2;
+        g.vagabond_mut(3).pawn = Some(c);
+        assert_eq!(g.battle_defenders(1, c), vec![3]);
+        assert_eq!(g.battle_defenders(3, c), vec![1]);
+        assert_eq!(g.strike_targets(3), vec![1]);
+        g.form_coalition(3, 1);
+        assert!(g.battle_defenders(1, c).is_empty());
+        assert!(g.battle_defenders(3, c).is_empty());
+        assert!(g.strike_targets(3).is_empty());
     }
 
     /// Una carta del mazzo del seme dato (non Dominio), spostata negli scarti.

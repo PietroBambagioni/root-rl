@@ -2417,7 +2417,7 @@ impl GameState {
                     };
                 }
                 Step::VagabondStrike { player } => {
-                    let targets = self.factions_here(player);
+                    let targets = self.strike_targets(player);
                     if let [target] = targets[..] {
                         self.stack.pop();
                         self.strike(player, target);
