@@ -4,6 +4,7 @@
 
 use crate::cards::CardId;
 use crate::factions::eyrie::DecreeAction;
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
@@ -35,6 +36,8 @@ pub(crate) struct BattleMods {
     pub(crate) attacker_armorers: bool,
     /// Armerie del difensore.
     pub(crate) defender_armorers: bool,
+    /// Law V.9.2: Colpo rapido del Ronin, attaccante e difensore.
+    pub(crate) swift_strike: [bool; 2],
 }
 
 impl GameState {
@@ -140,6 +143,13 @@ impl GameState {
             card,
             from: c + 1,
         });
+        self.remove_enemy_pieces(player, c);
+    }
+
+    /// Toglie tutti i pezzi nemici dalla radura (Favori, Terra bruciata V.6.2). Un punto per
+    /// edificio o segnalino (Law 3.2.1), le reazioni alla rimozione; il Vagabondo rende Ostili
+    /// le fazioni di cui toglie guerrieri (Law 9.2.9.III).
+    pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize) {
         for enemy in self.others(player) {
             for piece in self.pieces_of(enemy, c) {
                 self.remove_piece(player, enemy, c, piece);
@@ -148,8 +158,12 @@ impl GameState {
         for enemy in self.others(player) {
             let w = std::mem::take(&mut self.board[c].warriors[enemy]);
             if w > 0 {
+                if self.players[player].faction == Faction::Vagabond {
+                    self.warrior_removed_by_vagabond(player, enemy);
+                }
                 self.warriors_removed(enemy, c, w);
             }
+            self.full_removal(enemy, c);
         }
     }
 
@@ -236,6 +250,7 @@ impl GameState {
                     [only] => self.stack.push(Step::StealCard {
                         player,
                         from: *only,
+                        scores: true,
                     }),
                     _ => self.stack.push(Step::StandAndDeliver { player }),
                 }
@@ -244,14 +259,16 @@ impl GameState {
         }
     }
 
-    /// La carta in posizione `index` passa dalla mano di `from` a quella di `player`; `from`
-    /// segna un punto.
-    pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize) {
+    /// La carta in posizione `index` passa dalla mano di `from` a quella di `player`; se
+    /// `scores`, `from` segna un punto.
+    pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize, scores: bool) {
         let card = self.players[from].hand.remove(index);
         self.players[player].hand.push(card);
         // la vittima sa quale carta ha perso
         self.reveal(player, &[card], 1 << from);
-        self.score(from, 1);
+        if scores {
+            self.score(from, 1);
+        }
     }
 
     pub(crate) fn own_warrior_clearings(&self, player: usize) -> Vec<usize> {

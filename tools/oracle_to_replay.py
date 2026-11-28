@@ -9,13 +9,24 @@ successiva; se non le trova, è una differenza di regole.
 Il caso: l'ordine iniziale del mazzo viene dal log; dopo un rimescolamento (sequenza `Refill`) il
 gioco non manda l'ordine vero (le carte entrano nel mazzo in posizioni 0, 1, ... ma si pescano in
 un altro ordine), quindi lo si ricostruisce dalle carte che escono dal mazzo dopo, più le restanti
-in un ordine qualsiasi. I dadi li prova tutti il motore (sono pochi e la proiezione li distingue).
+in un ordine qualsiasi. I dadi di ogni battaglia vengono dal log (`Log.Roll`, Law 4.3.3), e ogni
+punto di controllo conta i tiri fatti fin lì: così il motore non può saltare una battaglia che non
+cambia nulla di visibile né inventarsi un tiro.
 
 Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tronca (`truncated`):
 - rimescolamento alla pesca successiva invece che appena il mazzo è vuoto (Law 2.1), quando nel
   frattempo sono cambiati gli scarti: da lì le pescate non si possono più confrontare;
 - "Cancel" dell'Eyrie sul numero di guerrieri di una carta Muovi del Decreto: per il gioco la carta
-  è risolta senza muovere, per la Law 7.5.2 no.
+  è risolta senza muovere, per la Law 7.5.2 no;
+- scarto degli oggetti oltre il limite del Vagabondo: il gioco chiede quanti ne servono (Law 9.6.4)
+  ma accetta dall'IA una scelta più corta;
+- battaglia istigata dal Vagrant fra altri due giocatori: il gioco conta come tolti dal Vagrant
+  anche i guerrieri (Ostilità e Infamia), la Law V.4.2 solo edifici e segnalini;
+- rivolta dell'Alleanza nella radura del Vagabondo: per la Law 9.2.3.I danneggia tre oggetti, il
+  gioco a volte non lo chiede (dopo gli Ospedali da campo della Marquise);
+- Nascondiglio del Ranger: il gioco ripara più dei tre oggetti della Law V.3.2;
+- Arbitro arruolato: il gioco aggiunge ai colpi del difensore solo le S scoperte, la Law V.5.2 tutte
+  quelle integre.
 
 Punti dell'Alleanza: il gioco digitale dà per la n-esima simpatia i punti della casella n-1 della
 plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Il
@@ -33,11 +44,32 @@ from typing import Any
 
 from oracle_replay import State, _state_value, apply_in_place, flatten
 
-FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie", "WoodlandAlliance": "Alliance"}
+FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie", "WoodlandAlliance": "Alliance",
+            "Vagabond": "Vagabond", "SecondVagabond": "Vagabond"}
+# Law 9.7: nel gioco il secondo Vagabondo è una fazione a parte
+VAGABONDS = ("Vagabond", "SecondVagabond")
+# Law 9.2.9: nel gioco il marcatore vale 0 nella casella Ostile e 1-4 sul tracciato
+# (1 = Indifferente, 4 = Alleato); il motore conta il tracciato da 0
+RELATIONSHIP_TRACK = range(1, 5)
 DECREE = ["RecruitDecree", "MoveDecree", "BattleDecree", "BuildDecree"]
 VIZIER = "root.eyrie.loyalvizier"
 NUMBER_TO_MOVE = "tuber.canis.actions.MovePiece.NumberToMove"
 DECREE_MOVE = "EyrieDynastiesDaylightAction_Move"
+DISCARD_ITEMS = "tuber.canis.actions.VagabondActions.DiscardItems"
+# Law 4.3.3: colpi simultanei; qui il gioco non ha ancora tolto i guerrieri nemici, il motore sì.
+# Più in generale, dopo il tiro e fino alla fine della battaglia non si prendono punti di controllo
+# (`rolled`): l'ordine dei colpi è diverso e una richiesta lì si raggiunge anche con un'altra
+# battaglia; il risultato si confronta al punto successivo
+VAGABOND_DAMAGE = "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections"
+# Law V.4.2: log dell'Instigate (attaccante e difensore) e della nuova Ostilità
+INSTIGATE_LOG = "log.vagabond.vagrant.ability"
+# Law V.5.2: log dell'Arbitro arruolato dal difensore
+ARBITER_LOG = "log.vagabond.arbiter.ability"
+# Law V.3.2: oggetti che il Nascondiglio ripara
+HIDEOUT_REPAIRS = 3
+# Law 6.2.3: il gioco li chiede prima del danno al Vagabondo per la rivolta (Law 9.2.3.I)
+FIELD_HOSPITAL = "FieldHospitalSelection"
+HOSTILE_LOG = "Log.Relationship.Hostile"
 # Law 8.4.2.III: punti delle caselle Simpatia (plancia) e quelli che dà il gioco digitale (dai
 # log; la decima casella non si è mai vista)
 SYMPATHY_VP_LAW = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]
@@ -139,6 +171,7 @@ def project(s: State, root: str) -> dict[str, Any]:
         for p in players
     ]
     return {
+        "vagabond": [vagabond(s, root, p, players) if s[p].attrs[500011] in VAGABONDS else None for p in players],
         "vp": [int(s[p].attrs.get(500017, 0)) for p in players],
         "hands": [kinds(_child(s, p, "Hand")) for p in players],
         "board": board,
@@ -146,7 +179,13 @@ def project(s: State, root: str) -> dict[str, Any]:
         "discard": kinds(_child(s, root, "Discard")),
         "items": items(_child(s, root, "ItemArea")),
         "player_items": [items(_child(s, p, "ItemArea")) for p in players],
-        "persistent": [kinds(_child(s, p, "PersistentArea")) for p in players],
+        # Law 3.3.1: una carta Dominio non si fabbrica; il gioco ci mette quella della coalizione
+        "persistent": [[k for k in kinds(_child(s, p, "PersistentArea")) if not k.endswith("_dominance")]
+                       for p in players],
+        # Law 3.3.1: il Dominio attivo; Law 3.3.3: quelli scartati, disponibili
+        "dominance": [next((k for k in kinds(_child(s, p, "PersistentArea")) if k.endswith("_dominance")), None)
+                      for p in players],
+        "available_dominance": sorted(k for a in _children(s, root, "DominanceArea") for k in kinds(a)),
         "eyrie": eyrie,
         "alliance": alliance,
         "closed_paths": closed,
@@ -154,15 +193,118 @@ def project(s: State, root: str) -> dict[str, Any]:
     }
 
 
+def vagabond(s: State, root: str, player: str, players: list[str]) -> dict[str, Any]:
+    """Law 9.2: personaggio, pedina (nodo: radura, o 12+ per le foreste), oggetti come
+    `tipo[:damaged][:exhausted][:ruin]` (Satchel e tracciati insieme; `:ruin` solo con due
+    Vagabondi, Law 9.7.3), relazioni per seggio (0-3 sul tracciato, -1 = Ostile, None per sé e
+    per l'altro Vagabondo, Law 9.2.9), missioni scoperte e completate, seggio del partner della
+    coalizione."""
+    def kinds(eid: str) -> list[str]:
+        return sorted(s[c].attrs[10020] for c in s[eid].children)
+
+    active = _children(s, _child(s, player, "ActiveCardArea"))
+    pawn = next((int(s[e.parent].attrs[500002]) for e in s.values()
+                 if e.attrs.get(500009) == "Pawn" and e.attrs.get(500011) == s[player].attrs[500011]
+                 and s[e.parent].attrs.get(500000) in ("Clearing", "Forest")), None)
+    two = sum(s[p].attrs[500011] in VAGABONDS for p in players) > 1
+    items = []
+    for area in s[player].children:
+        if s[area].name == "ItemArea":
+            continue  # oggetti fabbricati come gli altri giocatori (`player_items`)
+        for c in _children(s, area, "TuberItem"):
+            flags = s[c].attrs.get(500013) or []
+            items.append(s[c].attrs[500005].lower() + ":damaged" * ("Damaged" in flags)
+                         + ":exhausted" * ("Exhausted" in flags)
+                         + ":ruin" * (two and s[c].attrs.get(500124) == "Ruins"))
+    markers = {s[m].attrs[500011]: s[m].attrs.get(500033) for m in _children(s, _child(s, player, "TokensArea"), "RelationshipMarker")}
+    relationships = []
+    for p in players:
+        if p == player or s[p].attrs[500011] in VAGABONDS:
+            relationships.append(None)
+            continue
+        value = markers[s[p].attrs[500011]]
+        relationships.append(value - 1 if value in RELATIONSHIP_TRACK else -1)
+    # Law 9.2.8: il seggio del partner della coalizione ("Invalid" se non c'è)
+    partner = s[player].attrs.get(500030, "Invalid")
+    coalition = next((i for i, p in enumerate(players) if s[p].attrs[500011] == partner), None)
+    return {
+        "character": s[active[0]].attrs[10020] if active else None,
+        "pawn": pawn,
+        "items": canonical_items(items),
+        "relationships": relationships,
+        "quests": kinds(_child(s, root, "AvailableQuests")),
+        "completed": kinds(_child(s, player, "QuestDiscard")),
+        "coalition": coalition,
+    }
+
+
+def canonical_items(items: list[str]) -> list[str]:
+    """Law 9.7.3: conta solo quanti oggetti "R" ci sono per tipo, non quale copia lo è (si usano
+    allo stesso modo): il flag `:ruin` va alle prime copie in ordine, come in `replay.rs`."""
+    out = []
+    for kind in sorted({i.split(":")[0] for i in items}):
+        same = [i for i in items if i.split(":")[0] == kind]
+        ruin = sum(i.endswith(":ruin") for i in same)
+        copies = sorted(i.removesuffix(":ruin") for i in same)
+        out += [c + ":ruin" * (n < ruin) for n, c in enumerate(copies)]
+    return sorted(out)
+
+
+def quest_setup(s: State, root: str) -> list[str] | None:
+    """Law 9.3.3: le tre missioni scoperte, poi il mazzo nell'ordine di pesca."""
+    face_up = [s[c].attrs[10020] for c in s[_child(s, root, "AvailableQuests")].children]
+    if len(face_up) < 3:
+        return None
+    return face_up + [s[c].attrs[10020] for c in s[_child(s, root, "QuestsDeck")].children]
+
+
+def ruin_items(s: State, root: str, per_ruin: int) -> list[str] | None:
+    """Law 9.3.4: l'oggetto sotto ogni rovina, in ordine di radura (None finché manca); Law 9.7.1:
+    con due Vagabondi due oggetti per rovina."""
+    plan = _child(s, root, "Board")
+    nodes = sorted((c for c in _children(s, plan) if s[c].attrs.get(500000) == "Clearing"),
+                   key=lambda c: int(s[c].attrs[500002]))
+    out = []
+    for node in nodes:
+        for ruin in s[node].children:
+            if s[ruin].attrs.get(500008) == "Ruin":
+                items = _children(s, ruin, "TuberItem")
+                if len(items) < per_ruin:
+                    return None
+                out += [s[i].attrs[500005].lower() for i in items]
+    return out
+
+
+def battle_roll(msg: dict[str, Any]) -> list[int] | None:
+    """Law 4.3.3: i due dadi di un `Log.Roll`, il più alto prima (None se il log è un altro)."""
+    log = msg["value"].get("effectMessage", {}).get("value", {}).get("log", {})
+    for a in log.get("attributes", []):
+        if a["name"] == 600004 and a["value"].get("id") == "Log.Roll":
+            dice = a["value"]["textVars"]["varMap"]
+            return sorted([int(dice["[X]"]), int(dice["[X2]"])], reverse=True)
+    return None
+
+
+def base_clearings(proj: dict[str, Any]) -> set[int]:
+    """Radure con una base dell'Alleanza (Law 8.1.1)."""
+    return {i for i, c in enumerate(proj["board"]) if any(b[0].startswith("Base(") for b in c["buildings"])}
+
+
 def convert(path: Path) -> dict[str, Any]:
     state: State | None = None
     root = ""
     refills: list[list[str]] = []
     checkpoints: list[dict[str, Any]] = []
-    out: dict[str, Any] = {"game": path.stem, "winner": None, "truncated": None}
+    out: dict[str, Any] = {"game": path.stem, "winner": None, "truncated": None, "dice": []}
     deck = discard = ""
     emptied: list[str] | None = None  # scarti quando il mazzo si è svuotato (Law 2.1)
     decree_move = cancel_counts = False
+    discard_items = 0  # oggetti che il gioco chiede di scartare (Law 9.6.4)
+    instigated = False  # battaglia istigata dal Vagrant fra altri due giocatori (Law V.4.2)
+    revolt_bases: set[int] | None = None  # basi a inizio rivolta (Law 8.4.1)
+    damage_due = False  # il Vagabondo deve danneggiare tre oggetti dopo la rivolta (Law 9.2.3.I)
+    hideout: int | None = None  # riparazioni del Nascondiglio in corso (Law V.3.2)
+    rolled = False  # battaglia fra il tiro e la fine (Law 4.3.3)
     bonus = 0  # punti della Law in più per l'Alleanza (vedi `sympathy_bonus`)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
 
@@ -178,12 +320,26 @@ def convert(path: Path) -> dict[str, Any]:
     def checkpoint(seq: int) -> bool:
         """Registra lo stato; True se per la Law l'Alleanza ha appena vinto (Law 3.1)."""
         proj = project(state, root)
+        proj["rolls"] = len(out["dice"])
         if bonus:
             a = out["factions"].index("Alliance")
             proj["vp"][a] += bonus
             if proj["vp"][a] >= WINNING_VP > proj["vp"][a] - bonus:
                 out["winner"] = a
                 out["truncated"] = {"seq": seq, "reason": "l'Alleanza arriva a 30 con i punti Simpatia della Law"}
+        for i, v in enumerate(proj["vagabond"]):
+            # Law 9.2.8: il partner ha meno punti di ogni altro giocatore, contati con la Law
+            if v and v["coalition"] is not None and checkpoints and checkpoints[-1]["state"]["vagabond"][i]["coalition"] is None:
+                fewest = min(vp for j, vp in enumerate(proj["vp"]) if j != i)
+                if proj["vp"][v["coalition"]] != fewest:
+                    out["truncated"] = {"seq": seq, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
+                    return True
+        if "Vagabond" in out["factions"]:
+            # il caso del setup del Vagabondo, appena il gioco l'ha preparato
+            if out.get("quests") is None:
+                out["quests"] = quest_setup(state, root)
+            if out.get("ruin_items") is None:
+                out["ruin_items"] = ruin_items(state, root, out["factions"].count("Vagabond"))
         if not checkpoints or checkpoints[-1]["state"] != proj:
             checkpoints.append({"seq": seq, "state": proj})
         return out["truncated"] is not None
@@ -196,14 +352,29 @@ def convert(path: Path) -> dict[str, Any]:
         row = json.loads(raw)
         seq = int(row["seq"])
         if "request" in row and state is not None:
-            if checkpoint(seq):
-                break
             req = row["request"]["value"]
             prompt = (req.get("prompt") or {}).get("id", "")
+            if damage_due and prompt == VAGABOND_DAMAGE:
+                damage_due = False
+            elif damage_due and not prompt.endswith(FIELD_HOSPITAL):
+                out["truncated"] = {"seq": seq, "reason": "rivolta nella radura del Vagabondo senza danni (Law 9.2.3.I)"}
+                break
+            if prompt != VAGABOND_DAMAGE and not rolled and checkpoint(seq):
+                break
             eyrie = any(a["name"] == 500011 and a["value"] == "EyrieDynasties" for a in req.get("attributes", []))
             if prompt != NUMBER_TO_MOVE and not prompt.endswith("SelectDestination"):
                 decree_move = prompt.endswith(DECREE_MOVE)
             cancel_counts = prompt == NUMBER_TO_MOVE and eyrie and decree_move
+            discard_items = 0
+            if prompt == DISCARD_ITEMS:
+                (target,) = (t for ts in req["targetMap"].values() for t in ts)
+                discard_items = target["minimumToSelect"]
+            continue
+        if "response" in row and discard_items:
+            (chosen,) = row["response"]["msg"]["value"]["selection"]["targetResponses"]
+            if len(chosen["entityList"]) < discard_items:
+                out["truncated"] = {"seq": seq, "reason": "il gioco accetta meno oggetti scartati del dovuto (Law 9.6.4)"}
+                break
             continue
         if "response" in row and cancel_counts:
             cancel_counts = False
@@ -224,9 +395,55 @@ def convert(path: Path) -> dict[str, Any]:
                 out["deck"] = project(state, root)["deck"]
                 deck, discard = _child(state, root, "Deck"), _child(state, root, "Discard")
             continue
+        if msg["name"] == "EffectPlayed":
+            roll = battle_roll(msg)
+            if roll is not None:
+                out["dice"].append(roll)
+            text = json.dumps(msg["value"])
+            if INSTIGATE_LOG in text:
+                # i personaggi delle due fazioni in battaglia: se c'è il Vagrant, toglie lui i
+                # pezzi (con due Vagabondi può istigare l'altro)
+                instigated = "root.vagabond.vagrant" not in text
+            elif instigated and HOSTILE_LOG in text:
+                out["truncated"] = {"seq": seq, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
+                break
+            elif ARBITER_LOG in text:
+                arbiter = next(v for v in project(state, root)["vagabond"] if v and v["character"] == "Arbiter")
+                if any(i.startswith("sword:exhausted") for i in arbiter["items"]):
+                    out["truncated"] = {"seq": seq, "reason": "Arbitro con S esauste, che il gioco non conta (Law V.5.2)"}
+                    break
+            elif "Log.Hideout" in text:
+                hideout = None
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "Hideout":
+            hideout = 0
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "Repair" and hideout is not None:
+            hideout += 1
+            if hideout > HIDEOUT_REPAIRS:
+                out["truncated"] = {"seq": seq, "reason": "Nascondiglio con più di tre riparazioni (Law V.3.2)"}
+                break
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "BattleFight":
+            rolled = True
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "BattleResolved":
+            instigated = rolled = False
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "Revolt":
+            revolt_bases = base_clearings(project(state, root))
+        if msg["name"] == "StopSequence" and msg["value"].get("name") == "Revolt" and revolt_bases is not None:
+            proj = project(state, root)
+            pawns = {v["pawn"] for v in proj["vagabond"] if v}
+            damage_due = bool(base_clearings(proj) - revolt_bases & pawns)
+            revolt_bases = None
         if msg["name"] == "GameResults":
             won = [r["faction"] for r in msg["value"]["results"] if r["didWin"]]
-            out["winner"] = out["factions"].index(FACTIONS[won[0]]) if won else None
+            # Law 9.2.8: il Vagabondo in coalizione vince con il partner, che per il motore è il
+            # vincitore; il seggio dal nome della fazione del gioco (due Vagabondi, Law 9.7)
+            won = [f for f in won if f not in VAGABONDS] or won
+            raw = [state[p].attrs[500011] for p in seats(state, root)]
+            out["winner"] = raw.index(won[0]) if won else None
+        if (emptied is not None and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == discard
+                and msg["value"]["destinationID"] != deck):
+            # Law 2.1: per il motore gli scarti sono già nel mazzo rimescolato (es. Lavoro a giornata)
+            out["truncated"] = {"seq": seq, "reason": "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"}
+            break
         if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
             drawn.append(_kind(state, msg["value"]["entityID"]))
         if msg["name"] == "EntityMoved":

@@ -5,9 +5,10 @@
 //! orario, ...), così la stessa rete gioca da ogni seggio. Le informazioni nascoste (le mani degli
 //! altri, l'ordine del mazzo) non entrano nell'osservazione.
 
-use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
+use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
+use crate::factions::vagabond::{quests, ItemState, Relationship, CHARACTERS, ITEMS, QUEST_CARDS};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -41,35 +42,53 @@ const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
-const FACTIONS: usize = 4;
-const QUESTIONS: usize = 10;
+const FACTIONS: usize = 5;
+const QUESTIONS: usize = 15;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
 /// turno del difensore.
 const STEP_FLAGS: usize = 5;
-/// Modificatori di battaglia: tattiche brutali, genieri, armerie di attaccante e difensore.
-const BATTLE_MODS: usize = 4;
+/// Modificatori di battaglia: tattiche brutali, genieri, armerie e Colpo rapido (Law V.9.2) di
+/// attaccante e difensore.
+const BATTLE_MODS: usize = 6;
 /// Alleanza: numero di sostenitori e ufficiali.
 const ALLIANCE: usize = 2;
+/// Law 9.2.9: casella Ostile e le quattro del tracciato.
+const RELATIONSHIPS: usize = 5;
+/// Vagabondo (Law 9.2): personaggio, oggetti per stato, relazioni, missioni completate per seme,
+/// coalizione.
+const VAGABOND: usize = CHARACTERS.len()
+    + Item::COUNT * ItemState::STATES.len()
+    + MAX_PLAYERS * RELATIONSHIPS
+    + SUITS
+    + MAX_PLAYERS;
+/// Caratteristiche di un nodo prima di quelle dei giocatori, e di ogni giocatore.
+const NODE_HEAD: usize = 3 + 4 + 2;
+const NODE_PLAYER: usize = 4 + BUILDINGS + TOKENS;
+/// Posizione della pedina del Vagabondo nel blocco di un giocatore.
+const NODE_PAWN: usize = 3;
 
 // Spazio delle azioni: segmenti uno dopo l'altro; le carte per ultime (dipendono dal mazzo).
 const PASS: usize = 0;
 const BUTTON: usize = PASS + 1;
 const CLEARING: usize = BUTTON + Button::COUNT;
-const NUMBER: usize = CLEARING + MAX_CLEARINGS;
+const NUMBER: usize = CLEARING + MAX_NODES;
 const PLAYER: usize = NUMBER + MAX_NUMBER as usize + 1;
 const LEADER: usize = PLAYER + MAX_PLAYERS;
 const COLUMN: usize = LEADER + LEADERS;
 const SUIT: usize = COLUMN + COLUMNS;
 const PIECE: usize = SUIT + SUITS;
-const CARD: usize = PIECE + PIECES.len();
+const CHARACTER: usize = PIECE + PIECES.len();
+const ITEM: usize = CHARACTER + CHARACTERS.len();
+const QUEST: usize = ITEM + Item::COUNT * ItemState::STATES.len();
+const CARD: usize = QUEST + QUEST_CARDS;
 
-/// Primo indice delle azioni "radura" (una per radura, in ordine), per i logit per nodo.
+/// Primo indice delle azioni "radura" (una per nodo: radure, poi foreste), per i logit per nodo.
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = 3 + 4 + 2 + MAX_PLAYERS * (3 + BUILDINGS + TOKENS) + 1 + 3;
+pub const CLEARING_FEATURES: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 4 + 1;
 
 /// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
 /// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
@@ -92,10 +111,21 @@ pub fn clearing_feature_names() -> Vec<String> {
         names.push(format!("p{rel}:warriors"));
         names.push(format!("p{rel}:ruler"));
         names.push(format!("p{rel}:crafters_used"));
+        names.push(format!("p{rel}:pawn"));
         names.extend(BUILDING_KINDS.map(|k| format!("p{rel}:building:{k:?}")));
         names.extend(TOKEN_KINDS.map(|k| format!("p{rel}:token:{k:?}")));
     }
-    names.extend(["placed", "tower", "ferry", "closed_paths"].map(String::from));
+    names.extend(
+        [
+            "placed",
+            "tower",
+            "ferry",
+            "closed_paths",
+            "scorched",
+            "forest",
+        ]
+        .map(String::from),
+    );
     names
 }
 
@@ -103,7 +133,8 @@ pub fn clearing_feature_names() -> Vec<String> {
 /// vettore globale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Observation {
-    /// `MAX_CLEARINGS × CLEARING_FEATURES`, per righe; le radure che la mappa non ha restano a 0.
+    /// `MAX_NODES × CLEARING_FEATURES`, per righe (radure, poi foreste); i nodi che la mappa non
+    /// ha restano a 0.
     pub clearings: Vec<f32>,
     pub global: Vec<f32>,
 }
@@ -111,6 +142,30 @@ pub struct Observation {
 impl GameState {
     pub fn action_space_size(&self) -> usize {
         CARD + self.cards.kinds
+    }
+
+    /// Adiacenza fra i nodi della mappa, `2 × MAX_NODES × MAX_NODES` per righe: canale 0 i
+    /// sentieri aperti fra radure (Law 2.2.1), canale 1 le foreste con le radure che le
+    /// circondano e con le foreste vicine (Law 2.4.1).
+    pub fn node_adjacency(&self) -> Vec<f32> {
+        let n = MAX_NODES;
+        let mut a = vec![0.0; 2 * n * n];
+        for (c, near) in self.map.adjacent.iter().enumerate() {
+            for &d in near {
+                a[c * n + d] = 1.0;
+            }
+        }
+        for (i, forest) in self.map.forests.iter().enumerate() {
+            let v = MAX_CLEARINGS + i;
+            for &c in &forest.clearings {
+                a[(n + v) * n + c] = 1.0;
+                a[(n + c) * n + v] = 1.0;
+            }
+            for &other in &forest.adjacent {
+                a[(n + v) * n + MAX_CLEARINGS + other] = 1.0;
+            }
+        }
+        a
     }
 
     /// Indice dell'azione nello spazio piatto. Le copie della stessa carta hanno lo stesso indice
@@ -134,6 +189,9 @@ impl GameState {
             Action::Suit(s) => SUIT + s as usize,
             Action::Piece(p) => PIECE + PIECES.iter().position(|&q| q == p)?,
             Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
+            Action::Character(c) => CHARACTER + c as usize,
+            Action::Item(i, s) => ITEM + i as usize * ItemState::STATES.len() + s.index(),
+            Action::Quest(q) => QUEST + usize::from(q),
         })
     }
 
@@ -144,6 +202,7 @@ impl GameState {
         let mut names = vec!["pass".to_string()];
         names.extend(Button::ALL.iter().map(|b| format!("button:{b:?}")));
         names.extend((0..MAX_CLEARINGS).map(|c| format!("clearing:{c}")));
+        names.extend((0..MAX_NODES - MAX_CLEARINGS).map(|f| format!("forest:{f}")));
         names.extend((0..=MAX_NUMBER).map(|n| format!("number:{n}")));
         names.extend((0..MAX_PLAYERS).map(|p| format!("player:{p}")));
         names.extend(LEADER_KINDS.iter().map(|l| format!("leader:{l:?}")));
@@ -157,6 +216,20 @@ impl GameState {
             Piece::Building(b) => format!("piece:{b:?}"),
             Piece::Token(t) => format!("piece:{t:?}"),
         }));
+        names.extend(CHARACTERS.iter().map(|c| format!("character:{c:?}")));
+        for item in ITEMS {
+            names.extend(ItemState::STATES.iter().map(|s| {
+                let name = match (s.damaged, s.exhausted) {
+                    (false, false) => "ready",
+                    (false, true) => "exhausted",
+                    (true, false) => "damaged",
+                    (true, true) => "damaged_exhausted",
+                };
+                // Law 9.7.2: oggetto "R" (solo con due Vagabondi)
+                format!("item:{item:?}:{name}{}", if s.ruin { ":ruin" } else { "" })
+            }));
+        }
+        names.extend((0..QUEST_CARDS).map(|q| format!("quest:{q}")));
         let mut kinds = vec![String::new(); self.cards.kinds];
         for card in &self.cards.cards {
             kinds[card.kind_index] = format!("card:{}", card.kind);
@@ -193,14 +266,19 @@ impl GameState {
             + 2 * k
             + LEADERS * 2
             + COLUMNS * SUITS
-            + ALLIANCE;
+            + ALLIANCE
+            + VAGABOND;
         MAX_PLAYERS * per_player
             + 3 * k
             + 1
             + Item::COUNT
             + SUITS
             + MAX_PLAYERS
-            + 11
+            + 13
+            + QUEST_CARDS
+            + 1
+            + 2 * MAX_PLAYERS
+            + 2
             + QUESTIONS
             + 2 * Step::KINDS
             + Self::step_features(k)
@@ -231,7 +309,7 @@ impl GameState {
             _ => None,
         };
 
-        let mut clearings = vec![0.0; MAX_CLEARINGS * CLEARING_FEATURES];
+        let mut clearings = vec![0.0; MAX_NODES * CLEARING_FEATURES];
         for (c, (info, state)) in self.map.clearings.iter().zip(&self.board).enumerate() {
             let row = &mut clearings[c * CLEARING_FEATURES..(c + 1) * CLEARING_FEATURES];
             let mut f = Features(row, 0);
@@ -250,7 +328,7 @@ impl GameState {
             let ruler = self.ruler(c);
             for rel in 0..MAX_PLAYERS {
                 if rel >= n {
-                    f.skip(3 + BUILDINGS + TOKENS);
+                    f.skip(NODE_PLAYER);
                     continue;
                 }
                 let p = seat(rel);
@@ -258,6 +336,8 @@ impl GameState {
                 f.push(f32::from(u8::from(ruler == Some(p))));
                 // Law 4.1.1: pezzi per il crafting già usati in questo turno
                 f.push(f32::from(state.crafters_used[p]) / 3.0);
+                // Law 9.2.2: la pedina del Vagabondo (anche nelle foreste, sotto)
+                f.push(f32::from(u8::from(self.pawn_at(p) == Some(c))));
                 for kind in BUILDING_KINDS {
                     let count = state
                         .buildings
@@ -281,6 +361,18 @@ impl GameState {
             f.push(f32::from(u8::from(self.map.ferry == Some(c))));
             let closed = self.map.closed_paths.iter().filter(|p| p.contains(&c));
             f.push(closed.count() as f32 / 2.0);
+            // Law V.6.2: la F della Terra bruciata
+            f.push(f32::from(u8::from(state.scorched)));
+        }
+        // Law 2.4: le righe delle foreste, segnate dall'ultima caratteristica
+        for i in 0..self.map.forests.len() {
+            let row = (MAX_CLEARINGS + i) * CLEARING_FEATURES;
+            clearings[row + CLEARING_FEATURES - 1] = 1.0;
+            for rel in 0..n {
+                if self.pawn_at(seat(rel)) == Some(MAX_CLEARINGS + i) {
+                    clearings[row + NODE_HEAD + rel * NODE_PLAYER + NODE_PAWN] = 1.0;
+                }
+            }
         }
 
         let k = self.cards.kinds;
@@ -296,7 +388,8 @@ impl GameState {
                         + 2 * k
                         + LEADERS * 2
                         + COLUMNS * SUITS
-                        + ALLIANCE,
+                        + ALLIANCE
+                        + VAGABOND,
                 );
                 continue;
             }
@@ -336,6 +429,7 @@ impl GameState {
             // Law 8.2.3: i Sostenitori sono coperti, se ne vede solo il numero
             f.push(self.supporters(seat(rel)).len() as f32 / 10.0);
             f.push(f32::from(self.officers(seat(rel))) / 5.0);
+            self.encode_vagabond(&mut f, seat(rel), viewer);
         }
         // la propria mano; gli scarti sono pubblici
         f.counts(
@@ -369,9 +463,23 @@ impl GameState {
             t.tax_collected,
             t.stood_and_delivered,
             t.codebroken,
+            t.improvised,
+            t.instigator.is_some(),
         ] {
             f.push(f32::from(u8::from(used)));
         }
+        // Law 9.3.3: missioni scoperte e quante ne restano
+        f.counts(QUEST_CARDS, self.quests.iter().map(|&q| usize::from(q)));
+        f.push(self.quest_deck.len() as f32 / QUEST_CARDS as f32);
+        // Law 9.2.9.I: carte date con l'Aiuto in questo turno; Law 9.2.9.IId: l'Alleato in
+        // battaglia e i colpi già presi
+        for rel in 0..MAX_PLAYERS {
+            let aided = if rel < n { t.aided[seat(rel)] } else { 0 };
+            f.push(f32::from(aided) / 3.0);
+        }
+        f.one_hot(MAX_PLAYERS, t.battle_ally.map(|a| self.relative(viewer, a)));
+        f.push(f32::from(t.ally_hits) / 3.0);
+        f.push(f32::from(t.item_hits) / 3.0);
         let question = match self.pending() {
             Pending::Decision { question, .. } => Some(match question {
                 Question::Buttons(_) => 0,
@@ -384,6 +492,11 @@ impl GameState {
                 Question::Suit(_) => 7,
                 Question::Piece(_) => 8,
                 Question::Card { .. } => 9,
+                Question::Character(_) => 10,
+                Question::Item(_) => 11,
+                Question::OptionalItem(_) => 12,
+                Question::Quest(_) => 13,
+                Question::OptionalPlayer(_) => 14,
             }),
             _ => None,
         };
@@ -462,16 +575,20 @@ impl GameState {
             }) => (*first, *bird_added, false, false, false),
             Some(Step::DecreeResolve { offered, .. }) => (false, false, *offered, false, false),
             Some(Step::MoveOrigin { optional, .. }) => (false, false, false, *optional, false),
-            Some(Step::BattleEffects { defender_turn, .. }) => {
-                (false, false, false, false, *defender_turn)
-            }
+            Some(
+                Step::BattleEffects { defender_turn, .. }
+                | Step::VagabondSwiftStrike { defender_turn, .. },
+            ) => (false, false, false, false, *defender_turn),
             _ => (false, false, false, false, false),
         };
         for b in [first, bird_added, offered, optional, defender_turn] {
             f.push(flag(b));
         }
         match step {
-            Some(Step::BattleEffects { rolled, mods, .. }) => {
+            Some(
+                Step::BattleEffects { rolled, mods, .. }
+                | Step::VagabondSwiftStrike { rolled, mods, .. },
+            ) => {
                 for &r in rolled {
                     f.push(f32::from(r) / 3.0);
                 }
@@ -479,6 +596,9 @@ impl GameState {
                 f.push(f32::from(mods.sappers));
                 f.push(flag(mods.attacker_armorers));
                 f.push(flag(mods.defender_armorers));
+                for s in mods.swift_strike {
+                    f.push(flag(s));
+                }
             }
             _ => f.skip(2 + BATTLE_MODS),
         }
@@ -499,10 +619,13 @@ impl GameState {
                 }
                 | Step::BattleEffects {
                     attacker, defender, ..
+                }
+                | Step::VagabondSwiftStrike {
+                    attacker, defender, ..
                 },
             ) => [Some(*attacker), Some(*defender)],
             Some(Step::RemovePieces { dealer, taker, .. }) => [Some(*dealer), Some(*taker)],
-            Some(Step::StealCard { player, from }) => [Some(*player), Some(*from)],
+            Some(Step::StealCard { player, from, .. }) => [Some(*player), Some(*from)],
             Some(Step::Outrage {
                 player, alliance, ..
             }) => [Some(*player), Some(*alliance)],
@@ -514,6 +637,43 @@ impl GameState {
     }
 
     /// Seggio `p` visto da `viewer` (0 = sé stesso).
+    /// Nodo della pedina, se `player` è il Vagabondo.
+    fn pawn_at(&self, player: usize) -> Option<usize> {
+        self.players[player].state.vagabond().and_then(|v| v.pawn)
+    }
+
+    /// Blocco `VAGABOND` di `player` (vuoto se non è il Vagabondo).
+    fn encode_vagabond(&self, f: &mut Features, player: usize, viewer: usize) {
+        let Some(v) = self.players[player].state.vagabond() else {
+            f.skip(VAGABOND);
+            return;
+        };
+        let n = self.players.len();
+        f.one_hot(CHARACTERS.len(), v.character.map(|c| c as usize));
+        for item in ITEMS {
+            for state in ItemState::STATES {
+                f.push(f32::from(v.items[item as usize][state.index()]) / 3.0);
+            }
+        }
+        // relazioni con i seggi, relativi a chi osserva (Law 9.2.9)
+        for rel in 0..MAX_PLAYERS {
+            let other = (viewer + rel) % n;
+            let slot = (rel < n && self.has_relationship(player, other)).then(|| {
+                match v.relationships[other] {
+                    Relationship::Hostile => 0,
+                    Relationship::Track(t) => 1 + usize::from(t),
+                }
+            });
+            f.one_hot(RELATIONSHIPS, slot);
+        }
+        let completed = v
+            .completed
+            .iter()
+            .map(|&q| quests()[usize::from(q)].suit as usize);
+        f.counts(SUITS, completed);
+        f.one_hot(MAX_PLAYERS, v.coalition.map(|c| self.relative(viewer, c)));
+    }
+
     fn relative(&self, viewer: usize, p: usize) -> usize {
         let n = self.players.len();
         (p + n - viewer) % n
@@ -557,8 +717,8 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    use super::CLEARING_FEATURES;
-    use crate::board::{BuildingKind, Token, TokenKind, MAX_CLEARINGS};
+    use super::{CLEARING_ACTIONS, CLEARING_FEATURES};
+    use crate::board::{BuildingKind, Token, TokenKind, MAX_CLEARINGS, MAX_NODES};
     use crate::cards::CardDb;
     use crate::factions::Faction;
     use crate::map::{Map, Suit};
@@ -641,7 +801,7 @@ mod tests {
             play(seed, |g| {
                 for viewer in 0..g.num_players() {
                     let o = g.observe(viewer);
-                    assert_eq!(o.clearings.len(), MAX_CLEARINGS * CLEARING_FEATURES);
+                    assert_eq!(o.clearings.len(), MAX_NODES * CLEARING_FEATURES);
                     assert_eq!(o.global.len(), g.global_features());
                     assert!(o.global.iter().chain(&o.clearings).all(|v| v.is_finite()));
                 }
@@ -755,6 +915,49 @@ mod tests {
     }
 
     #[test]
+    fn forests_are_graph_nodes_after_the_clearings() {
+        // Law 2.4: le foreste (Montagna 10, Autunno 7) sono nodi dopo le 12 radure, con un
+        // canale di adiacenza proprio (2.4.1) e una loro azione
+        let g = new_game_on("mountain", 0);
+        let o = g.observe(0);
+        assert_eq!(o.clearings.len(), MAX_NODES * CLEARING_FEATURES);
+        let forest = |o: &super::Observation, v: usize| {
+            o.clearings[v * CLEARING_FEATURES + CLEARING_FEATURES - 1]
+        };
+        assert_eq!(forest(&o, 0), 0.0);
+        assert_eq!(forest(&o, MAX_CLEARINGS), 1.0);
+        assert_eq!(forest(&o, MAX_NODES - 1), 1.0);
+        let fall = new_game_on("fall", 0).observe(0);
+        assert_eq!(forest(&fall, MAX_CLEARINGS + 6), 1.0);
+        assert_eq!(forest(&fall, MAX_CLEARINGS + 7), 0.0);
+        let names = g.action_names();
+        assert_eq!(names[CLEARING_ACTIONS + MAX_CLEARINGS - 1], "clearing:11");
+        assert_eq!(names[CLEARING_ACTIONS + MAX_CLEARINGS], "forest:0");
+
+        let a = g.node_adjacency();
+        assert_eq!(a.len(), 2 * MAX_NODES * MAX_NODES);
+        let at = |channel: usize, u: usize, v: usize| a[(channel * MAX_NODES + u) * MAX_NODES + v];
+        let paths: usize = g.map().adjacent.iter().map(Vec::len).sum();
+        let channel0: f32 = a[..MAX_NODES * MAX_NODES].iter().sum();
+        assert_eq!(channel0 as usize, paths);
+        for (c, near) in g.map().adjacent.iter().enumerate() {
+            for &d in near {
+                assert_eq!(at(0, c, d), 1.0);
+            }
+        }
+        for (i, f) in g.map().forests.iter().enumerate() {
+            let v = MAX_CLEARINGS + i;
+            for &c in &f.clearings {
+                assert_eq!((at(1, v, c), at(1, c, v)), (1.0, 1.0));
+                assert_eq!(at(0, v, c), 0.0);
+            }
+            for &other in &f.adjacent {
+                assert_eq!(at(1, v, MAX_CLEARINGS + other), 1.0);
+            }
+        }
+    }
+
+    #[test]
     fn every_action_index_has_the_name_of_its_action() {
         let g = new_game(0);
         let names = g.action_names();
@@ -812,6 +1015,9 @@ mod tests {
             kind: TokenKind::Sympathy,
         });
         assert_eq!(changed(&h), vec![index("p2:token:Sympathy")]);
+        let mut h = g.clone();
+        h.board[4].scorched = true;
+        assert_eq!(changed(&h), vec![index("scorched")]);
         let mut h = g.clone();
         place_buildings(&mut h, 4, 2, BuildingKind::Base(Suit::Mouse), 1);
         assert!(changed(&h).contains(&index("p2:building:Base(Mouse)")));

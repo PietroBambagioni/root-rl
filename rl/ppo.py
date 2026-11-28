@@ -90,11 +90,14 @@ def faction_of(player: int, first: int) -> int:
 class Policy(nn.Module):
     def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int, rounds: int = 2):
         super().__init__()
+        # un canale per tipo di arco (sentieri, foreste): media dei vicini in ciascuno
         adj = torch.as_tensor(adjacency, dtype=torch.float32)
-        self.register_buffer("adj", adj / adj.sum(1, keepdim=True).clamp(min=1))  # media dei vicini
+        self.register_buffer("adj", adj / adj.sum(2, keepdim=True).clamp(min=1))
         self.embed = nn.Linear(root_rs.Game.CLEARING_FEATURES, hidden)
         self.own = nn.ModuleList(nn.Linear(hidden, hidden) for _ in range(rounds))
-        self.near = nn.ModuleList(nn.Linear(hidden, hidden, bias=False) for _ in range(rounds))
+        self.near = nn.ModuleList(
+            nn.ModuleList(nn.Linear(hidden, hidden, bias=False) for _ in range(adj.shape[0])) for _ in range(rounds)
+        )
         self.glob = nn.Sequential(nn.Linear(global_features, 2 * hidden), nn.ReLU())
         self.trunk = nn.Sequential(
             nn.Linear(4 * hidden, 2 * hidden), nn.ReLU(), nn.Linear(2 * hidden, 2 * hidden), nn.ReLU()
@@ -108,10 +111,10 @@ class Policy(nn.Module):
     def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
         h = torch.relu(self.embed(clearings))
         for own, near in zip(self.own, self.near):
-            h = torch.relu(own(h) + near(self.adj @ h))
+            h = torch.relu(own(h) + sum(lin(a @ h) for lin, a in zip(near, self.adj)))
         z = self.trunk(torch.cat([h.mean(1), h.amax(1), self.glob(global_)], -1))
         per_clearing = self.clearing_logit(torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1))
-        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_CLEARINGS
+        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
         logits = self.logits(z)
         logits = torch.cat([logits[:, :c], per_clearing.squeeze(-1), logits[:, c + n:]], -1)
         return logits.masked_fill(~mask, -1e9), self.value(z).squeeze(-1)

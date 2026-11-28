@@ -4,8 +4,9 @@
 //! Gli effetti delle singole carte (Favori, permanenti) arrivano con le fazioni (T3.3+).
 
 use crate::board::Piece;
-use crate::cards::{Card, CardId, CraftEffect};
+use crate::cards::{Card, CardId, CraftEffect, Item};
 use crate::factions::eyrie::Leader;
+use crate::factions::vagabond::ItemState;
 use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{GameState, Step};
@@ -44,6 +45,9 @@ impl GameState {
     }
 
     fn can_pay(&self, player: usize, cost: &[Suit]) -> bool {
+        if self.players[player].faction == Faction::Vagabond {
+            return self.vagabond_can_pay(player, cost);
+        }
         let need = |s: Suit| cost.iter().filter(|&&c| c == s).count() as u32;
         let specific = [Suit::Fox, Suit::Rabbit, Suit::Mouse];
         let total: u32 = (0..self.board.len())
@@ -92,6 +96,14 @@ impl GameState {
         let Some(craft) = self.card(card).craft.clone() else {
             unreachable!("carta offerta senza costo di crafting");
         };
+        if self.players[player].faction == Faction::Vagabond {
+            // Law 9.5.8: un H per icona, senza scegliere radure
+            for _ in &craft.cost {
+                self.vagabond_mut(player).exhaust(Item::Hammer);
+            }
+            self.finish_craft(player, card);
+            return;
+        }
         for &suit in craft.cost.iter().filter(|&&s| s != Suit::Bird) {
             let Some(c) = (0..self.board.len()).find(|&c| {
                 self.map.clearings[c].suit == Some(suit) && self.spare_crafters(player, c) > 0
@@ -120,7 +132,12 @@ impl GameState {
         match craft.effect {
             CraftEffect::Item(item) => {
                 self.item_supply[item as usize] -= 1;
-                self.players[player].items.push(item);
+                if self.players[player].faction == Faction::Vagabond {
+                    // Law 9.2.1, 9.5.8: nella Satchel scoperto (o sul tracciato), non nel box
+                    self.vagabond_mut(player).add_item(item, ItemState::READY);
+                } else {
+                    self.players[player].items.push(item);
+                }
                 // Law 7.2.3: Disprezzo del commercio, salvo il Costruttore (7.8.1)
                 let disdain = self.players[player].faction == Faction::Eyrie
                     && self.leader(player) != Some(Leader::Builder);

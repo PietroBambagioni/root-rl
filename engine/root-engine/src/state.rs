@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_PLAYERS};
+use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
+use crate::factions::vagabond::{self, Character, ItemState, QuestId};
 use crate::factions::{alliance, marquise};
 use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
@@ -46,7 +47,8 @@ pub enum Pending {
     Chance(Chance),
     /// Partita finita (Law 3.1, 3.3.1).
     GameOver {
-        winner: usize,
+        /// Chi vince e, dopo, il Vagabondo in coalizione con lui (Law 9.2.8).
+        winners: Vec<usize>,
     },
 }
 
@@ -78,6 +80,16 @@ pub enum Question {
         cards: Vec<CardId>,
         optional: bool,
     },
+    /// Scegli il personaggio del Vagabondo (Law 9.3.1).
+    Character(Vec<Character>),
+    /// Scegli un oggetto del Vagabondo, per tipo e stato.
+    Item(Vec<(Item, ItemState)>),
+    /// Come `Item`, ma si può anche passare.
+    OptionalItem(Vec<(Item, ItemState)>),
+    /// Come `Player`, ma si può anche passare.
+    OptionalPlayer(Vec<usize>),
+    /// Scegli una missione scoperta (Law 9.5.5).
+    Quest(Vec<QuestId>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,11 +137,27 @@ pub enum Button {
     Move,
     /// Law 8.6.1.IV: Organizzare.
     Organize,
+    /// Law 9.5.3: Esplorazione del Vagabondo.
+    Explore,
+    /// Law 9.5.7: Riparazione del Vagabondo.
+    Repair,
+    /// Law 9.5.6: Colpo del Vagabondo.
+    Strike,
+    /// Law 9.5.4: Aiuto del Vagabondo.
+    Aid,
+    /// Law 9.5.5: Missione del Vagabondo...
+    Quest,
+    /// ...con un punto per missione completata del seme...
+    QuestScore,
+    /// ...o due carte.
+    QuestDraw,
+    /// Law 9.5.9: azione speciale del personaggio del Vagabondo.
+    Special,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 22] = [
+    pub const ALL: [Button; 30] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -152,6 +180,14 @@ impl Button {
         Button::EndOperations,
         Button::Move,
         Button::Organize,
+        Button::Explore,
+        Button::Repair,
+        Button::Strike,
+        Button::Aid,
+        Button::Quest,
+        Button::QuestScore,
+        Button::QuestDraw,
+        Button::Special,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -170,6 +206,9 @@ pub enum Action {
     Suit(Suit),
     Piece(Piece),
     Card(CardId),
+    Character(Character),
+    Item(Item, ItemState),
+    Quest(QuestId),
     /// Rinuncia a una scelta facoltativa.
     Pass,
 }
@@ -191,6 +230,20 @@ pub enum Chance {
     SuitMarkers {
         clearings: usize,
     },
+    /// Law 9.3.3: il mazzo delle missioni mescolato (`ChanceOutcome::Permutation`: posizione i ←
+    /// missione perm[i]).
+    Quests {
+        cards: usize,
+    },
+    /// Law 9.3.4: gli oggetti "R" sotto le rovine, uno per rovina; con due Vagabondi due serie,
+    /// due per rovina (9.7.1). `ChanceOutcome::Permutation`: l'oggetto j, in ordine di radura,
+    /// è `vagabond::RUIN_ITEMS[perm[j] % 4]`.
+    RuinItems {
+        items: usize,
+    },
+    /// Law 9.7.1: quale dei due Vagabondi prepara per primo (`ChanceOutcome::Index`: 0 = quello
+    /// col seggio più basso).
+    FirstVagabond,
 }
 
 /// I 12 segnalini seme: 4 volpi, 4 conigli, 4 topi.
@@ -415,6 +468,163 @@ pub(crate) enum Step {
     Codebreakers {
         player: usize,
     },
+    /// Law 9.3.1: personaggio del Vagabondo.
+    /// Law 9.7.1: estrazione di chi dei due Vagabondi prepara per primo.
+    VagabondOrder {
+        first: usize,
+        second: usize,
+    },
+    VagabondCharacter {
+        player: usize,
+    },
+    /// Law 9.3.2: foresta di partenza della pedina.
+    VagabondForest {
+        player: usize,
+    },
+    /// Law 9.3.3: mescola le missioni (evento casuale).
+    ShuffleQuests,
+    /// Law 9.3.4: oggetti sotto le rovine (evento casuale).
+    RuinItems,
+    /// Law 9.4.1: oggetti ancora da scoprire nel Refresh.
+    VagabondRefresh {
+        player: usize,
+        left: u8,
+    },
+    /// Law 9.4.2: lo Slip, facoltativo.
+    VagabondSlip {
+        player: usize,
+    },
+    /// Law 9.6.4: oggetti oltre il limite da togliere.
+    VagabondCapacity {
+        player: usize,
+    },
+    /// Law 9.5.1: radura di arrivo.
+    VagabondMove {
+        player: usize,
+    },
+    /// Law 9.5.7: oggetto danneggiato da riparare.
+    VagabondRepair {
+        player: usize,
+    },
+    /// Law 9.5.6: fazione da colpire.
+    VagabondStrike {
+        player: usize,
+    },
+    /// Law 9.5.6: pezzo da togliere a una fazione senza guerrieri nella radura.
+    VagabondStrikePiece {
+        player: usize,
+        target: usize,
+    },
+    /// Law 9.5.4: fazione da aiutare...
+    VagabondAid {
+        player: usize,
+    },
+    /// ...carta del seme della radura da darle...
+    VagabondAidCard {
+        player: usize,
+        target: usize,
+    },
+    /// ...oggetto da esaurire...
+    VagabondAidExhaust {
+        player: usize,
+        target: usize,
+    },
+    /// ...e oggetto fabbricato da prendere, se si vuole.
+    VagabondAidTake {
+        player: usize,
+        target: usize,
+    },
+    /// Law 9.2.9.IIb: Alleati che seguono la pedina...
+    VagabondAllyMove {
+        player: usize,
+        from: usize,
+        to: usize,
+    },
+    /// ...e quanti guerrieri.
+    VagabondAllyCount {
+        player: usize,
+        ally: usize,
+        from: usize,
+        to: usize,
+    },
+    /// Law 9.2.9.IIc: Alleato con cui attaccare.
+    VagabondBattleAlly {
+        player: usize,
+        defender: usize,
+        clearing: usize,
+    },
+    /// Law 9.2.9.IId: colpi da prendere con guerrieri dell'Alleato...
+    VagabondAllyHits {
+        player: usize,
+        left: u8,
+    },
+    /// ...e a fine battaglia l'eventuale Ostilità.
+    VagabondAllyCheck {
+        player: usize,
+    },
+    /// Law 9.2.8: scegli con chi formare la coalizione.
+    VagabondCoalition {
+        player: usize,
+    },
+    /// Law V.1.2: a chi rubare.
+    VagabondSteal {
+        player: usize,
+    },
+    /// Law V.2.2: quale carta prendere dagli scarti.
+    VagabondDayLabor {
+        player: usize,
+    },
+    /// Law V.7.2: con quale oggetto scoperto improvvisare quello mancante.
+    VagabondImprovise {
+        player: usize,
+        quest: QuestId,
+    },
+    /// Law V.5.2: il difensore arruola l'Arbitro o passa.
+    VagabondEnlist {
+        defender: usize,
+        arbiter: usize,
+    },
+    /// Law V.8.2: dove planare.
+    VagabondGlide {
+        player: usize,
+    },
+    /// Law V.4.2: chi il Vagrant costringe ad attaccare nella sua radura (anche sé stesso).
+    VagabondInstigate {
+        player: usize,
+    },
+    /// Law 9.7.3: con due Vagabondi, quale oggetto prendere dalla rovina esplorata (o nessuno).
+    VagabondExplore {
+        player: usize,
+    },
+    /// Law V.4.2: chi deve difendersi (anche il Vagrant).
+    VagabondInstigateDefender {
+        player: usize,
+        attacker: usize,
+    },
+    /// Law V.9.2: dopo il tiro, il Ronin può esaurire una S per un colpo in più (poi gli effetti
+    /// di battaglia proseguono come da `BattleEffects`).
+    VagabondSwiftStrike {
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        defender_turn: bool,
+        mods: BattleMods,
+    },
+    /// Law 9.2.7: colpi ancora da subire danneggiando oggetti integri.
+    VagabondDamage {
+        player: usize,
+        left: u8,
+    },
+    /// Law 9.5.5: missione da completare...
+    VagabondQuest {
+        player: usize,
+    },
+    /// ...e ricompensa.
+    VagabondQuestReward {
+        player: usize,
+        quest: QuestId,
+    },
     /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
     Favor {
         player: usize,
@@ -443,6 +653,8 @@ pub(crate) enum Step {
     StealCard {
         player: usize,
         from: usize,
+        /// Imboscata ai viandanti: la vittima segna un punto (il Furto del Ladro no).
+        scores: bool,
     },
     /// Covo di comando: a inizio Giorno, battaglia facoltativa.
     CommandWarren {
@@ -531,7 +743,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 71;
+    pub(crate) const KINDS: usize = 105;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -609,6 +821,40 @@ impl Step {
             Step::Outrage { clearing, .. } => (68, [Some(*clearing), None]),
             Step::DiscardSupporters { .. } => (69, [None, None]),
             Step::Favor { .. } => (70, [None, None]),
+            Step::VagabondCharacter { .. } => (71, [None, None]),
+            Step::VagabondForest { .. } => (72, [None, None]),
+            Step::ShuffleQuests => (73, [None, None]),
+            Step::RuinItems => (74, [None, None]),
+            Step::VagabondRefresh { .. } => (75, [None, None]),
+            Step::VagabondSlip { .. } => (76, [None, None]),
+            Step::VagabondCapacity { .. } => (77, [None, None]),
+            Step::VagabondMove { .. } => (78, [None, None]),
+            Step::VagabondRepair { .. } => (79, [None, None]),
+            Step::VagabondStrike { .. } => (80, [None, None]),
+            Step::VagabondStrikePiece { .. } => (81, [None, None]),
+            Step::VagabondAid { .. } => (82, [None, None]),
+            Step::VagabondAidCard { .. } => (83, [None, None]),
+            Step::VagabondAidExhaust { .. } => (84, [None, None]),
+            Step::VagabondAidTake { .. } => (85, [None, None]),
+            Step::VagabondQuest { .. } => (86, [None, None]),
+            Step::VagabondQuestReward { .. } => (87, [None, None]),
+            Step::VagabondDamage { .. } => (88, [None, None]),
+            Step::VagabondAllyMove { .. } => (89, [None, None]),
+            Step::VagabondAllyCount { .. } => (90, [None, None]),
+            Step::VagabondBattleAlly { clearing, .. } => (91, [Some(*clearing), None]),
+            Step::VagabondAllyHits { .. } => (92, [None, None]),
+            Step::VagabondAllyCheck { .. } => (93, [None, None]),
+            Step::VagabondCoalition { .. } => (94, [None, None]),
+            Step::VagabondSteal { .. } => (95, [None, None]),
+            Step::VagabondDayLabor { .. } => (96, [None, None]),
+            Step::VagabondGlide { .. } => (97, [None, None]),
+            Step::VagabondSwiftStrike { clearing, .. } => (98, [Some(*clearing), None]),
+            Step::VagabondImprovise { .. } => (99, [None, None]),
+            Step::VagabondEnlist { .. } => (100, [None, None]),
+            Step::VagabondInstigate { .. } => (101, [None, None]),
+            Step::VagabondInstigateDefender { .. } => (102, [None, None]),
+            Step::VagabondOrder { .. } => (103, [None, None]),
+            Step::VagabondExplore { .. } => (104, [None, None]),
         }
     }
 }
@@ -633,8 +879,22 @@ pub(crate) struct TurnState {
     pub(crate) opened_path: bool,
     /// Law M.3.5: Traghetto già usato in questo turno.
     pub(crate) ferry_used: bool,
+    /// Law 9.2.9.Ia: Aiuti del Vagabondo a ogni fazione in questo turno, verso il prossimo spazio.
+    pub(crate) aided: [u8; MAX_PLAYERS],
+    /// Law 9.2.9.IIc–d: Alleato i cui guerrieri il Vagabondo tratta come propri in questa
+    /// battaglia, e colpi presi con i suoi guerrieri e con gli oggetti.
+    pub(crate) battle_ally: Option<usize>,
+    pub(crate) ally_hits: u8,
+    pub(crate) item_hits: u8,
     /// Decifratori già usati in questo Giorno.
     pub(crate) codebroken: bool,
+    /// Law V.7.2: Improvvisare già usato in questo turno.
+    pub(crate) improvised: bool,
+    /// Law V.5.2: in questa battaglia l'Arbitro è già stato offerto al difensore, e se arruolato.
+    pub(crate) arbiter_offered: bool,
+    pub(crate) arbiter: Option<usize>,
+    /// Law V.4.2: il Vagrant che ha istigato la battaglia in corso.
+    pub(crate) instigator: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -669,6 +929,9 @@ pub struct GameState {
     pub(crate) item_supply: [u8; Item::COUNT],
     /// Law 3.3.3: carte Dominio scartate, vicino alla mappa, che si possono prendere.
     pub(crate) available_dominance: Vec<CardId>,
+    /// Law 9.3.3: mazzo delle missioni (cima all'indice 0) e missioni scoperte.
+    pub(crate) quest_deck: Vec<QuestId>,
+    pub(crate) quests: Vec<QuestId>,
     pub(crate) winner: Option<usize>,
     pub(crate) current: usize,
     pub(crate) turn_state: TurnState,
@@ -701,12 +964,21 @@ pub(crate) const HAND_LIMIT: usize = 5;
 impl GameState {
     pub fn new(map: Arc<Map>, cards: Arc<CardDb>, config: Config) -> Result<Self, EngineError> {
         let n = config.factions.len();
-        if !(2..=MAX_PLAYERS).contains(&n) || map.clearings.len() > MAX_CLEARINGS {
+        if !(2..=MAX_PLAYERS).contains(&n)
+            || map.clearings.len() > MAX_CLEARINGS
+            || map.forests.len() > MAX_FORESTS
+        {
             return Err(EngineError::InvalidConfig);
         }
-        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test)
+        // Law 5.1.1: una fazione per giocatore (Generic è solo per i test); Law 9.7: fino a
+        // due Vagabondi
         let f = &config.factions;
-        if (0..n).any(|i| f[i] != Faction::Generic && f[..i].contains(&f[i])) {
+        let repeated = |i: usize| match f[i] {
+            Faction::Generic => false,
+            Faction::Vagabond => f[..i].iter().filter(|&&g| g == Faction::Vagabond).count() > 1,
+            _ => f[..i].contains(&f[i]),
+        };
+        if (0..n).any(repeated) {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
@@ -736,6 +1008,8 @@ impl GameState {
             discard: Vec::new(),
             item_supply: ITEM_SUPPLY,
             available_dominance: Vec::new(),
+            quest_deck: Vec::new(),
+            quests: Vec::new(),
             winner: None,
             current: 0,
             turn_state: TurnState::default(),
@@ -881,6 +1155,35 @@ impl GameState {
                 }
                 actions
             }
+            Pending::Decision {
+                question: Question::Character(c),
+                ..
+            } => c.iter().copied().map(Action::Character).collect(),
+            Pending::Decision {
+                question: Question::Item(items),
+                ..
+            } => items.iter().map(|&(i, s)| Action::Item(i, s)).collect(),
+            Pending::Decision {
+                question: Question::Quest(q),
+                ..
+            } => q.iter().copied().map(Action::Quest).collect(),
+            Pending::Decision {
+                question: Question::OptionalPlayer(p),
+                ..
+            } => p
+                .iter()
+                .copied()
+                .map(Action::Player)
+                .chain([Action::Pass])
+                .collect(),
+            Pending::Decision {
+                question: Question::OptionalItem(items),
+                ..
+            } => items
+                .iter()
+                .map(|&(i, s)| Action::Item(i, s))
+                .chain([Action::Pass])
+                .collect(),
             Pending::Chance(_) | Pending::GameOver { .. } => Vec::new(),
         }
     }
@@ -898,11 +1201,16 @@ impl GameState {
             (Some(Step::Daylight), Action::Button(i)) => {
                 let player = self.current;
                 let button = self.daylight_buttons(player)[i];
-                if !matches!(button, Button::EndDaylight | Button::ResolveDecree) {
+                if !matches!(button, Button::EndDaylight | Button::ResolveDecree)
+                    && !self.ends_daylight(player, button)
+                {
                     // finita l'azione si torna al menu del Giorno
                     self.stack.push(Step::Daylight);
                 }
-                if matches!(
+                // Law 9.5.2: il Vagabondo esaurisce una S invece di spendere un'azione
+                if button == Button::Battle && self.players[player].faction == Faction::Vagabond {
+                    self.vagabond_mut(player).exhaust(Item::Sword);
+                } else if matches!(
                     button,
                     Button::Battle
                         | Button::March
@@ -925,7 +1233,20 @@ impl GameState {
                     Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
                         unreachable!("bottone dell'Alba nel menu del Giorno")
                     }
-                    Button::EndOperations | Button::Move | Button::Organize => {
+                    Button::Move => self.stack.push(Step::VagabondMove { player }),
+                    Button::Explore => self.explore(player),
+                    Button::Strike => self.stack.push(Step::VagabondStrike { player }),
+                    Button::Aid => self.stack.push(Step::VagabondAid { player }),
+                    Button::Quest => self.stack.push(Step::VagabondQuest { player }),
+                    Button::QuestScore | Button::QuestDraw => {
+                        unreachable!("ricompensa della Missione nel menu del Giorno")
+                    }
+                    Button::Repair => {
+                        self.vagabond_mut(player).exhaust(Item::Hammer);
+                        self.stack.push(Step::VagabondRepair { player });
+                    }
+                    Button::Special => self.special_action(player),
+                    Button::EndOperations | Button::Organize => {
                         unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
                     }
                     Button::ActivateDominance => {
@@ -969,6 +1290,12 @@ impl GameState {
             (Some(Step::ActivateDominance { player }), Action::Card(card)) => {
                 self.players[player].hand.retain(|&c| c != card);
                 self.players[player].dominance = Some(card);
+                if self.players[player].faction == Faction::Vagabond {
+                    self.stack.push(Step::VagabondCoalition { player });
+                }
+            }
+            (Some(Step::VagabondCoalition { player }), Action::Player(partner)) => {
+                self.form_coalition(player, partner);
             }
             (Some(Step::TakeDominance { player }), Action::Card(target)) => {
                 self.stack.push(Step::SpendForDominance { player, target });
@@ -1093,12 +1420,18 @@ impl GameState {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
             }
             (Some(Step::BattleDefender { attacker, clearing }), Action::Player(defender)) => {
-                self.turn_state.despot_scored = false;
-                self.stack.push(Step::BattleAmbush {
-                    attacker,
-                    defender,
-                    clearing,
-                });
+                self.begin_battle(attacker, defender, clearing, None);
+            }
+            (Some(Step::VagabondInstigate { player }), Action::Player(attacker)) => {
+                self.stack
+                    .push(Step::VagabondInstigateDefender { player, attacker });
+            }
+            (
+                Some(Step::VagabondInstigateDefender { player, attacker }),
+                Action::Player(defender),
+            ) => {
+                let clearing = self.pawn(player);
+                self.begin_battle(attacker, defender, clearing, Some(player));
             }
             // Law 4.3.1: il difensore gioca un'imboscata (scartata subito: è giocata)
             (
@@ -1168,6 +1501,128 @@ impl GameState {
             (Some(Step::EyrieCorner { player }), Action::Clearing(c)) => {
                 self.place_eyrie_start(player, c);
                 self.stack.push(Step::EyrieLeader { player });
+            }
+            (Some(Step::VagabondCharacter { player }), Action::Character(c)) => {
+                self.choose_character(player, c);
+                self.stack.push(Step::VagabondForest { player });
+            }
+            (Some(Step::VagabondRefresh { player, left }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).flip_up(item, state);
+                self.stack.push(Step::VagabondRefresh {
+                    player,
+                    left: left - 1,
+                });
+            }
+            (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
+                let from = self.pawn(player);
+                self.move_pawn(player, node);
+                self.after_pawn_move(player, from, node);
+            }
+            (Some(Step::VagabondMove { player }), Action::Clearing(to)) => {
+                for _ in 0..self.boots_to_enter(player, to) {
+                    self.vagabond_mut(player).exhaust(Item::Boot);
+                }
+                let from = self.pawn(player);
+                self.move_pawn(player, to);
+                self.after_pawn_move(player, from, to);
+            }
+            (Some(Step::VagabondAllyMove { player, from, to }), Action::Player(ally)) => {
+                self.stack.push(Step::VagabondAllyCount {
+                    player,
+                    ally,
+                    from,
+                    to,
+                });
+            }
+            (Some(Step::VagabondAllyCount { ally, from, to, .. }), Action::Number(n)) => {
+                if n > 0 {
+                    self.move_allies(ally, from, to, n as u8);
+                }
+            }
+            (Some(Step::VagabondBattleAlly { .. }), Action::Player(ally)) => {
+                self.turn_state.battle_ally = Some(ally);
+            }
+            (Some(Step::VagabondBattleAlly { .. }), Action::Pass) => {}
+            (Some(Step::VagabondAllyHits { player, left }), Action::Number(n)) => {
+                let n = n as u8;
+                if n > 0 {
+                    let c = self.pawn(player);
+                    let Some(ally) = self.turn_state.battle_ally else {
+                        unreachable!("colpi all'Alleato senza Alleato");
+                    };
+                    self.board[c].warriors[ally] -= n;
+                    self.turn_state.ally_hits += n;
+                    self.warriors_removed(ally, c, n);
+                }
+                if left > n {
+                    self.stack.push(Step::VagabondDamage {
+                        player,
+                        left: left - n,
+                    });
+                }
+            }
+            (Some(Step::VagabondDamage { player, left }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).damage(item, state);
+                self.turn_state.item_hits += 1;
+                if left > 1 {
+                    self.stack.push(Step::VagabondDamage {
+                        player,
+                        left: left - 1,
+                    });
+                }
+            }
+            (Some(Step::VagabondQuest { player }), Action::Quest(quest)) => {
+                self.start_quest(player, quest);
+            }
+            (Some(Step::VagabondImprovise { player, quest }), Action::Item(item, _)) => {
+                self.complete_quest(player, quest, Some(item));
+                self.stack.push(Step::VagabondQuestReward { player, quest });
+            }
+            (Some(Step::VagabondQuestReward { player, quest }), Action::Button(i)) => {
+                self.quest_reward(player, quest, i == 0);
+            }
+            (Some(Step::VagabondAid { player }), Action::Player(target)) => {
+                self.stack.push(Step::VagabondAidCard { player, target });
+            }
+            (Some(Step::VagabondAidCard { player, target }), Action::Card(card)) => {
+                self.give_aid_card(player, target, card);
+                self.stack.push(Step::VagabondAidExhaust { player, target });
+            }
+            (Some(Step::VagabondAidExhaust { player, target }), Action::Item(item, _)) => {
+                self.vagabond_mut(player).exhaust(item);
+                self.count_aid(player, target);
+                self.stack.push(Step::VagabondAidTake { player, target });
+            }
+            (Some(Step::VagabondAidTake { player, target }), Action::Item(item, _)) => {
+                self.take_aid_item(player, target, item);
+            }
+            (Some(Step::VagabondAidTake { .. }), Action::Pass) => {}
+            (Some(Step::VagabondExplore { player }), Action::Item(item, state)) => {
+                self.take_ruin_item(player, item, state);
+            }
+            (Some(Step::VagabondExplore { .. }), Action::Pass) => {}
+            (Some(Step::VagabondStrike { player }), Action::Player(target)) => {
+                self.strike(player, target);
+            }
+            (Some(Step::VagabondStrikePiece { player, target }), Action::Piece(piece)) => {
+                let c = self.pawn(player);
+                self.remove_piece(player, target, c, piece);
+            }
+            (Some(Step::VagabondRepair { player }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).repair(item, state);
+            }
+            (Some(Step::VagabondSlip { .. }), Action::Pass) => {}
+            (Some(Step::VagabondCapacity { player }), Action::Item(item, state)) => {
+                self.vagabond_mut(player).remove_item(item, state);
+                self.stack.push(Step::VagabondCapacity { player });
+            }
+            (Some(Step::VagabondForest { player }), Action::Clearing(forest)) => {
+                self.vagabond_mut(player).pawn = Some(forest);
+                // Law 9.3.3 poi 9.3.4: in pila in ordine inverso; con due Vagabondi una volta
+                // sola, al primo (9.7.1–9.7.2)
+                if self.quests.is_empty() && self.quest_deck.is_empty() {
+                    self.stack.extend([Step::RuinItems, Step::ShuffleQuests]);
+                }
             }
             (Some(Step::DecreeAdd { player, first, .. }), Action::Card(card)) => {
                 self.stack.push(Step::DecreeAddColumn {
@@ -1274,7 +1729,58 @@ impl GameState {
                 self.use_birdsong_card(player, button);
             }
             (Some(Step::StandAndDeliver { player }), Action::Player(from)) => {
-                self.stack.push(Step::StealCard { player, from });
+                self.stack.push(Step::StealCard {
+                    player,
+                    from,
+                    scores: true,
+                });
+            }
+            (Some(Step::VagabondSteal { player }), Action::Player(from)) => {
+                self.stack.push(Step::StealCard {
+                    player,
+                    from,
+                    scores: false,
+                });
+            }
+            (Some(Step::VagabondEnlist { arbiter, .. }), action) => {
+                if action == Action::Player(arbiter) {
+                    self.turn_state.arbiter = Some(arbiter);
+                    self.score(arbiter, 1);
+                }
+            }
+            (Some(Step::VagabondGlide { player }), Action::Clearing(c)) => {
+                self.vagabond_mut(player).pawn = Some(c);
+            }
+            (
+                Some(Step::VagabondSwiftStrike {
+                    attacker,
+                    defender,
+                    clearing,
+                    rolled,
+                    defender_turn,
+                    mut mods,
+                }),
+                action,
+            ) => {
+                if let Action::Item(item, _) = action {
+                    let player = if defender_turn { defender } else { attacker };
+                    self.vagabond_mut(player).exhaust(item);
+                    mods.swift_strike[usize::from(defender_turn)] = true;
+                }
+                self.after_battle_effects(
+                    attacker,
+                    defender,
+                    clearing,
+                    rolled,
+                    defender_turn,
+                    mods,
+                );
+            }
+            (Some(Step::VagabondDayLabor { player }), Action::Card(card)) => {
+                self.discard.retain(|&c| c != card);
+                self.players[player].hand.push(card);
+                // la carta era scoperta negli scarti
+                self.reveal(player, &[card], u8::MAX);
             }
             (Some(Step::BetterBurrowBank { player }), Action::Player(other)) => {
                 self.burrow_bank_draw(player, other);
@@ -1489,8 +1995,15 @@ impl GameState {
                 let n = *cards as u64;
                 Ok(ChanceOutcome::Index(self.rng.below(n) as usize))
             }
-            Pending::Chance(Chance::SuitMarkers { clearings }) => {
-                let n = *clearings;
+            Pending::Chance(Chance::FirstVagabond) => {
+                Ok(ChanceOutcome::Index(self.rng.below(2) as usize))
+            }
+            Pending::Chance(
+                Chance::SuitMarkers { clearings: n }
+                | Chance::Quests { cards: n }
+                | Chance::RuinItems { items: n },
+            ) => {
+                let n = *n;
                 Ok(ChanceOutcome::Permutation(self.rng.permutation(n)))
             }
             Pending::Decision { .. } | Pending::GameOver { .. } => {
@@ -1523,10 +2036,15 @@ impl GameState {
                 self.resolve_roll(attacker, defender, clearing, dice);
             }
             (Chance::RandomCard { cards }, ChanceOutcome::Index(i)) if i < *cards => {
-                let Some(Step::StealCard { player, from }) = self.stack.pop() else {
+                let Some(Step::StealCard {
+                    player,
+                    from,
+                    scores,
+                }) = self.stack.pop()
+                else {
                     unreachable!("carta a caso in attesa senza il passo StealCard");
                 };
-                self.steal_card(player, from, i);
+                self.steal_card(player, from, i, scores);
             }
             (Chance::SuitMarkers { clearings }, ChanceOutcome::Permutation(perm))
                 if is_permutation(&perm, *clearings) =>
@@ -1536,6 +2054,32 @@ impl GameState {
                     clearing.suit = Some(SUIT_MARKERS[marker]);
                 }
                 self.stack.pop();
+            }
+            (Chance::Quests { cards }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *cards) =>
+            {
+                self.deal_quests(&perm);
+                self.stack.pop();
+            }
+            (Chance::RuinItems { items }, ChanceOutcome::Permutation(perm))
+                if is_permutation(&perm, *items) =>
+            {
+                self.place_ruin_items(&perm);
+                self.stack.pop();
+            }
+            (Chance::FirstVagabond, ChanceOutcome::Index(i)) if i < 2 => {
+                let Some(Step::VagabondOrder { first, second }) = self.stack.pop() else {
+                    unreachable!("ordine dei Vagabondi fuori dal suo passo");
+                };
+                let (a, b) = if i == 0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                self.stack.extend([
+                    Step::VagabondCharacter { player: b },
+                    Step::VagabondCharacter { player: a },
+                ]);
             }
             _ => return Err(EngineError::InvalidOutcome),
         }
@@ -1551,7 +2095,9 @@ impl GameState {
             // Law 3.1: la vittoria è immediata, anche a metà di un'azione
             if let Some(winner) = self.winner.or_else(|| self.points_winner()) {
                 self.winner = Some(winner);
-                return Pending::GameOver { winner };
+                return Pending::GameOver {
+                    winners: self.winners(winner),
+                };
             }
             let Some(&step) = self.stack.last() else {
                 unreachable!("pila vuota: ogni turno ne prepara un altro");
@@ -1727,7 +2273,26 @@ impl GameState {
                         };
                     }
                 }
-                Step::BattleRoll { .. } => return Pending::Chance(Chance::BattleDice),
+                Step::BattleRoll {
+                    attacker,
+                    defender,
+                    clearing,
+                } => {
+                    // Law V.5.2: prima del tiro il difensore può arruolare l'Arbitro
+                    let arbiter = self.arbiter_for(attacker, defender, clearing);
+                    if let (false, Some(arbiter)) = (self.turn_state.arbiter_offered, arbiter) {
+                        self.turn_state.arbiter_offered = true;
+                        self.stack.push(Step::VagabondEnlist { defender, arbiter });
+                        continue;
+                    }
+                    return Pending::Chance(Chance::BattleDice);
+                }
+                Step::VagabondEnlist { defender, arbiter } => {
+                    return Pending::Decision {
+                        player: defender,
+                        question: Question::OptionalPlayer(vec![arbiter]),
+                    };
+                }
                 Step::BattleEffects {
                     attacker,
                     defender,
@@ -1805,6 +2370,352 @@ impl GameState {
                         cards: self.deck.len(),
                     });
                 }
+                Step::ShuffleQuests => {
+                    return Pending::Chance(Chance::Quests {
+                        cards: vagabond::quests().len(),
+                    });
+                }
+                Step::RuinItems => {
+                    return Pending::Chance(Chance::RuinItems {
+                        items: self.ruins() * self.vagabonds().len(),
+                    });
+                }
+                Step::VagabondOrder { .. } => return Pending::Chance(Chance::FirstVagabond),
+                Step::VagabondCharacter { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Character(self.free_characters()),
+                    };
+                }
+                Step::VagabondRefresh { player, left } => {
+                    let options = self.vagabond(player).exhausted_slots();
+                    let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
+                    if left == 0 || total <= left || options.len() == 1 {
+                        // Law 9.4.1: nessuna scelta, si scoprono fino a `left` oggetti
+                        self.stack.pop();
+                        let v = self.vagabond_mut(player);
+                        let mut left = left;
+                        for (item, state, n) in options {
+                            for _ in 0..n.min(left) {
+                                v.flip_up(item, state);
+                            }
+                            left -= n.min(left);
+                        }
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondMove { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.vagabond_moves(player)),
+                    };
+                }
+                Step::VagabondStrike { player } => {
+                    let targets = self.strike_targets(player);
+                    if let [target] = targets[..] {
+                        self.stack.pop();
+                        self.strike(player, target);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Player(targets),
+                        };
+                    }
+                }
+                Step::VagabondAllyMove { player, from, to } => {
+                    let allies = self.allies_to_move(player, from, to);
+                    match allies[..] {
+                        [] => {
+                            self.stack.pop();
+                        }
+                        [ally] => {
+                            self.stack.pop();
+                            self.stack.push(Step::VagabondAllyCount {
+                                player,
+                                ally,
+                                from,
+                                to,
+                            });
+                        }
+                        _ => {
+                            return Pending::Decision {
+                                player,
+                                question: Question::Player(allies),
+                            }
+                        }
+                    }
+                }
+                Step::VagabondAllyCount {
+                    player, ally, from, ..
+                } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Number {
+                            min: 0,
+                            max: u32::from(self.board[from].warriors[ally]),
+                        },
+                    };
+                }
+                Step::VagabondBattleAlly {
+                    player,
+                    defender,
+                    clearing,
+                } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::OptionalPlayer(
+                            self.allies_here(player, clearing, defender),
+                        ),
+                    };
+                }
+                Step::VagabondAllyHits { player, left } => {
+                    let Some(ally) = self.turn_state.battle_ally else {
+                        unreachable!("colpi all'Alleato senza Alleato");
+                    };
+                    let warriors = self.board[self.pawn(player)].warriors[ally];
+                    return Pending::Decision {
+                        player,
+                        question: Question::Number {
+                            min: 0,
+                            max: u32::from(left.min(warriors)),
+                        },
+                    };
+                }
+                Step::VagabondAllyCheck { player } => {
+                    self.stack.pop();
+                    self.ally_check(player);
+                }
+                Step::VagabondSteal { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.steal_targets(player)),
+                    };
+                }
+                Step::VagabondImprovise { player, quest } => {
+                    let (_, spare) = self.quest_shortfall(player, quest);
+                    return Pending::Decision {
+                        player,
+                        question: Question::Item(
+                            spare.into_iter().map(|i| (i, ItemState::READY)).collect(),
+                        ),
+                    };
+                }
+                Step::VagabondGlide { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.glide_targets(player)),
+                    };
+                }
+                Step::VagabondInstigate { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.instigate_attackers(player)),
+                    };
+                }
+                Step::VagabondInstigateDefender { player, attacker } => {
+                    let clearing = self.pawn(player);
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.battle_defenders(attacker, clearing)),
+                    };
+                }
+                Step::VagabondSwiftStrike {
+                    attacker,
+                    defender,
+                    defender_turn,
+                    ..
+                } => {
+                    return Pending::Decision {
+                        player: if defender_turn { defender } else { attacker },
+                        question: Question::OptionalItem(vec![(Item::Sword, ItemState::READY)]),
+                    };
+                }
+                Step::VagabondDayLabor { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.day_labor_cards(player),
+                            optional: false,
+                        },
+                    };
+                }
+                Step::VagabondCoalition { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.coalition_partners(player)),
+                    };
+                }
+                Step::VagabondDamage { player, left } => {
+                    let options = self.vagabond(player).undamaged_slots();
+                    let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
+                    if total <= left || options.len() == 1 {
+                        // nessuna scelta; oltre gli oggetti integri i colpi si ignorano (9.2.7)
+                        self.stack.pop();
+                        let v = self.vagabond_mut(player);
+                        let mut left = left;
+                        let mut damaged = 0;
+                        for (item, state, n) in options {
+                            for _ in 0..n.min(left) {
+                                v.damage(item, state);
+                                damaged += 1;
+                            }
+                            left -= n.min(left);
+                        }
+                        self.turn_state.item_hits += damaged;
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondQuest { player } => {
+                    let options = self.completable_quests(player);
+                    if let [quest] = options[..] {
+                        self.stack.pop();
+                        self.start_quest(player, quest);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Quest(options),
+                        };
+                    }
+                }
+                Step::VagabondQuestReward { player, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Buttons(vec![Button::QuestScore, Button::QuestDraw]),
+                    };
+                }
+                Step::VagabondAid { player } => {
+                    let targets = self.factions_here(player);
+                    if let [target] = targets[..] {
+                        self.stack.pop();
+                        self.stack.push(Step::VagabondAidCard { player, target });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Player(targets),
+                        };
+                    }
+                }
+                Step::VagabondAidCard { player, target } => {
+                    let cards = self.matching_cards(player, self.pawn(player));
+                    if let [card] = cards[..] {
+                        self.stack.pop();
+                        self.give_aid_card(player, target, card);
+                        self.stack.push(Step::VagabondAidExhaust { player, target });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Card {
+                                cards,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
+                Step::VagabondAidExhaust { player, target } => {
+                    let items = self.vagabond(player).ready_slots();
+                    if let [(item, _, _)] = items[..] {
+                        self.stack.pop();
+                        self.vagabond_mut(player).exhaust(item);
+                        self.count_aid(player, target);
+                        self.stack.push(Step::VagabondAidTake { player, target });
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                items.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondExplore { player } => {
+                    let items = self.explore_options(player);
+                    if items.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalItem(items),
+                        };
+                    }
+                }
+                Step::VagabondAidTake { player, target } => {
+                    let items = self.aid_items(target);
+                    if items.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalItem(items),
+                        };
+                    }
+                }
+                Step::VagabondStrikePiece { player, target } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Piece(self.strike_pieces(player, target)),
+                    };
+                }
+                Step::VagabondRepair { player } => {
+                    let options = self.vagabond(player).damaged_slots();
+                    if let [(item, state, _)] = options[..] {
+                        self.stack.pop();
+                        self.vagabond_mut(player).repair(item, state);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondSlip { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::OptionalClearing(self.slip_options(player)),
+                    };
+                }
+                Step::VagabondCapacity { player } => {
+                    let v = self.vagabond(player);
+                    let options = v.carried_slots();
+                    let carried: usize = options.iter().map(|&(_, _, n)| usize::from(n)).sum();
+                    let over = carried.saturating_sub(v.item_limit());
+                    if over == 0 {
+                        self.stack.pop();
+                    } else if options.len() == 1 {
+                        // un solo tipo di oggetto: si tolgono quelli di troppo senza chiedere
+                        self.stack.pop();
+                        let (item, state, _) = options[0];
+                        for _ in 0..over {
+                            self.vagabond_mut(player).remove_item(item, state);
+                        }
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Item(
+                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
+                            ),
+                        };
+                    }
+                }
+                Step::VagabondForest { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Clearing(self.forest_nodes()),
+                    };
+                }
                 Step::DealStartingHands => {
                     self.stack.pop();
                     // Law 5.1.3: ogni giocatore pesca tre carte (il giocatore 0 per primo)
@@ -1822,7 +2733,18 @@ impl GameState {
                         .collect();
                     order.sort_unstable();
                     // in pila in ordine inverso: la prima lettera in cima
+                    let vagabonds = self.vagabonds();
                     for &(_, player) in order.iter().rev() {
+                        if let [first, second] = vagabonds[..] {
+                            // Law 9.7.1: l'ordine dei due Vagabondi è casuale
+                            if player == second {
+                                continue;
+                            }
+                            if player == first {
+                                self.stack.push(Step::VagabondOrder { first, second });
+                                continue;
+                            }
+                        }
                         self.stack.push(match self.players[player].faction {
                             Faction::Marquise => Step::MarquiseKeep { player },
                             Faction::Eyrie => Step::EyrieCorner { player },
@@ -1831,6 +2753,7 @@ impl GameState {
                                 player,
                                 n: alliance::STARTING_SUPPORTERS,
                             },
+                            Faction::Vagabond => Step::VagabondCharacter { player },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -2255,6 +3178,14 @@ impl GameState {
                             Step::AllianceRevolt { player },
                         ]);
                     }
+                    if self.players[player].faction == Faction::Vagabond {
+                        // Law 9.4: Refresh, poi Slip (in pila in ordine inverso)
+                        let left = self.vagabond(player).refresh_budget();
+                        self.stack.extend([
+                            Step::VagabondSlip { player },
+                            Step::VagabondRefresh { player, left },
+                        ]);
+                    }
                     if self.players[player].faction == Faction::Eyrie {
                         // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)
                         self.stack.extend([
@@ -2289,6 +3220,20 @@ impl GameState {
                         let n = self.eyrie_evening_draw(player);
                         self.stack
                             .extend([Step::DiscardDown { player }, Step::Draw { player, n }]);
+                    }
+                    if self.players[player].faction == Faction::Vagabond {
+                        // Law 9.6: Riposo nella foresta, pesca una più una per X sul
+                        // tracciato, scarto fino a cinque, limite degli oggetti
+                        let v = self.vagabond_mut(player);
+                        if v.pawn.is_some_and(|node| node >= MAX_CLEARINGS) {
+                            v.rest();
+                        }
+                        let n = 1 + v.on_track(Item::Goldstack);
+                        self.stack.extend([
+                            Step::VagabondCapacity { player },
+                            Step::DiscardDown { player },
+                            Step::Draw { player, n },
+                        ]);
                     }
                     if self.players[player].faction == Faction::Alliance {
                         // Law 8.6: Operazioni Militari, poi pesca e scarto fino a cinque. La
@@ -2356,6 +3301,31 @@ impl GameState {
 
     /// Dopo il lato dell'attaccante tocca al difensore; poi si contano i colpi.
     fn next_battle_effects(
+        &mut self,
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+        rolled: [u8; 2],
+        defender_turn: bool,
+        mods: BattleMods,
+    ) {
+        // Law V.9.2: finiti i suoi effetti, il Ronin può aggiungere il Colpo rapido
+        let player = if defender_turn { defender } else { attacker };
+        if self.can_swift_strike(player) {
+            self.stack.push(Step::VagabondSwiftStrike {
+                attacker,
+                defender,
+                clearing,
+                rolled,
+                defender_turn,
+                mods,
+            });
+        } else {
+            self.after_battle_effects(attacker, defender, clearing, rolled, defender_turn, mods);
+        }
+    }
+
+    fn after_battle_effects(
         &mut self,
         attacker: usize,
         defender: usize,

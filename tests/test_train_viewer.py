@@ -303,7 +303,9 @@ def test_train_viewer_mountain_and_lake_exact_replay(tmp_path: Path) -> None:
             seed=0,
         )
         recorded: list[dict] = []
-        rates = evaluate(model, cfg, opponent=random_bot, games=1, seed=42, record=recorded)
+        # il seme fissa la partita casuale: va scelto perché il Traghetto si muova su Lake
+        # (cambia se cambiano azioni o osservazione del motore)
+        rates = evaluate(model, cfg, opponent=random_bot, games=1, seed=0, record=recorded)
         (run_dir / "metrics.jsonl").write_text(
             json.dumps({"iteration": 1, "vs_greedy": rates}) + "\n",
             encoding="utf-8",

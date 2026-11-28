@@ -31,11 +31,11 @@ class RootEnv(AECEnv):
         self.possible_agents = [f"player_{i}" for i in range(len(factions))]
         self.game = self._new_game(0)
         n, g = self.game.action_space_size, self.game.global_features
-        shape = (root_rs.Game.MAX_CLEARINGS, root_rs.Game.CLEARING_FEATURES)
+        shape = (root_rs.Game.MAX_NODES, root_rs.Game.CLEARING_FEATURES)
         space = spaces.Dict({
             "clearings": spaces.Box(0.0, np.inf, shape=shape, dtype=np.float32),
             "global": spaces.Box(0.0, np.inf, shape=(g,), dtype=np.float32),
-            "adjacency": spaces.Box(0.0, 1.0, shape=(shape[0], shape[0]), dtype=np.float32),
+            "adjacency": spaces.Box(0.0, 1.0, shape=self.game.adjacency().shape, dtype=np.float32),
             "action_mask": spaces.Box(0, 1, shape=(n,), dtype=np.int8),
         })
         self.observation_spaces = {a: space for a in self.possible_agents}

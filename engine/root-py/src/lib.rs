@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_engine::{
     clearing_feature_names, CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS,
-    CLEARING_FEATURES, MAX_CLEARINGS,
+    CLEARING_FEATURES, MAX_CLEARINGS, MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -24,7 +24,8 @@ struct Game {
 #[pymethods]
 impl Game {
     /// `map_json` e `cards_json` sono il contenuto di `data/maps/<mappa>.json` e
-    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance");
+    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance",
+    /// "vagabond");
     /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1).
     #[new]
     #[pyo3(signature = (map_json, cards_json, factions, seed, random_suits = false))]
@@ -43,6 +44,7 @@ impl Game {
                 "marquise" => Ok(Faction::Marquise),
                 "eyrie" => Ok(Faction::Eyrie),
                 "alliance" => Ok(Faction::Alliance),
+                "vagabond" => Ok(Faction::Vagabond),
                 other => Err(PyValueError::new_err(format!(
                     "fazione sconosciuta: {other}"
                 ))),
@@ -61,6 +63,9 @@ impl Game {
     const CLEARING_FEATURES: usize = CLEARING_FEATURES;
     #[classattr]
     const MAX_CLEARINGS: usize = MAX_CLEARINGS;
+    /// Nodi del grafo: radure, poi foreste (righe dell'osservazione, azioni `clearing`/`forest`).
+    #[classattr]
+    const MAX_NODES: usize = MAX_NODES;
     #[classattr]
     const CLEARING_ACTIONS: usize = CLEARING_ACTIONS;
 
@@ -109,8 +114,17 @@ impl Game {
     #[getter]
     fn winner(&self) -> Option<usize> {
         match self.g.pending() {
-            Pending::GameOver { winner } => Some(*winner),
+            Pending::GameOver { winners } => Some(winners[0]),
             _ => None,
+        }
+    }
+
+    /// Vincitori, compreso il Vagabondo in coalizione (Law 9.2.8); vuoto se la partita continua.
+    #[getter]
+    fn winners(&self) -> Vec<usize> {
+        match self.g.pending() {
+            Pending::GameOver { winners } => winners.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -146,7 +160,7 @@ impl Game {
         Ok(())
     }
 
-    /// (radure `MAX_CLEARINGS × CLEARING_FEATURES`, vettore globale), visti da `viewer`.
+    /// (nodi `MAX_NODES × CLEARING_FEATURES`, vettore globale), visti da `viewer`.
     #[allow(clippy::type_complexity)]
     fn observe<'py>(
         &self,
@@ -158,19 +172,17 @@ impl Game {
         let clearings = o
             .clearings
             .into_pyarray(py)
-            .reshape([MAX_CLEARINGS, CLEARING_FEATURES])?;
+            .reshape([MAX_NODES, CLEARING_FEATURES])?;
         Ok((clearings, o.global.into_pyarray(py)))
     }
 
-    /// Matrice di adiacenza della mappa (`MAX_CLEARINGS × MAX_CLEARINGS`).
-    fn adjacency<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
-        let mut a = vec![0.0; MAX_CLEARINGS * MAX_CLEARINGS];
-        for (c, near) in self.g.map().adjacent.iter().enumerate() {
-            for &d in near {
-                a[c * MAX_CLEARINGS + d] = 1.0;
-            }
-        }
-        a.into_pyarray(py).reshape([MAX_CLEARINGS, MAX_CLEARINGS])
+    /// Adiacenza fra i nodi (`2 × MAX_NODES × MAX_NODES`): canale 0 i sentieri fra radure,
+    /// canale 1 le foreste (`GameState::node_adjacency`).
+    fn adjacency<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
+        self.g
+            .node_adjacency()
+            .into_pyarray(py)
+            .reshape([2, MAX_NODES, MAX_NODES])
     }
 
     /// Le azioni legali in chiaro (per il debug).

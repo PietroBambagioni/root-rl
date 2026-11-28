@@ -149,11 +149,43 @@ def extract_deck(root: Entity) -> list[dict[str, Any]]:
     return [{**json.loads(k), "count": n} for k, n in sorted(counts.items())]
 
 
+def extract_quests(root: Entity) -> list[dict[str, Any]]:
+    """Carte missione del Vagabondo (Law 9.3.3, 9.5.5): solo dati fattuali (id, seme, i 2 oggetti
+    richiesti e le ricompense di Law 9.5.5), senza testi delle carte né immagini."""
+    found: list[dict[int, Any]] = []
+
+    def walk(e: Entity, in_quests: bool) -> None:
+        in_quests = in_quests or "Quest" in e["entityName"]
+        a = attrs(e)
+        if a.get(ATTR["entity_kind"]) == "Card" and in_quests:
+            found.append(a)
+        for c in e.get("children", []):
+            walk(c, in_quests)
+
+    walk(root, False)
+
+    quests = [
+        {
+            "id": a[ATTR["card_image"]],
+            "suit": a[ATTR["suit"]].lower(),
+            "items": [s.lower() for s in a[ATTR["items"]]],
+            # Law 9.5.5: 2 carte pescate oppure 1 VP per missione completata di quel seme (inclusa questa)
+            "rewards": {
+                "draw_cards": 2,
+                "vp_per_completed_in_suit": 1,
+            },
+        }
+        for a in found
+    ]
+    return sorted(quests, key=lambda q: (q["suit"], q["id"]))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("save", type=Path)
     parser.add_argument("--deck-name", default="base")
     parser.add_argument("--no-deck", action="store_true", help="esporta solo la mappa")
+    parser.add_argument("--no-quests", action="store_true", help="non esportare le carte missione")
     parser.add_argument("--random-suits", action="store_true",
                         help="mappa senza semi stampati (Inverno): scrive suit = null")
     args = parser.parse_args()
@@ -171,6 +203,14 @@ def main() -> None:
         out_deck.parent.mkdir(parents=True, exist_ok=True)
         out_deck.write_text(json.dumps(deck, indent=1) + "\n")
         print(f"mazzo ({sum(c['count'] for c in deck)} carte) -> {out_deck.relative_to(ROOT)}")
+
+    if not args.no_quests:
+        quests = extract_quests(root)
+        if quests:
+            out_quests = ROOT / "data/cards/quests.json"
+            out_quests.parent.mkdir(parents=True, exist_ok=True)
+            out_quests.write_text(json.dumps(quests, indent=1) + "\n")
+            print(f"missioni ({len(quests)} carte) -> {out_quests.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

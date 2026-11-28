@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::cards::{CardDb, CardId, Item};
+use crate::factions::vagabond::{ItemState, Relationship, RUIN_ITEMS};
 use crate::factions::Faction;
 use crate::map::{Map, Suit};
 use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending, SUIT_MARKERS};
@@ -24,6 +25,7 @@ const ITEMS: [Item; Item::COUNT] = [
     Item::Sword,
     Item::Teapot,
     Item::Goldstack,
+    Item::Torch,
 ];
 /// Stati esplorati al massimo tra due punti di controllo.
 const MAX_NODES: usize = 200_000;
@@ -56,6 +58,21 @@ pub(crate) struct AllianceProjection {
     officers: u8,
 }
 
+/// Law 9.2: personaggio, pedina (radura, o radure + i per la foresta i), oggetti come
+/// `tipo[:damaged][:exhausted]`, relazioni per seggio (-1 = Ostile, None per sé), missioni
+/// scoperte e completate; liste ordinate.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct VagabondProjection {
+    character: Option<String>,
+    pawn: Option<usize>,
+    items: Vec<String>,
+    relationships: Vec<Option<i8>>,
+    quests: Vec<String>,
+    completed: Vec<String>,
+    /// Law 9.2.8: il partner della coalizione.
+    coalition: Option<usize>,
+}
+
 /// Stato visibile, uguale campo per campo a `project` in `tools/oracle_to_replay.py`.
 /// Le liste senza ordine sono ordinate; il mazzo è nell'ordine di pesca.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -68,6 +85,12 @@ pub(crate) struct Projection {
     items: Vec<String>,
     player_items: Vec<Vec<String>>,
     persistent: Vec<Vec<String>>,
+    /// Law 3.3.1: il Dominio attivo di ogni giocatore.
+    #[serde(default)]
+    dominance: Vec<Option<String>>,
+    /// Law 3.3.3: i Domini scartati, disponibili.
+    #[serde(default)]
+    available_dominance: Vec<String>,
     eyrie: Vec<Option<EyrieProjection>>,
     #[serde(default)]
     alliance: Vec<Option<AllianceProjection>>,
@@ -77,6 +100,12 @@ pub(crate) struct Projection {
     /// Law M.3.5: radura del Traghetto.
     #[serde(default)]
     ferry: Option<usize>,
+    #[serde(default)]
+    vagabond: Vec<Option<VagabondProjection>>,
+    /// Law 4.3.3: tiri di dadi fatti fin qui (None: non si controlla). Senza, una battaglia che
+    /// non cambia nulla di visibile si potrebbe saltare e i dadi del log scorrerebbero male.
+    #[serde(default)]
+    rolls: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -100,6 +129,15 @@ pub(crate) struct Replay {
     winner: Option<usize>,
     /// Log troncato dove il gioco si allontana dalla Law (vedi `tools/oracle_to_replay.py`).
     truncated: Option<Truncation>,
+    /// Law 9.3.3: le missioni scoperte e poi il mazzo delle missioni, nell'ordine del gioco.
+    #[serde(default)]
+    quests: Option<Vec<String>>,
+    /// Law 9.3.4: l'oggetto sotto ogni rovina, in ordine di radura.
+    #[serde(default)]
+    ruin_items: Option<Vec<String>>,
+    /// Law 4.3.3: i dadi di ogni battaglia, in ordine (None nei replay vecchi: si provano tutti).
+    #[serde(default)]
+    dice: Option<Vec<[u8; 2]>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -122,6 +160,17 @@ struct Miss {
 fn sorted(mut v: Vec<String>) -> Vec<String> {
     v.sort();
     v
+}
+
+/// Law 9.5.5: nomi delle missioni nell'ordine di `data/cards/quests.json` (= `QuestId`).
+fn quest_ids() -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Named {
+        id: String,
+    }
+    let quests: Vec<Named> = serde_json::from_str(&data("cards/quests.json"))
+        .unwrap_or_else(|e| panic!("data/cards/quests.json: {e}"));
+    quests.into_iter().map(|q| q.id).collect()
 }
 
 fn item_name(item: Item) -> String {
@@ -179,6 +228,7 @@ impl GameState {
             .collect();
         closed_paths.sort_unstable();
         Projection {
+            vagabond: (0..n).map(|p| self.project_vagabond(p)).collect(),
             closed_paths,
             ferry: self.map.ferry,
             vp: self.players.iter().map(|p| p.vp).collect(),
@@ -197,6 +247,13 @@ impl GameState {
                 .iter()
                 .map(|p| self.kinds(&p.crafted))
                 .collect(),
+            dominance: self
+                .players
+                .iter()
+                .map(|p| p.dominance.map(|c| self.kind(c)))
+                .collect(),
+            available_dominance: self.kinds(&self.available_dominance),
+            rolls: None,
             eyrie: self
                 .players
                 .iter()
@@ -236,6 +293,60 @@ impl GameState {
                 })
                 .collect(),
         }
+    }
+}
+
+impl GameState {
+    fn project_vagabond(&self, player: usize) -> Option<VagabondProjection> {
+        let v = self.players[player].state.vagabond()?;
+        let names = quest_ids();
+        let quest_names = |ids: &[u8]| -> Vec<String> {
+            sorted(ids.iter().map(|&q| names[usize::from(q)].clone()).collect())
+        };
+        let mut items = Vec::new();
+        for item in ITEMS {
+            let mut copies = Vec::new();
+            let mut ruin = 0;
+            for state in ItemState::STATES {
+                let name = item_name(item)
+                    + if state.damaged { ":damaged" } else { "" }
+                    + if state.exhausted { ":exhausted" } else { "" };
+                let n = usize::from(v.items[item as usize][state.index()]);
+                copies.extend(std::iter::repeat_n(name, n));
+                ruin += if state.ruin { n } else { 0 };
+            }
+            // Law 9.7.3: conta solo quanti oggetti "R" ci sono per tipo, non quale copia lo è
+            // (si usano allo stesso modo): il flag va alle prime copie in ordine
+            copies.sort();
+            for copy in copies.iter_mut().take(ruin) {
+                copy.push_str(":ruin");
+            }
+            items.extend(copies);
+        }
+        Some(VagabondProjection {
+            character: v.character.map(|c| format!("{c:?}")),
+            // le foreste dopo le radure, come i nodi del gioco
+            pawn: v.pawn.map(|node| {
+                if node < crate::board::MAX_CLEARINGS {
+                    node
+                } else {
+                    self.map.clearings.len() + node - crate::board::MAX_CLEARINGS
+                }
+            }),
+            items: sorted(items),
+            relationships: (0..self.players.len())
+                .map(|p| {
+                    self.has_relationship(player, p)
+                        .then(|| match v.relationships[p] {
+                            Relationship::Track(t) => t as i8,
+                            Relationship::Hostile => -1,
+                        })
+                })
+                .collect(),
+            quests: quest_names(self.face_up_quests()),
+            completed: quest_names(&v.completed),
+            coalition: v.coalition,
+        })
     }
 }
 
@@ -297,6 +408,13 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
     d += multiset_distance(&a.items, &b.items);
     d += lists(&a.player_items, &b.player_items);
     d += lists(&a.persistent, &b.persistent);
+    d += a
+        .dominance
+        .iter()
+        .zip(&b.dominance)
+        .map(|(x, y)| u32::from(x != y))
+        .sum::<u32>();
+    d += multiset_distance(&a.available_dominance, &b.available_dominance);
     d += multiset_distance(&a.closed_paths, &b.closed_paths);
     d += u32::from(a.ferry != b.ferry);
     for (x, y) in a.eyrie.iter().zip(&b.eyrie) {
@@ -310,6 +428,22 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
         if let (Some(x), Some(y)) = (x, y) {
             d += multiset_distance(&x.supporters, &y.supporters);
             d += u32::from(x.officers.abs_diff(y.officers));
+        }
+    }
+    for (x, y) in a.vagabond.iter().zip(&b.vagabond) {
+        if let (Some(x), Some(y)) = (x, y) {
+            d += u32::from(x.character != y.character);
+            d += u32::from(x.pawn != y.pawn);
+            d += multiset_distance(&x.items, &y.items);
+            d += x
+                .relationships
+                .iter()
+                .zip(&y.relationships)
+                .map(|(p, q)| u32::from(p.unwrap_or(0).abs_diff(q.unwrap_or(0))))
+                .sum::<u32>();
+            d += multiset_distance(&x.quests, &y.quests);
+            d += multiset_distance(&x.completed, &y.completed);
+            d += u32::from(x.coalition != y.coalition);
         }
     }
     d
@@ -342,10 +476,14 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
     field!(items);
     field!(player_items);
     field!(persistent);
+    field!(dominance);
+    field!(available_dominance);
     field!(eyrie);
     field!(alliance);
     field!(closed_paths);
     field!(ferry);
+    field!(vagabond);
+    field!(rolls);
     out.join("\n  ")
 }
 
@@ -367,10 +505,63 @@ struct Node {
     game: GameState,
     /// Prossimo ordine del mazzo da usare (0 = mescolamento iniziale, poi i Refill).
     shuffle: usize,
+    /// Prossimo tiro di dadi del log da usare.
+    dice: usize,
 }
 
-/// Successori di un nodo: ogni azione legale, ogni tiro di dadi, il mescolamento del log.
-fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
+/// Il caso preso dal log: ordini del mazzo, dadi e setup del Vagabondo.
+struct Luck {
+    shuffles: Vec<Vec<String>>,
+    dice: Option<Vec<[u8; 2]>>,
+    /// Law 9.3.3: permutazione per `Chance::Quests`.
+    quests: Option<Vec<usize>>,
+    /// Law 9.3.4: permutazione per `Chance::RuinItems`.
+    ruins: Option<Vec<usize>>,
+}
+
+impl Luck {
+    fn new(r: &Replay) -> Result<Luck, String> {
+        let quests = match &r.quests {
+            None => None,
+            Some(names) => Some(
+                names
+                    .iter()
+                    .map(|n| quest_ids().iter().position(|q| q == n))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(format!("{}: missione sconosciuta", r.game))?,
+            ),
+        };
+        let ruins = match &r.ruin_items {
+            None => None,
+            Some(names) => Some(
+                names
+                    .iter()
+                    .scan(Vec::new(), |used: &mut Vec<usize>, n| {
+                        // Law 9.7.1: con due serie, la seconda copia di un tipo è k + 4
+                        let k = (0..2 * RUIN_ITEMS.len()).find(|&k| {
+                            item_name(RUIN_ITEMS[k % RUIN_ITEMS.len()]) == *n && !used.contains(&k)
+                        });
+                        used.extend(k);
+                        Some(k)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(format!("{}: oggetto delle rovine sconosciuto", r.game))?,
+            ),
+        };
+        Ok(Luck {
+            shuffles: std::iter::once(r.deck.clone())
+                .chain(r.refills.iter().cloned())
+                .collect(),
+            dice: r.dice.clone(),
+            quests,
+            ruins,
+        })
+    }
+}
+
+/// Successori di un nodo: ogni azione legale, ogni tiro di dadi, il caso del log.
+fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
+    let shuffles = &luck.shuffles;
     let g = &node.game;
     match g.pending() {
         Pending::GameOver { .. } => Vec::new(),
@@ -383,11 +574,34 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
                 Some(next)
             })
             .collect(),
-        Pending::Chance(Chance::BattleDice) => (0..=3u8)
-            .flat_map(|hi| (0..=hi).map(move |lo| [hi, lo]))
-            .filter_map(|dice| {
+        // Law 4.3.3: il tiro successivo del log (il più alto va all'attaccante nel motore); senza
+        // dadi nel log si provano tutti
+        Pending::Chance(Chance::BattleDice) => {
+            let rolls: Vec<[u8; 2]> = match &luck.dice {
+                Some(dice) => dice
+                    .get(node.dice)
+                    .map(|&[a, b]| [a.max(b), a.min(b)])
+                    .into_iter()
+                    .collect(),
+                None => (0..=3u8)
+                    .flat_map(|hi| (0..=hi).map(move |lo| [hi, lo]))
+                    .collect(),
+            };
+            rolls
+                .into_iter()
+                .filter_map(|dice| {
+                    let mut next = node.clone();
+                    next.game.resolve_chance(ChanceOutcome::Dice(dice)).ok()?;
+                    next.dice += 1;
+                    Some(next)
+                })
+                .collect()
+        }
+        // Law 9.7.1: chi dei due Vagabondi prepara per primo (il log non lo dice)
+        Pending::Chance(Chance::FirstVagabond) => (0..2)
+            .filter_map(|i| {
                 let mut next = node.clone();
-                next.game.resolve_chance(ChanceOutcome::Dice(dice)).ok()?;
+                next.game.resolve_chance(ChanceOutcome::Index(i)).ok()?;
                 Some(next)
             })
             .collect(),
@@ -400,6 +614,24 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
             .collect(),
         // i semi vengono dal log, prima di ogni altra cosa (`replay`)
         Pending::Chance(Chance::SuitMarkers { .. }) => unreachable!("semi casuali non dal log"),
+        Pending::Chance(chance @ (Chance::Quests { .. } | Chance::RuinItems { .. })) => {
+            let perm = match chance {
+                Chance::Quests { .. } => luck.quests.clone(),
+                _ => luck.ruins.clone(),
+            };
+            let mut next = node.clone();
+            match perm {
+                Some(p)
+                    if next
+                        .game
+                        .resolve_chance(ChanceOutcome::Permutation(p.clone()))
+                        .is_ok() =>
+                {
+                    vec![next]
+                }
+                _ => Vec::new(),
+            }
+        }
         Pending::Chance(Chance::Shuffle { cards }) => {
             // un rimescolamento che il gioco non ha ancora fatto (vedi `distance`): l'ordine non
             // si conosce, se ne prende uno qualsiasi
@@ -429,16 +661,9 @@ fn successors(node: &Node, shuffles: &[Vec<String>]) -> Vec<Node> {
 /// trovati a quella profondità, senza doppioni, perché percorsi con la stessa proiezione possono
 /// lasciare stati nascosti diversi (es. quale carta del Decreto è già risolta). I rami che si
 /// allontanano dal bersaglio più di `SLACK` si scartano. Err: la proiezione più vicina.
-fn search(
-    starts: Vec<Node>,
-    target: &Projection,
-    shuffles: &[Vec<String>],
-) -> Result<Vec<Node>, Box<Miss>> {
+fn search(starts: Vec<Node>, target: &Projection, luck: &Luck) -> Result<Vec<Node>, Box<Miss>> {
     let at_rest = |n: &Node| !matches!(n.game.pending(), Pending::Chance(_));
-    let mut level: Vec<(u32, Node)> = starts
-        .into_iter()
-        .map(|n| (distance(&n.game.project(), target), n))
-        .collect();
+    let mut level: Vec<(u32, Node)> = starts.into_iter().map(|n| (gap(&n, target), n)).collect();
     let limit = level.iter().map(|(d, _)| *d).min().unwrap_or(0) + SLACK;
     let mut best = level[0].clone();
     let mut ended = Vec::new();
@@ -446,8 +671,8 @@ fn search(
     for _ in 0..=MAX_DEPTH {
         let mut found: Vec<Node> = Vec::new();
         for (d, n) in &level {
-            if let Pending::GameOver { winner } = n.game.pending() {
-                ended.push(*winner);
+            if let Pending::GameOver { winners } = n.game.pending() {
+                ended.push(winners[0]);
             }
             if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
                 found.push(n.clone());
@@ -463,10 +688,10 @@ fn search(
         }
         let mut next_level = Vec::new();
         for (_, n) in &level {
-            for next in successors(n, shuffles) {
-                let d = distance(&next.game.project(), target);
-                if let Pending::GameOver { winner } = next.game.pending() {
-                    ended.push(*winner);
+            for next in successors(n, luck) {
+                let d = gap(&next, target);
+                if let Pending::GameOver { winners } = next.game.pending() {
+                    ended.push(winners[0]);
                 }
                 if d < best.0 {
                     best = (d, next.clone());
@@ -482,10 +707,15 @@ fn search(
         }
         level = next_level;
     }
-    Err(Box::new(Miss {
-        closest: best.1.game.project(),
-        ended,
-    }))
+    let mut closest = best.1.game.project();
+    closest.rolls = target.rolls.map(|_| best.1.dice);
+    Err(Box::new(Miss { closest, ended }))
+}
+
+/// Distanza dal bersaglio contando anche i tiri di dadi del log già usati.
+fn gap(n: &Node, target: &Projection) -> u32 {
+    let rolls = target.rolls.map_or(0, |r| r.abs_diff(n.dice));
+    distance(&n.game.project(), target).saturating_add(u32::try_from(rolls).unwrap_or(u32::MAX))
 }
 
 fn data(path: &str) -> String {
@@ -498,6 +728,7 @@ fn faction(name: &str) -> Faction {
         "Marquise" => Faction::Marquise,
         "Eyrie" => Faction::Eyrie,
         "Alliance" => Faction::Alliance,
+        "Vagabond" => Faction::Vagabond,
         other => panic!("fazione {other} non ancora nel motore"),
     }
 }
@@ -530,10 +761,12 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
         game.resolve_chance(ChanceOutcome::Permutation(perm))
             .map_err(|e| format!("{}: {e:?}", r.game))?;
     }
-    let shuffles: Vec<Vec<String>> = std::iter::once(r.deck.clone())
-        .chain(r.refills.iter().cloned())
-        .collect();
-    let mut nodes = vec![Node { game, shuffle: 0 }];
+    let luck = Luck::new(r)?;
+    let mut nodes = vec![Node {
+        game,
+        shuffle: 0,
+        dice: 0,
+    }];
     // nodi da cui è partita la ricerca di ciascun punto di controllo (per tornare indietro)
     let mut starts: Vec<Option<Vec<Node>>> = vec![None; r.checkpoints.len()];
     let mut skipped = Vec::new();
@@ -541,7 +774,7 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
     while k < r.checkpoints.len() {
         let cp = &r.checkpoints[k];
         starts[k] = Some(nodes.clone());
-        match search(nodes.clone(), &cp.state, &shuffles) {
+        match search(nodes.clone(), &cp.state, &luck) {
             Ok(found) => nodes = found,
             Err(miss) => {
                 // il gioco a volte chiede in un punto in cui il motore non si ferma (es. una
@@ -554,7 +787,7 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
                     .find_map(|(back, ahead)| {
                         let from = starts.get(k.checked_sub(back)?)?.as_ref()?;
                         let target = r.checkpoints.get(k + ahead)?;
-                        let found = search(from.clone(), &target.state, &shuffles).ok()?;
+                        let found = search(from.clone(), &target.state, &luck).ok()?;
                         Some((back, ahead, found))
                     });
                 match detour {
@@ -624,6 +857,8 @@ mod tests {
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
         let mut pick = Rng::new(seed);
         let mut shuffles = Vec::new();
+        let (mut quests, mut ruin_items) = (None, None);
+        let mut dice = Vec::new();
         let mut checkpoints: Vec<Checkpoint> = Vec::new();
         for seq in 0.. {
             match g.pending().clone() {
@@ -635,11 +870,28 @@ mod tests {
                     {
                         shuffles.push(p.iter().map(|&i| g.kind(g.deck[i])).collect());
                     }
+                    if let ChanceOutcome::Dice(d) = outcome {
+                        dice.push(d);
+                    }
+                    if let ChanceOutcome::Permutation(p) = &outcome {
+                        let names = quest_ids();
+                        match c {
+                            Chance::Quests { .. } => {
+                                quests = Some(p.iter().map(|&i| names[i].clone()).collect());
+                            }
+                            Chance::RuinItems { .. } => {
+                                ruin_items =
+                                    Some(p.iter().map(|&i| item_name(RUIN_ITEMS[i % 4])).collect());
+                            }
+                            _ => {}
+                        }
+                    }
                     g.resolve_chance(outcome).unwrap();
                     continue;
                 }
                 _ => {
-                    let state = g.project();
+                    let mut state = g.project();
+                    state.rolls = Some(dice.len());
                     if checkpoints.last().is_none_or(|c| c.state != state) {
                         checkpoints.push(Checkpoint { seq, state });
                     }
@@ -662,8 +914,11 @@ mod tests {
             refills: shuffles.collect(),
             checkpoints,
             truncated: None,
+            quests,
+            ruin_items,
+            dice: Some(dice),
             winner: match g.pending() {
-                Pending::GameOver { winner } => Some(*winner),
+                Pending::GameOver { winners } => Some(winners[0]),
                 _ => None,
             },
         }
@@ -692,6 +947,22 @@ mod tests {
     }
 
     #[test]
+    fn three_faction_games_with_the_vagabond_replay_through_their_own_projections() {
+        // T3.8: personaggio, pedina, oggetti, relazioni e missioni nella proiezione; missioni e
+        // rovine dal caso registrato
+        for seed in 0..5 {
+            let r = record_random_game_with("fall", &["Marquise", "Eyrie", "Vagabond"], seed);
+            assert!(r.quests.is_some() && r.ruin_items.is_some());
+            let last = &r.checkpoints.last().unwrap().state;
+            assert!(
+                last.vagabond[2].as_ref().unwrap().character.is_some(),
+                "seme {seed}"
+            );
+            replay(&r).unwrap();
+        }
+    }
+
+    #[test]
     fn a_changed_checkpoint_is_reported() {
         let mut r = record_random_game(0);
         let k = r.checkpoints.len() / 2;
@@ -702,6 +973,51 @@ mod tests {
         let err = replay(&r).unwrap_err();
         assert!(err.contains(&format!("punto di controllo {k}/")), "{err}");
         assert!(err.contains("vp:"), "{err}");
+    }
+
+    #[test]
+    fn battle_dice_come_from_the_log_in_order() {
+        // Law 4.3.3: con i dadi del log si tira solo il prossimo; senza, tutti i 10 tiri
+        let r = record_random_game(0);
+        assert!(!r.dice.as_ref().unwrap().is_empty());
+        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+        let config = Config {
+            factions: vec![Faction::Eyrie, Faction::Marquise],
+            seed: 0,
+            random_suits: false,
+        };
+        let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
+        let mut pick = Rng::new(0);
+        while g.pending() != &Pending::Chance(Chance::BattleDice) {
+            if let Pending::Chance(_) = g.pending() {
+                let outcome = g.sample_chance().unwrap();
+                g.resolve_chance(outcome).unwrap();
+            } else {
+                let actions = g.legal_actions();
+                g.apply(actions[pick.below(actions.len() as u64) as usize])
+                    .unwrap();
+            }
+        }
+        let mut luck = Luck::new(&r).unwrap();
+        let node = Node {
+            game: g,
+            shuffle: 0,
+            dice: 0,
+        };
+        luck.dice = Some(vec![[1, 3]]);
+        let next = successors(&node, &luck);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].dice, 1);
+        assert!(successors(&next[0], &luck).iter().all(|n| n.dice == 1));
+        let exhausted = Node {
+            dice: 1,
+            ..node.clone()
+        };
+        assert!(successors(&exhausted, &luck).is_empty());
+        luck.dice = None;
+        assert_eq!(successors(&node, &luck).len(), 10);
+        replay(&r).unwrap();
     }
 
     #[test]
@@ -739,7 +1055,7 @@ mod tests {
                         g.resolve_chance(outcome).unwrap();
                         continue;
                     }
-                    Pending::GameOver { winner } => break winner,
+                    Pending::GameOver { winners } => break winners[0],
                     Pending::Decision { .. } => {}
                 }
                 before = Some(g.clone());
@@ -755,14 +1071,13 @@ mod tests {
             if distance(&g.project(), &target) <= limit {
                 continue;
             }
-            let shuffles: Vec<Vec<String>> = std::iter::once(r.deck.clone())
-                .chain(r.refills.iter().cloned())
-                .collect();
+            let luck = Luck::new(&r).unwrap();
             let starts = vec![Node {
                 game: start,
-                shuffle: shuffles.len(),
+                shuffle: luck.shuffles.len(),
+                dice: 0,
             }];
-            let Err(miss) = search(starts, &target, &shuffles) else {
+            let Err(miss) = search(starts, &target, &luck) else {
                 panic!("seed {seed}: bersaglio raggiunto");
             };
             assert!(

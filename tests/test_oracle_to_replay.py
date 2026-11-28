@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from oracle_replay import Entity  # noqa: E402
-from oracle_to_replay import convert, project, suits, sympathy_bonus  # noqa: E402
+from oracle_to_replay import canonical_items, convert, project, suits, sympathy_bonus  # noqa: E402
 
 LOG = Path(__file__).resolve().parent.parent / "extracted/oracle_logs/a3fedc4c-23fe-461c-82f9-9d0df39efdd9.jsonl"
 
@@ -87,6 +87,84 @@ def test_alliance_pieces_supporters_and_officers_are_projected():
     assert p["eyrie"] == [None, None]
 
 
+def vagabond_table():
+    """Il tavolo piccolo con un Vagabondo (il Ladro) in una foresta."""
+    e = tiny_table()
+    e["root"].children += ["vb", "forest", "avail", "qdeck"]
+    e["board"].children.append("forest")
+    e["forest"] = Entity("BoardNode_12", "board", {500000: "Forest", 500002: "12"}, ["pawn"])
+    e["pawn"] = Entity("Vagabond", "forest", {500009: "Pawn", 500011: "Vagabond"})
+    e["avail"] = Entity("AvailableQuests", "root", children=["q1"])
+    e["q1"] = Entity("Playable", "avail", {10020: "fox_quest_errand"})
+    e["qdeck"] = Entity("QuestsDeck", "root")
+    e["vb"] = Entity("VagabondPlayer", "root", {500011: "Vagabond", 500017: 2},
+                     ["vhand", "vitems", "vpersist", "tokens", "satchel", "tea", "active", "done"])
+    e["vhand"] = Entity("Hand", "vb")
+    e["vitems"] = Entity("ItemArea", "vb")
+    e["vpersist"] = Entity("PersistentArea", "vb")
+    e["tokens"] = Entity("TokensArea", "vb", children=["rel"])
+    e["rel"] = Entity("RelationshipMarker", "tokens", {500033: 3, 500011: "MarquiseDeCat"})
+    e["satchel"] = Entity("Satchel", "vb", children=["i1", "i2", "i3"])
+    e["i1"] = Entity("TuberItem", "satchel", {500005: "Torch", 500013: ["Exhausted"]})
+    e["i2"] = Entity("TuberItem", "satchel", {500005: "Sword", 500013: ["Exhausted", "Damaged"]})
+    e["i3"] = Entity("TuberItem", "satchel", {500005: "Boot", 500013: ["Damaged"]})
+    e["tea"] = Entity("TeaArea", "vb", children=["i4"])
+    e["i4"] = Entity("TuberItem", "tea", {500005: "TeaPot", 500013: []})
+    e["active"] = Entity("ActiveCardArea", "vb", children=["ch"])
+    e["ch"] = Entity("Playable", "active", {10020: "Thief"})
+    e["done"] = Entity("QuestDiscard", "vb", children=["q2"])
+    e["q2"] = Entity("Playable", "done", {10020: "bunny_quest_errand"})
+    return e
+
+
+def test_vagabond_pawn_items_relationships_and_quests_are_projected():
+    # Law 9.2.5-9.2.9: personaggio, pedina (in una foresta: nodo 12+), oggetti per tipo e stato,
+    # relazioni (0-3 sul tracciato), missioni scoperte e completate
+    p = project(vagabond_table(), "root")
+    assert p["vagabond"] == [None, {
+        "character": "Thief",
+        "pawn": 12,
+        "items": ["boot:damaged", "sword:damaged:exhausted", "teapot", "torch:exhausted"],
+        "relationships": [2, None],  # nel gioco 3: la casella Indifferente vale 1
+        "quests": ["fox_quest_errand"],
+        "completed": ["bunny_quest_errand"],
+        "coalition": None,
+    }]
+    # la pedina non è un pezzo della radura
+    assert p["board"][0]["warriors"] == [1, 0]
+    assert project(tiny_table(), "root")["vagabond"] == [None]
+
+
+def test_coalition_partner_is_projected_and_its_dominance_is_not_persistent():
+    # Law 9.2.8: il gioco mette la carta Dominio fra gli effetti persistenti del Vagabondo e il
+    # partner nell'attributo 500030; Law 3.3.1: una carta Dominio non si fabbrica
+    e = vagabond_table()
+    e["vb"].attrs[500030] = "MarquiseDeCat"
+    e["vpersist"].children.append("dom")
+    e["dom"] = Entity("Playable", "vpersist", {10020: "bird_dominance"})
+    p = project(e, "root")
+    assert p["vagabond"][1]["coalition"] == 0
+    assert p["persistent"] == [[], []]
+    assert p["dominance"] == [None, "bird_dominance"]
+
+
+def test_discarded_dominance_cards_are_available():
+    # Law 3.3.3: le carte Dominio scartate restano vicino alla mappa (DominanceArea)
+    e = tiny_table()
+    assert project(e, "root")["available_dominance"] == []
+    e["root"].children.append("doms")
+    e["doms"] = Entity("DominanceArea", "root", children=["d1"])
+    e["d1"] = Entity("Playable", "doms", {10020: "mouse_dominance"})
+    assert project(e, "root")["available_dominance"] == ["mouse_dominance"]
+
+
+def test_hostile_relationship_is_minus_one():
+    # Law 9.2.9.III: la casella Ostile vale 0 nel gioco
+    e = vagabond_table()
+    e["rel"].attrs[500033] = 0
+    assert project(e, "root")["vagabond"][1]["relationships"] == [-1, None]
+
+
 @pytest.mark.skipif(not LOG.exists(), reason="log dell'oracolo solo in locale")
 def test_converts_a_logged_game():
     r = convert(LOG)
@@ -125,6 +203,51 @@ def test_late_refill_with_other_discards_truncates():
     assert r["truncated"]["seq"] == 24816 and r["refills"] == []
 
 
+VAGABOND_LOG = LOG.parent.parent / "oracle_logs_vagabond/12aef9fc-73f0-44ed-b02b-57f31f305cb6.jsonl"
+
+
+@pytest.mark.skipif(not VAGABOND_LOG.exists(), reason="log solo in locale")
+def test_short_item_discard_truncates():
+    # Law 9.6.4: tre oggetti oltre il limite, l'IA del gioco ne scarta uno (seq 29616)
+    r = convert(VAGABOND_LOG)
+    assert r["truncated"]["seq"] == 29616
+    assert r["quests"][:3] and len(r["quests"]) == 15 and len(r["ruin_items"]) == 4
+
+
+THIEF_LOG = VAGABOND_LOG.parent / "d1d5758b-3653-4e1f-92fc-86fd9a786f0a.jsonl"
+
+
+@pytest.mark.skipif(not THIEF_LOG.exists(), reason="log solo in locale")
+def test_no_checkpoint_while_the_vagabond_chooses_damaged_items():
+    # Law 4.3.3: colpi simultanei; il gioco chiede gli oggetti prima di togliere i guerrieri
+    # nemici, il motore dopo: lo stato a metà battaglia non si confronta (seq 19092)
+    r = convert(THIEF_LOG)
+    seqs = [c["seq"] for c in r["checkpoints"]]
+    assert 19092 not in seqs and 19468 in seqs
+
+
+TINKER_LOG = VAGABOND_LOG.parent / "d24c6d8f-1e19-4510-a0e4-a48c5debbffe.jsonl"
+
+
+@pytest.mark.skipif(not TINKER_LOG.exists(), reason="log solo in locale")
+def test_card_taken_from_the_discard_with_an_empty_deck_truncates():
+    # Law 2.1: per il motore gli scarti sono già nel mazzo; il Tinker ne prende uno (Lavoro a
+    # giornata) prima che il gioco rimescoli
+    r = convert(TINKER_LOG)
+    assert r["truncated"]["reason"] == "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"
+
+
+COALITION_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond4/7402b975-13f3-45a0-be06-726f5a941207.jsonl"
+
+
+@pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
+def test_coalition_chosen_with_digital_sympathy_points_truncates():
+    # Law 9.2.8: l'Alleanza ha 8 punti nel gioco, 10 con la Law (8.4.2.III): per la Law il partner
+    # è la Marchesa con 9
+    r = convert(COALITION_LOG)
+    assert r["truncated"] == {"seq": 24805, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
+
+
 def test_sympathy_bonus_is_law_minus_digital_track():
     # Law 8.4.2.III + plancia: 1,1,1,2,2,3,4,4,4,4; gioco digitale: 0,1,1,1,2,2,3,4,4
     assert [sympathy_bonus(n) for n in range(9)] == [1, 0, 0, 1, 0, 1, 1, 0, 0]
@@ -141,3 +264,119 @@ def test_alliance_vp_follow_the_law_track():
     a = r["factions"].index("Alliance")
     first = next(c for c in r["checkpoints"] if any(t == ["Sympathy", a] for b in c["state"]["board"] for t in b["tokens"]))
     assert first["seq"] == 1016 and first["state"]["vp"][a] == 1
+
+
+VAGRANT_LOG = VAGABOND_LOG.parent / "3c0fe085-189e-478a-ad03-b4f226aa5b5a.jsonl"
+
+
+@pytest.mark.skipif(not VAGRANT_LOG.exists(), reason="log solo in locale")
+def test_hostility_from_an_instigated_battle_truncates():
+    # Law V.4.2: solo edifici e segnalini contano come tolti dal Vagrant; il gioco rende Ostile
+    # la Marchesa per i guerrieri tolti dall'imboscata dell'Eyrie nella battaglia istigata
+    r = convert(VAGRANT_LOG)
+    assert r["truncated"] == {"seq": 18184, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
+
+
+TWO_VAGABONDS_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond2/14d88815-1548-4d7d-a3cf-1e9a96850620.jsonl"
+
+
+@pytest.mark.skipif(not TWO_VAGABONDS_LOG.exists(), reason="log solo in locale")
+def test_two_vagabonds_are_projected_with_their_ruin_items():
+    # Law 9.7.1: due oggetti "R" per rovina; Law 9.2.9: nessuna relazione fra i due Vagabondi;
+    # Law 9.7.3: gli oggetti presi dalle rovine hanno il flag R
+    r = convert(TWO_VAGABONDS_LOG)
+    assert r["factions"].count("Vagabond") == 2
+    assert len(r["ruin_items"]) == 8
+    first, second = (i for i, f in enumerate(r["factions"]) if f == "Vagabond")
+    states = [c["state"] for c in r["checkpoints"]]
+    for v, other in ((first, second), (second, first)):
+        assert all(s["vagabond"][v]["relationships"][other] is None for s in states)
+        assert len({s["vagabond"][v]["pawn"] for s in states}) > 1
+    assert any(i.endswith(":ruin") for s in states for v in (first, second) for i in s["vagabond"][v]["items"])
+    # Law V.4.2: il Vagrant istiga il Ronin contro la Marchesa, il gioco la rende Ostile al Vagrant
+    assert r["truncated"] == {"seq": 41620, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
+
+
+REVOLT_LOG = COALITION_LOG.parent / "d48b48e4-94e2-4b5c-99ce-c3d1cc1aef52.jsonl"
+
+
+@pytest.mark.skipif(not REVOLT_LOG.exists(), reason="log solo in locale")
+def test_revolt_on_the_vagabond_without_damage_truncates():
+    # Law 9.2.3.I: la rivolta dell'Alleanza nella radura del Vagrant (4) gli fa danneggiare tre
+    # oggetti; il gioco, dopo gli Ospedali da campo della Marchesa (36415), non lo chiede
+    r = convert(REVOLT_LOG)
+    assert r["truncated"] == {"seq": 36595, "reason": "rivolta nella radura del Vagabondo senza danni (Law 9.2.3.I)"}
+    assert r["checkpoints"][-1]["seq"] == 36415
+
+
+@pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
+def test_revolt_on_the_vagabond_with_damage_does_not_truncate():
+    # Law 9.2.3.I: qui il gioco chiede il danno subito dopo la rivolta (seq 17820)
+    assert convert(COALITION_LOG)["truncated"]["seq"] == 24805
+
+
+def test_ruin_flag_goes_to_the_first_copies_of_its_type():
+    # Law 9.7.3: conta quanti oggetti "R" per tipo, non quale copia (come `replay.rs`)
+    items = ["boot", "boot:exhausted:ruin", "sword:ruin", "sword:damaged"]
+    assert canonical_items(items) == ["boot:exhausted", "boot:ruin", "sword:damaged", "sword:ruin"]
+
+
+INSTIGATE_SELF_LOG = VAGABOND_LOG.parent / "dd33f6c1-bf11-40b3-9c1e-fbaef5df5f36.jsonl"
+
+
+@pytest.mark.skipif(not INSTIGATE_SELF_LOG.exists(), reason="log solo in locale")
+def test_battle_dice_and_roll_counts_come_from_the_log():
+    # Law 4.3.3: i dadi di ogni battaglia (Log.Roll, il più alto prima) e i tiri fatti fino a ogni
+    # punto di controllo: la battaglia a vuoto [0, 0] (seq 29204) prima di quella istigata [2, 2]
+    r = convert(INSTIGATE_SELF_LOG)
+    assert all(0 <= lo <= hi <= 3 for hi, lo in r["dice"])
+    at = {c["seq"]: c["state"]["rolls"] for c in r["checkpoints"]}
+    assert r["dice"][at[29292] - 1] == [0, 0] and r["dice"][at[29696] - 1] == [2, 2]
+    assert at[29696] == at[29292] + 1
+    rolls = [c["state"]["rolls"] for c in r["checkpoints"]]
+    assert rolls == sorted(rolls) and rolls[-1] <= len(r["dice"])
+
+
+HIDEOUT_LOG = VAGABOND_LOG.parent / "03185af9-e3ba-462f-84f3-54d5d7568772.jsonl"
+
+
+@pytest.mark.skipif(not HIDEOUT_LOG.exists(), reason="log solo in locale")
+def test_hideout_repairing_more_than_three_items_truncates():
+    # Law V.3.2: il Nascondiglio del Ranger ripara tre oggetti, il gioco quattro (seq 15532)
+    r = convert(HIDEOUT_LOG)
+    assert r["truncated"] == {"seq": 15532, "reason": "Nascondiglio con più di tre riparazioni (Law V.3.2)"}
+
+
+ARBITER_LOG = COALITION_LOG.parent / "2426b950-8b64-481b-8f6a-ce97bb64704e.jsonl"
+
+
+@pytest.mark.skipif(not ARBITER_LOG.exists(), reason="log solo in locale")
+def test_arbiter_with_exhausted_swords_truncates():
+    # Law V.5.2: l'Arbitro aggiunge tutte le S integre, il gioco solo quelle scoperte (qui 0 su 2)
+    r = convert(ARBITER_LOG)
+    assert r["truncated"]["reason"] == "Arbitro con S esauste, che il gioco non conta (Law V.5.2)"
+    assert 8155 < r["truncated"]["seq"] < 8460
+
+
+MID_BATTLE_LOGS = [VAGABOND_LOG.parent.parent / "oracle_logs_alliance" / f for f in (
+    "159c83d6-0128-4c16-beb7-7242990f4850.jsonl", "4ca301d2-deec-4498-9f87-fd140b1168f0.jsonl")]
+
+
+@pytest.mark.skipif(not all(p.exists() for p in MID_BATTLE_LOGS), reason="log solo in locale")
+def test_no_checkpoint_between_the_roll_and_the_end_of_the_battle():
+    # Law 4.3.3: colpi simultanei, il gioco chiede quale pezzo togliere a metà (26112); e una
+    # richiesta di carte dopo il tiro (23932) il motore la raggiunge anche con un'altra battaglia
+    for log, seq in zip(MID_BATTLE_LOGS, (26112, 23932)):
+        assert seq not in [c["seq"] for c in convert(log)["checkpoints"]]
+
+
+COALITION_WIN_LOG = TWO_VAGABONDS_LOG.parent / "8ecba404-79cc-4646-b58c-eee684f10bc3.jsonl"
+
+
+@pytest.mark.skipif(not COALITION_WIN_LOG.exists(), reason="log dell'oracolo solo in locale")
+def test_the_coalition_partner_is_the_winner():
+    # Law 9.2.8: il gioco dà vincitori l'Harrier (seggio 0) e l'Eyrie (seggio 3), in coalizione;
+    # il vincitore è l'Eyrie arrivata a 30 (Law 3.1)
+    r = convert(COALITION_WIN_LOG)
+    assert r["factions"] == ["Vagabond", "Vagabond", "Marquise", "Eyrie"]
+    assert r["winner"] == 3

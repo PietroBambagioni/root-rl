@@ -48,7 +48,7 @@ def test_clearing_choice_depends_on_the_global_features():
         g = play.games[0]
         model = make_policy(g, hidden=16)
         clearings, global_ = g.observe(g.decider)
-        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_CLEARINGS
+        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
         mask = torch.ones(1, g.action_space_size, dtype=torch.bool)
         rows = []
         for glob in (global_, np.random.default_rng(0).random(global_.shape, np.float32)):
