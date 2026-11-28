@@ -128,10 +128,23 @@ def test_vagabond_pawn_items_relationships_and_quests_are_projected():
         "relationships": [2, None],  # nel gioco 3: la casella Indifferente vale 1
         "quests": ["fox_quest_errand"],
         "completed": ["bunny_quest_errand"],
+        "coalition": None,
     }]
     # la pedina non è un pezzo della radura
     assert p["board"][0]["warriors"] == [1, 0]
     assert project(tiny_table(), "root")["vagabond"] == [None]
+
+
+def test_coalition_partner_is_projected_and_its_dominance_is_not_persistent():
+    # Law 9.2.8: il gioco mette la carta Dominio fra gli effetti persistenti del Vagabondo e il
+    # partner nell'attributo 500030; Law 3.3.1: una carta Dominio non si fabbrica
+    e = vagabond_table()
+    e["vb"].attrs[500030] = "MarquiseDeCat"
+    e["vpersist"].children.append("dom")
+    e["dom"] = Entity("Playable", "vpersist", {10020: "bird_dominance"})
+    p = project(e, "root")
+    assert p["vagabond"][1]["coalition"] == 0
+    assert p["persistent"] == [[], []]
 
 
 def test_hostile_relationship_is_minus_one():
@@ -188,6 +201,40 @@ def test_short_item_discard_truncates():
     r = convert(VAGABOND_LOG)
     assert r["truncated"]["seq"] == 29616
     assert r["quests"][:3] and len(r["quests"]) == 15 and len(r["ruin_items"]) == 4
+
+
+THIEF_LOG = VAGABOND_LOG.parent / "d1d5758b-3653-4e1f-92fc-86fd9a786f0a.jsonl"
+
+
+@pytest.mark.skipif(not THIEF_LOG.exists(), reason="log solo in locale")
+def test_no_checkpoint_while_the_vagabond_chooses_damaged_items():
+    # Law 4.3.3: colpi simultanei; il gioco chiede gli oggetti prima di togliere i guerrieri
+    # nemici, il motore dopo: lo stato a metà battaglia non si confronta (seq 19092)
+    r = convert(THIEF_LOG)
+    seqs = [c["seq"] for c in r["checkpoints"]]
+    assert 19092 not in seqs and 19468 in seqs
+
+
+TINKER_LOG = VAGABOND_LOG.parent / "d24c6d8f-1e19-4510-a0e4-a48c5debbffe.jsonl"
+
+
+@pytest.mark.skipif(not TINKER_LOG.exists(), reason="log solo in locale")
+def test_card_taken_from_the_discard_with_an_empty_deck_truncates():
+    # Law 2.1: per il motore gli scarti sono già nel mazzo; il Tinker ne prende uno (Lavoro a
+    # giornata) prima che il gioco rimescoli
+    r = convert(TINKER_LOG)
+    assert r["truncated"]["reason"] == "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"
+
+
+COALITION_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond4/7402b975-13f3-45a0-be06-726f5a941207.jsonl"
+
+
+@pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
+def test_coalition_chosen_with_digital_sympathy_points_truncates():
+    # Law 9.2.8: l'Alleanza ha 8 punti nel gioco, 10 con la Law (8.4.2.III): per la Law il partner
+    # è la Marchesa con 9
+    r = convert(COALITION_LOG)
+    assert r["truncated"] == {"seq": 24805, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
 
 
 def test_sympathy_bonus_is_law_minus_digital_track():

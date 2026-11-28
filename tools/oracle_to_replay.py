@@ -45,6 +45,8 @@ VIZIER = "root.eyrie.loyalvizier"
 NUMBER_TO_MOVE = "tuber.canis.actions.MovePiece.NumberToMove"
 DECREE_MOVE = "EyrieDynastiesDaylightAction_Move"
 DISCARD_ITEMS = "tuber.canis.actions.VagabondActions.DiscardItems"
+# Law 4.3.3: colpi simultanei; qui il gioco non ha ancora tolto i guerrieri nemici, il motore sì
+VAGABOND_DAMAGE = "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections"
 # Law 8.4.2.III: punti delle caselle Simpatia (plancia) e quelli che dà il gioco digitale (dai
 # log; la decima casella non si è mai vista)
 SYMPATHY_VP_LAW = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]
@@ -154,7 +156,9 @@ def project(s: State, root: str) -> dict[str, Any]:
         "discard": kinds(_child(s, root, "Discard")),
         "items": items(_child(s, root, "ItemArea")),
         "player_items": [items(_child(s, p, "ItemArea")) for p in players],
-        "persistent": [kinds(_child(s, p, "PersistentArea")) for p in players],
+        # Law 3.3.1: una carta Dominio non si fabbrica; il gioco ci mette quella della coalizione
+        "persistent": [[k for k in kinds(_child(s, p, "PersistentArea")) if not k.endswith("_dominance")]
+                       for p in players],
         "eyrie": eyrie,
         "alliance": alliance,
         "closed_paths": closed,
@@ -166,7 +170,7 @@ def vagabond(s: State, root: str, player: str, players: list[str]) -> dict[str, 
     """Law 9.2: personaggio, pedina (nodo: radura, o 12+ per le foreste), oggetti come
     `tipo[:damaged][:exhausted]` (Satchel e tracciati insieme), relazioni per seggio (0-3 sul
     tracciato, -1 = Ostile),
-    missioni scoperte e completate."""
+    missioni scoperte e completate, seggio del partner della coalizione."""
     def kinds(eid: str) -> list[str]:
         return sorted(s[c].attrs[10020] for c in s[eid].children)
 
@@ -190,6 +194,9 @@ def vagabond(s: State, root: str, player: str, players: list[str]) -> dict[str, 
             continue
         value = markers[s[p].attrs[500011]]
         relationships.append(value - 1 if value in RELATIONSHIP_TRACK else -1)
+    # Law 9.2.8: il seggio del partner della coalizione ("Invalid" se non c'è)
+    partner = s[player].attrs.get(500030, "Invalid")
+    coalition = next((i for i, p in enumerate(players) if s[p].attrs[500011] == partner), None)
     return {
         "character": s[active[0]].attrs[10020] if active else None,
         "pawn": pawn,
@@ -197,6 +204,7 @@ def vagabond(s: State, root: str, player: str, players: list[str]) -> dict[str, 
         "relationships": relationships,
         "quests": kinds(_child(s, root, "AvailableQuests")),
         "completed": kinds(_child(s, player, "QuestDiscard")),
+        "coalition": coalition,
     }
 
 
@@ -255,6 +263,13 @@ def convert(path: Path) -> dict[str, Any]:
             if proj["vp"][a] >= WINNING_VP > proj["vp"][a] - bonus:
                 out["winner"] = a
                 out["truncated"] = {"seq": seq, "reason": "l'Alleanza arriva a 30 con i punti Simpatia della Law"}
+        for i, v in enumerate(proj["vagabond"]):
+            # Law 9.2.8: il partner ha meno punti di ogni altro giocatore, contati con la Law
+            if v and v["coalition"] is not None and checkpoints and checkpoints[-1]["state"]["vagabond"][i]["coalition"] is None:
+                fewest = min(vp for j, vp in enumerate(proj["vp"]) if j != i)
+                if proj["vp"][v["coalition"]] != fewest:
+                    out["truncated"] = {"seq": seq, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
+                    return True
         if "Vagabond" in out["factions"]:
             # il caso del setup del Vagabondo, appena il gioco l'ha preparato
             if out.get("quests") is None:
@@ -273,10 +288,10 @@ def convert(path: Path) -> dict[str, Any]:
         row = json.loads(raw)
         seq = int(row["seq"])
         if "request" in row and state is not None:
-            if checkpoint(seq):
-                break
             req = row["request"]["value"]
             prompt = (req.get("prompt") or {}).get("id", "")
+            if prompt != VAGABOND_DAMAGE and checkpoint(seq):
+                break
             eyrie = any(a["name"] == 500011 and a["value"] == "EyrieDynasties" for a in req.get("attributes", []))
             if prompt != NUMBER_TO_MOVE and not prompt.endswith("SelectDestination"):
                 decree_move = prompt.endswith(DECREE_MOVE)
@@ -314,6 +329,11 @@ def convert(path: Path) -> dict[str, Any]:
         if msg["name"] == "GameResults":
             won = [r["faction"] for r in msg["value"]["results"] if r["didWin"]]
             out["winner"] = out["factions"].index(FACTIONS[won[0]]) if won else None
+        if (emptied is not None and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == discard
+                and msg["value"]["destinationID"] != deck):
+            # Law 2.1: per il motore gli scarti sono già nel mazzo rimescolato (es. Lavoro a giornata)
+            out["truncated"] = {"seq": seq, "reason": "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"}
+            break
         if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
             drawn.append(_kind(state, msg["value"]["entityID"]))
         if msg["name"] == "EntityMoved":

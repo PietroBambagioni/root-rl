@@ -69,6 +69,8 @@ pub(crate) struct VagabondProjection {
     relationships: Vec<Option<i8>>,
     quests: Vec<String>,
     completed: Vec<String>,
+    /// Law 9.2.8: il partner della coalizione.
+    coalition: Option<usize>,
 }
 
 /// Stato visibile, uguale campo per campo a `project` in `tools/oracle_to_replay.py`.
@@ -312,6 +314,7 @@ impl GameState {
                 .collect(),
             quests: quest_names(self.face_up_quests()),
             completed: quest_names(&v.completed),
+            coalition: v.coalition,
         })
     }
 }
@@ -402,6 +405,7 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
                 .sum::<u32>();
             d += multiset_distance(&x.quests, &y.quests);
             d += multiset_distance(&x.completed, &y.completed);
+            d += u32::from(x.coalition != y.coalition);
         }
     }
     d
