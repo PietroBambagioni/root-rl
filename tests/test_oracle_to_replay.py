@@ -145,6 +145,17 @@ def test_coalition_partner_is_projected_and_its_dominance_is_not_persistent():
     p = project(e, "root")
     assert p["vagabond"][1]["coalition"] == 0
     assert p["persistent"] == [[], []]
+    assert p["dominance"] == [None, "bird_dominance"]
+
+
+def test_discarded_dominance_cards_are_available():
+    # Law 3.3.3: le carte Dominio scartate restano vicino alla mappa (DominanceArea)
+    e = tiny_table()
+    assert project(e, "root")["available_dominance"] == []
+    e["root"].children.append("doms")
+    e["doms"] = Entity("DominanceArea", "root", children=["d1"])
+    e["d1"] = Entity("Playable", "doms", {10020: "mouse_dominance"})
+    assert project(e, "root")["available_dominance"] == ["mouse_dominance"]
 
 
 def test_hostile_relationship_is_minus_one():

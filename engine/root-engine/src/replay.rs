@@ -85,6 +85,12 @@ pub(crate) struct Projection {
     items: Vec<String>,
     player_items: Vec<Vec<String>>,
     persistent: Vec<Vec<String>>,
+    /// Law 3.3.1: il Dominio attivo di ogni giocatore.
+    #[serde(default)]
+    dominance: Vec<Option<String>>,
+    /// Law 3.3.3: i Domini scartati, disponibili.
+    #[serde(default)]
+    available_dominance: Vec<String>,
     eyrie: Vec<Option<EyrieProjection>>,
     #[serde(default)]
     alliance: Vec<Option<AllianceProjection>>,
@@ -234,6 +240,12 @@ impl GameState {
                 .iter()
                 .map(|p| self.kinds(&p.crafted))
                 .collect(),
+            dominance: self
+                .players
+                .iter()
+                .map(|p| p.dominance.map(|c| self.kind(c)))
+                .collect(),
+            available_dominance: self.kinds(&self.available_dominance),
             eyrie: self
                 .players
                 .iter()
@@ -377,6 +389,13 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
     d += multiset_distance(&a.items, &b.items);
     d += lists(&a.player_items, &b.player_items);
     d += lists(&a.persistent, &b.persistent);
+    d += a
+        .dominance
+        .iter()
+        .zip(&b.dominance)
+        .map(|(x, y)| u32::from(x != y))
+        .sum::<u32>();
+    d += multiset_distance(&a.available_dominance, &b.available_dominance);
     d += multiset_distance(&a.closed_paths, &b.closed_paths);
     d += u32::from(a.ferry != b.ferry);
     for (x, y) in a.eyrie.iter().zip(&b.eyrie) {
@@ -438,6 +457,8 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
     field!(items);
     field!(player_items);
     field!(persistent);
+    field!(dominance);
+    field!(available_dominance);
     field!(eyrie);
     field!(alliance);
     field!(closed_paths);

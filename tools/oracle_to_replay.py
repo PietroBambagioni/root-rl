@@ -159,6 +159,10 @@ def project(s: State, root: str) -> dict[str, Any]:
         # Law 3.3.1: una carta Dominio non si fabbrica; il gioco ci mette quella della coalizione
         "persistent": [[k for k in kinds(_child(s, p, "PersistentArea")) if not k.endswith("_dominance")]
                        for p in players],
+        # Law 3.3.1: il Dominio attivo; Law 3.3.3: quelli scartati, disponibili
+        "dominance": [next((k for k in kinds(_child(s, p, "PersistentArea")) if k.endswith("_dominance")), None)
+                      for p in players],
+        "available_dominance": sorted(k for a in _children(s, root, "DominanceArea") for k in kinds(a)),
         "eyrie": eyrie,
         "alliance": alliance,
         "closed_paths": closed,
