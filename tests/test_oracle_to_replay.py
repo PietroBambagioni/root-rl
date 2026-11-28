@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from oracle_replay import Entity  # noqa: E402
-from oracle_to_replay import convert, project, suits, sympathy_bonus  # noqa: E402
+from oracle_to_replay import canonical_items, convert, project, suits, sympathy_bonus  # noqa: E402
 
 LOG = Path(__file__).resolve().parent.parent / "extracted/oracle_logs/a3fedc4c-23fe-461c-82f9-9d0df39efdd9.jsonl"
 
@@ -264,3 +264,56 @@ def test_alliance_vp_follow_the_law_track():
     a = r["factions"].index("Alliance")
     first = next(c for c in r["checkpoints"] if any(t == ["Sympathy", a] for b in c["state"]["board"] for t in b["tokens"]))
     assert first["seq"] == 1016 and first["state"]["vp"][a] == 1
+
+
+VAGRANT_LOG = VAGABOND_LOG.parent / "3c0fe085-189e-478a-ad03-b4f226aa5b5a.jsonl"
+
+
+@pytest.mark.skipif(not VAGRANT_LOG.exists(), reason="log solo in locale")
+def test_hostility_from_an_instigated_battle_truncates():
+    # Law V.4.2: solo edifici e segnalini contano come tolti dal Vagrant; il gioco rende Ostile
+    # la Marchesa per i guerrieri tolti dall'imboscata dell'Eyrie nella battaglia istigata
+    r = convert(VAGRANT_LOG)
+    assert r["truncated"] == {"seq": 18184, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
+
+
+TWO_VAGABONDS_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond2/14d88815-1548-4d7d-a3cf-1e9a96850620.jsonl"
+
+
+@pytest.mark.skipif(not TWO_VAGABONDS_LOG.exists(), reason="log solo in locale")
+def test_two_vagabonds_are_projected_with_their_ruin_items():
+    # Law 9.7.1: due oggetti "R" per rovina; Law 9.2.9: nessuna relazione fra i due Vagabondi;
+    # Law 9.7.3: gli oggetti presi dalle rovine hanno il flag R
+    r = convert(TWO_VAGABONDS_LOG)
+    assert r["factions"].count("Vagabond") == 2
+    assert len(r["ruin_items"]) == 8
+    first, second = (i for i, f in enumerate(r["factions"]) if f == "Vagabond")
+    states = [c["state"] for c in r["checkpoints"]]
+    for v, other in ((first, second), (second, first)):
+        assert all(s["vagabond"][v]["relationships"][other] is None for s in states)
+        assert len({s["vagabond"][v]["pawn"] for s in states}) > 1
+    assert any(i.endswith(":ruin") for s in states for v in (first, second) for i in s["vagabond"][v]["items"])
+
+
+REVOLT_LOG = COALITION_LOG.parent / "d48b48e4-94e2-4b5c-99ce-c3d1cc1aef52.jsonl"
+
+
+@pytest.mark.skipif(not REVOLT_LOG.exists(), reason="log solo in locale")
+def test_revolt_on_the_vagabond_without_damage_truncates():
+    # Law 9.2.3.I: la rivolta dell'Alleanza nella radura del Vagrant (4) gli fa danneggiare tre
+    # oggetti; il gioco, dopo gli Ospedali da campo della Marchesa (36415), non lo chiede
+    r = convert(REVOLT_LOG)
+    assert r["truncated"] == {"seq": 36595, "reason": "rivolta nella radura del Vagabondo senza danni (Law 9.2.3.I)"}
+    assert r["checkpoints"][-1]["seq"] == 36415
+
+
+@pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
+def test_revolt_on_the_vagabond_with_damage_does_not_truncate():
+    # Law 9.2.3.I: qui il gioco chiede il danno subito dopo la rivolta (seq 17820)
+    assert convert(COALITION_LOG)["truncated"]["seq"] == 24805
+
+
+def test_ruin_flag_goes_to_the_first_copies_of_its_type():
+    # Law 9.7.3: conta quanti oggetti "R" per tipo, non quale copia (come `replay.rs`)
+    items = ["boot", "boot:exhausted:ruin", "sword:ruin", "sword:damaged"]
+    assert canonical_items(items) == ["boot:exhausted", "boot:ruin", "sword:damaged", "sword:ruin"]

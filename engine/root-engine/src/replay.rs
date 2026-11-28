@@ -297,14 +297,23 @@ impl GameState {
         };
         let mut items = Vec::new();
         for item in ITEMS {
+            let mut copies = Vec::new();
+            let mut ruin = 0;
             for state in ItemState::STATES {
                 let name = item_name(item)
                     + if state.damaged { ":damaged" } else { "" }
-                    + if state.exhausted { ":exhausted" } else { "" }
-                    + if state.ruin { ":ruin" } else { "" };
-                let n = v.items[item as usize][state.index()];
-                items.extend(std::iter::repeat_n(name, usize::from(n)));
+                    + if state.exhausted { ":exhausted" } else { "" };
+                let n = usize::from(v.items[item as usize][state.index()]);
+                copies.extend(std::iter::repeat_n(name, n));
+                ruin += if state.ruin { n } else { 0 };
             }
+            // Law 9.7.3: conta solo quanti oggetti "R" ci sono per tipo, non quale copia lo è
+            // (si usano allo stesso modo): il flag va alle prime copie in ordine
+            copies.sort();
+            for copy in copies.iter_mut().take(ruin) {
+                copy.push_str(":ruin");
+            }
+            items.extend(copies);
         }
         Some(VagabondProjection {
             character: v.character.map(|c| format!("{c:?}")),
