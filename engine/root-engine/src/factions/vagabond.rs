@@ -2254,4 +2254,42 @@ mod tests {
         g.refresh();
         assert!(buttons(&g).contains(&Button::Special));
     }
+
+    #[test]
+    fn the_vagabond_is_in_the_observation() {
+        // pedina nella riga del nodo; oggetti, relazioni, missioni e personaggio nel vettore globale
+        use crate::encoding::{clearing_feature_names, CLEARING_FEATURES};
+        let g = set_up(Character::Thief);
+        let names = clearing_feature_names();
+        let pawn = |rel: usize| {
+            names
+                .iter()
+                .position(|n| *n == format!("p{rel}:pawn"))
+                .unwrap()
+        };
+        let forest = (MAX_CLEARINGS + 3) * CLEARING_FEATURES;
+        assert_eq!(g.observe(2).clearings[forest + pawn(0)], 1.0);
+        // per la Marquise il Vagabondo è il giocatore relativo 2
+        assert_eq!(g.observe(0).clearings[forest + pawn(2)], 1.0);
+        assert_eq!(g.observe(0).clearings[forest + pawn(0)], 0.0);
+        let changes = |edit: &dyn Fn(&mut GameState)| {
+            let mut h = g.clone();
+            edit(&mut h);
+            h.observe(0).global != g.observe(0).global
+        };
+        assert!(changes(&|h| h.vagabond_mut(2).exhaust(Item::Torch)));
+        assert!(changes(&|h| h.vagabond_mut(2).damage(Item::Boot, READY)));
+        assert!(changes(
+            &|h| h.vagabond_mut(2).relationships[0] = Relationship::Hostile
+        ));
+        assert!(changes(&|h| h.vagabond_mut(2).completed.push(0)));
+        assert!(changes(
+            &|h| h.vagabond_mut(2).character = Some(Character::Ranger)
+        ));
+        assert!(changes(&|h| std::mem::swap(
+            &mut h.quests[0],
+            &mut h.quest_deck[0]
+        )));
+        assert!(changes(&|h| h.turn_state.aided[0] = 1));
+    }
 }

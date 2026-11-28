@@ -24,7 +24,8 @@ struct Game {
 #[pymethods]
 impl Game {
     /// `map_json` e `cards_json` sono il contenuto di `data/maps/<mappa>.json` e
-    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance");
+    /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance",
+    /// "vagabond");
     /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1).
     #[new]
     #[pyo3(signature = (map_json, cards_json, factions, seed, random_suits = false))]
@@ -43,6 +44,7 @@ impl Game {
                 "marquise" => Ok(Faction::Marquise),
                 "eyrie" => Ok(Faction::Eyrie),
                 "alliance" => Ok(Faction::Alliance),
+                "vagabond" => Ok(Faction::Vagabond),
                 other => Err(PyValueError::new_err(format!(
                     "fazione sconosciuta: {other}"
                 ))),

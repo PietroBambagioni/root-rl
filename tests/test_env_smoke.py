@@ -85,6 +85,19 @@ def test_three_factions_with_the_alliance():
     assert finished > 10
 
 
+def test_three_and_four_factions_with_the_vagabond():
+    # T3.8: l'env accetta il Vagabondo (Law 9); a 4 giocatori la coalizione dà più vincitori
+    for factions in (("marquise", "eyrie", "vagabond"), ("marquise", "eyrie", "alliance", "vagabond")):
+        env = RootEnv(factions=factions)
+        api_test(env, num_cycles=1_000)
+        finished = 0
+        for seed in range(10):
+            play_random_game(env, seed)
+            finished += env.game.winner is not None
+            assert env.game.winner is None or env.game.winner in env.game.winners
+        assert finished > 5
+
+
 def test_adjacency_follows_opened_paths():
     """Law M.4.3: aprire un sentiero della Montagna cambia l'adiacenza che vede l'agente."""
     env = RootEnv(map_name="mountain")
