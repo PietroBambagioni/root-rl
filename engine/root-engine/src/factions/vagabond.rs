@@ -912,6 +912,25 @@ impl GameState {
         (0..self.board.len()).filter(|&c| c != here).collect()
     }
 
+    /// Law V.5.2: l'Arbitro nella radura della battaglia che il difensore può arruolare (non
+    /// contro sé stesso, e solo se porta almeno una S integra).
+    pub(crate) fn arbiter_for(
+        &self,
+        attacker: usize,
+        defender: usize,
+        clearing: usize,
+    ) -> Option<usize> {
+        (0..self.players.len()).find(|&p| {
+            p != attacker
+                && p != defender
+                && self.players[p].state.vagabond().is_some_and(|v| {
+                    v.character == Some(Character::Arbiter)
+                        && v.pawn == Some(clearing)
+                        && v.undamaged_swords() > 0
+                })
+        })
+    }
+
     /// Law V.9.2: il Ronin con una S scoperta e integra.
     pub(crate) fn can_swift_strike(&self, player: usize) -> bool {
         self.players[player]
@@ -2459,5 +2478,49 @@ mod tests {
         g.apply(Action::Button(0)).unwrap();
         // una volta per turno: il "discorso" ora richiederebbe un'altra improvvisazione
         assert!(!buttons(&g).contains(&Button::Quest));
+    }
+
+    #[test]
+    fn the_arbiter_can_be_enlisted_by_the_defender() {
+        // Law V.5.2: un punto all'Arbitro, le sue S integre nei colpi massimi del difensore
+        let mut g = set_up(Character::Arbiter);
+        for p in 0..3 {
+            clear_hand(&mut g, p);
+        }
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 1;
+        g.board[3].warriors[1] = 3;
+        let vp = g.vp(2);
+        g.current = 1;
+        g.start(Step::BattleClearing { attacker: 1 });
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::OptionalPlayer(vec![2])
+            }
+        );
+        g.apply(Action::Player(2)).unwrap();
+        assert_eq!(g.vp(2), vp + 1);
+        g.resolve_chance(ChanceOutcome::Dice([3, 3])).unwrap();
+        // un guerriero della Marquise più due S: tre colpi all'Eyrie
+        assert_eq!(g.board()[3].warriors[1], 0);
+    }
+
+    #[test]
+    fn the_arbiter_is_not_offered_against_himself() {
+        let mut g = set_up(Character::Arbiter);
+        for p in 0..3 {
+            clear_hand(&mut g, p);
+        }
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 1;
+        g.current = 2;
+        g.start(Step::BattleClearing { attacker: 2 });
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        assert_eq!(g.pending(), &Pending::Chance(Chance::BattleDice));
     }
 }

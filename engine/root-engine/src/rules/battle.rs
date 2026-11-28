@@ -94,9 +94,14 @@ impl GameState {
         if self.players[defender].faction == Faction::Alliance {
             std::mem::swap(&mut high, &mut low);
         }
+        // Law V.5.2: le S integre dell'Arbitro arruolato
+        let arbiter = self
+            .turn_state
+            .arbiter
+            .map_or(0, |a| self.vagabond(a).undamaged_swords());
         let rolled = [
             high.min(self.battle_warriors(attacker, clearing)),
-            low.min(self.battle_warriors(defender, clearing)),
+            low.min(self.battle_warriors(defender, clearing) + arbiter),
         ];
         self.stack.push(GameState::battle_effects_step(
             attacker, defender, clearing, rolled,

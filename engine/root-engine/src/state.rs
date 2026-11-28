@@ -570,6 +570,11 @@ pub(crate) enum Step {
         player: usize,
         quest: QuestId,
     },
+    /// Law V.5.2: il difensore arruola l'Arbitro o passa.
+    VagabondEnlist {
+        defender: usize,
+        arbiter: usize,
+    },
     /// Law V.8.2: dove planare.
     VagabondGlide {
         player: usize,
@@ -716,7 +721,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 100;
+    pub(crate) const KINDS: usize = 101;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -823,6 +828,7 @@ impl Step {
             Step::VagabondGlide { .. } => (97, [None, None]),
             Step::VagabondSwiftStrike { clearing, .. } => (98, [Some(*clearing), None]),
             Step::VagabondImprovise { .. } => (99, [None, None]),
+            Step::VagabondEnlist { .. } => (100, [None, None]),
         }
     }
 }
@@ -858,6 +864,9 @@ pub(crate) struct TurnState {
     pub(crate) codebroken: bool,
     /// Law V.7.2: Improvvisare già usato in questo turno.
     pub(crate) improvised: bool,
+    /// Law V.5.2: in questa battaglia l'Arbitro è già stato offerto al difensore, e se arruolato.
+    pub(crate) arbiter_offered: bool,
+    pub(crate) arbiter: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1381,6 +1390,8 @@ impl GameState {
                 self.turn_state.battle_ally = None;
                 self.turn_state.ally_hits = 0;
                 self.turn_state.item_hits = 0;
+                self.turn_state.arbiter_offered = false;
+                self.turn_state.arbiter = None;
                 self.stack.push(Step::BattleAmbush {
                     attacker,
                     defender,
@@ -1697,6 +1708,12 @@ impl GameState {
                     from,
                     scores: false,
                 });
+            }
+            (Some(Step::VagabondEnlist { arbiter, .. }), action) => {
+                if action == Action::Player(arbiter) {
+                    self.turn_state.arbiter = Some(arbiter);
+                    self.score(arbiter, 1);
+                }
             }
             (Some(Step::VagabondGlide { player }), Action::Clearing(c)) => {
                 self.vagabond_mut(player).pawn = Some(c);
@@ -2207,7 +2224,26 @@ impl GameState {
                         };
                     }
                 }
-                Step::BattleRoll { .. } => return Pending::Chance(Chance::BattleDice),
+                Step::BattleRoll {
+                    attacker,
+                    defender,
+                    clearing,
+                } => {
+                    // Law V.5.2: prima del tiro il difensore può arruolare l'Arbitro
+                    let arbiter = self.arbiter_for(attacker, defender, clearing);
+                    if let (false, Some(arbiter)) = (self.turn_state.arbiter_offered, arbiter) {
+                        self.turn_state.arbiter_offered = true;
+                        self.stack.push(Step::VagabondEnlist { defender, arbiter });
+                        continue;
+                    }
+                    return Pending::Chance(Chance::BattleDice);
+                }
+                Step::VagabondEnlist { defender, arbiter } => {
+                    return Pending::Decision {
+                        player: defender,
+                        question: Question::OptionalPlayer(vec![arbiter]),
+                    };
+                }
                 Step::BattleEffects {
                     attacker,
                     defender,
