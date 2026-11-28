@@ -68,8 +68,9 @@ class Config:
     fixed_share: float = 0.25  # quota delle partite di league riservata a Random e Greedy
     record_games: int = 2  # partite di valutazione salvate per fazione, da rivedere nel viewer
     save_every: int = 50  # iterazioni tra due checkpoint tenuti (itNNNNN.pt), per la curva Elo
-    # esperimenti contro l'interferenza fra fazioni (tronco condiviso in entrambi i casi)
-    faction_heads: bool = False  # teste di azioni, radure e valore separate per fazione
+    # esperimenti contro l'interferenza fra fazioni
+    faction_heads: bool = False  # tronco condiviso, teste di azioni, radure e valore separate per fazione
+    faction_nets: bool = False  # una rete intera per fazione, nessun parametro condiviso
     faction_adv_norm: bool = False  # vantaggi normalizzati per fazione dentro ogni minibatch
 
 
@@ -154,8 +155,29 @@ def make_policy(game: root_rs.Game, hidden: int, heads: int = 1) -> Policy:
     return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden, heads=heads)
 
 
-def policy_heads(cfg: Config) -> int:
-    return len(FACTIONS) if cfg.faction_heads else 1
+class FactionNets(nn.Module):
+    """Una `Policy` indipendente per fazione; ogni riga del batch passa solo da quella della fazione
+    di chi osserva (`viewer_faction`)."""
+
+    def __init__(self, nets: list[Policy]):
+        super().__init__()
+        self.nets = nn.ModuleList(nets)
+
+    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
+        faction = viewer_faction(global_)
+        logits, value = clearings.new_empty(mask.shape), clearings.new_empty(len(mask))
+        for f, net in enumerate(self.nets):
+            sel = faction == f
+            if sel.any():
+                logits[sel], value[sel] = net(clearings[sel], global_[sel], mask[sel])
+        return logits, value
+
+
+def make_model(game: root_rs.Game, cfg: Config) -> Policy | FactionNets:
+    assert not (cfg.faction_heads and cfg.faction_nets), "faction_heads e faction_nets si escludono"
+    if cfg.faction_nets:
+        return FactionNets([make_policy(game, cfg.hidden) for _ in FACTIONS])
+    return make_policy(game, cfg.hidden, len(FACTIONS) if cfg.faction_heads else 1)
 
 
 def potential(game: root_rs.Game, player: int, coef: float) -> float:
@@ -262,7 +284,7 @@ class SelfPlay:
                 return
             for idx in groups.values():
                 opp = self.opponent[idx[0]][2]
-                if isinstance(opp, Policy):  # snapshot: una forward per tutte le sue partite
+                if isinstance(opp, nn.Module):  # snapshot: una forward per tutte le sue partite
                     games = [self.games[i] for i in idx]
                     obs = [g.observe(g.decider) for g in games]
                     logits, _ = opp(*tensors(obs, [g.action_mask() for g in games]))
@@ -369,7 +391,9 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
             loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy
             opt.zero_grad()
             loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            # con reti separate, una norma per rete: una globale legherebbe i passi delle fazioni
+            for part in model.nets if isinstance(model, FactionNets) else [model]:
+                nn.utils.clip_grad_norm_(part.parameters(), cfg.max_grad_norm)
             opt.step()
             with torch.no_grad():
                 stats["pg"].append(pg.item())
@@ -431,7 +455,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
 def train(cfg: Config, out: Path) -> Policy:
     torch.manual_seed(cfg.seed)
     play = SelfPlay(cfg)
-    model = make_policy(play.games[0], cfg.hidden, policy_heads(cfg))
+    model = make_model(play.games[0], cfg)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
     out.mkdir(parents=True, exist_ok=True)
     (out / "games").mkdir(exist_ok=True)
@@ -493,7 +517,7 @@ def train(cfg: Config, out: Path) -> Policy:
 def load(path: Path) -> tuple[Policy, Config]:
     ckpt = torch.load(path, weights_only=True)
     cfg = Config(**ckpt["config"])
-    model = make_policy(SelfPlay(Config(**{**ckpt["config"], "envs": 1})).games[0], cfg.hidden, policy_heads(cfg))
+    model = make_model(SelfPlay(Config(**{**ckpt["config"], "envs": 1})).games[0], cfg)
     model.load_state_dict(ckpt["model"])
     return model, cfg
 

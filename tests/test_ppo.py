@@ -7,8 +7,8 @@ import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import (FACTIONS, Config, SelfPlay, evaluate, faction_of, gae, load, make_policy, new_game,
-                    normalize_advantages, player_of, train, update, viewer_faction)
+from rl.ppo import (FACTIONS, Config, FactionNets, SelfPlay, evaluate, faction_of, gae, load, make_policy,
+                    new_game, normalize_advantages, player_of, train, update, viewer_faction)
 
 
 def test_gae_follows_each_player_chain():
@@ -244,3 +244,34 @@ def test_faction_experiments_train_and_reload(tmp_path):
     train(cfg, tmp_path)
     model, loaded_cfg = load(tmp_path / "latest.pt")
     assert loaded_cfg.faction_heads and len(model.value) == len(FACTIONS)
+
+
+def test_faction_nets_share_no_parameters():
+    # ogni riga passa solo dalla rete della sua fazione: in avanti e all'indietro
+    torch.manual_seed(0)
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    g = new_game(map_json, cards_json, 0)
+    model = FactionNets([make_policy(g, hidden=16) for _ in FACTIONS])
+    obs = [g.observe(player_of(f, 0)) for f in range(len(FACTIONS))]
+    clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
+    global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
+    mask = torch.ones(len(obs), g.action_space_size, dtype=torch.bool)
+    for f, net in enumerate(model.nets):
+        logits, value = net(clearings[f:f + 1], global_[f:f + 1], mask[f:f + 1])
+        out = model(clearings, global_, mask)
+        assert torch.allclose(out[0][f], logits[0]) and torch.allclose(out[1][f], value[0])
+    model.zero_grad()
+    logits, value = model(clearings[:1], global_[:1], mask[:1])  # solo la Marquise
+    (logits.sum() + value.sum()).backward()
+    assert all(p.grad is not None for p in model.nets[0].parameters())
+    assert all(p.grad is None for p in model.nets[1].parameters())
+
+
+def test_faction_nets_train_against_snapshots_and_reload(tmp_path):
+    # league senza Random/Greedy: dalla seconda iterazione il learner gioca contro uno snapshot
+    cfg = Config(envs=2, steps=8, iterations=2, minibatches=2, epochs=1, hidden=16, eval_every=1, eval_games=1,
+                 max_decisions=50, faction_nets=True, league=1.0, fixed_share=0.0, snapshot_every=1)
+    train(cfg, tmp_path)
+    model, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg.faction_nets and isinstance(model, FactionNets) and len(model.nets) == len(FACTIONS)
