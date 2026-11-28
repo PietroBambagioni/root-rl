@@ -293,6 +293,8 @@ def test_two_vagabonds_are_projected_with_their_ruin_items():
         assert all(s["vagabond"][v]["relationships"][other] is None for s in states)
         assert len({s["vagabond"][v]["pawn"] for s in states}) > 1
     assert any(i.endswith(":ruin") for s in states for v in (first, second) for i in s["vagabond"][v]["items"])
+    # Law V.4.2: il Vagrant istiga il Ronin contro la Marchesa, il gioco la rende Ostile al Vagrant
+    assert r["truncated"] == {"seq": 41620, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
 
 
 REVOLT_LOG = COALITION_LOG.parent / "d48b48e4-94e2-4b5c-99ce-c3d1cc1aef52.jsonl"
@@ -317,3 +319,52 @@ def test_ruin_flag_goes_to_the_first_copies_of_its_type():
     # Law 9.7.3: conta quanti oggetti "R" per tipo, non quale copia (come `replay.rs`)
     items = ["boot", "boot:exhausted:ruin", "sword:ruin", "sword:damaged"]
     assert canonical_items(items) == ["boot:exhausted", "boot:ruin", "sword:damaged", "sword:ruin"]
+
+
+INSTIGATE_SELF_LOG = VAGABOND_LOG.parent / "dd33f6c1-bf11-40b3-9c1e-fbaef5df5f36.jsonl"
+
+
+@pytest.mark.skipif(not INSTIGATE_SELF_LOG.exists(), reason="log solo in locale")
+def test_battle_dice_and_roll_counts_come_from_the_log():
+    # Law 4.3.3: i dadi di ogni battaglia (Log.Roll, il più alto prima) e i tiri fatti fino a ogni
+    # punto di controllo: la battaglia a vuoto [0, 0] (seq 29204) prima di quella istigata [2, 2]
+    r = convert(INSTIGATE_SELF_LOG)
+    assert all(0 <= lo <= hi <= 3 for hi, lo in r["dice"])
+    at = {c["seq"]: c["state"]["rolls"] for c in r["checkpoints"]}
+    assert r["dice"][at[29292] - 1] == [0, 0] and r["dice"][at[29696] - 1] == [2, 2]
+    assert at[29696] == at[29292] + 1
+    rolls = [c["state"]["rolls"] for c in r["checkpoints"]]
+    assert rolls == sorted(rolls) and rolls[-1] <= len(r["dice"])
+
+
+HIDEOUT_LOG = VAGABOND_LOG.parent / "03185af9-e3ba-462f-84f3-54d5d7568772.jsonl"
+
+
+@pytest.mark.skipif(not HIDEOUT_LOG.exists(), reason="log solo in locale")
+def test_hideout_repairing_more_than_three_items_truncates():
+    # Law V.3.2: il Nascondiglio del Ranger ripara tre oggetti, il gioco quattro (seq 15532)
+    r = convert(HIDEOUT_LOG)
+    assert r["truncated"] == {"seq": 15532, "reason": "Nascondiglio con più di tre riparazioni (Law V.3.2)"}
+
+
+ARBITER_LOG = COALITION_LOG.parent / "2426b950-8b64-481b-8f6a-ce97bb64704e.jsonl"
+
+
+@pytest.mark.skipif(not ARBITER_LOG.exists(), reason="log solo in locale")
+def test_arbiter_with_exhausted_swords_truncates():
+    # Law V.5.2: l'Arbitro aggiunge tutte le S integre, il gioco solo quelle scoperte (qui 0 su 2)
+    r = convert(ARBITER_LOG)
+    assert r["truncated"]["reason"] == "Arbitro con S esauste, che il gioco non conta (Law V.5.2)"
+    assert 8155 < r["truncated"]["seq"] < 8460
+
+
+MID_BATTLE_LOGS = [VAGABOND_LOG.parent.parent / "oracle_logs_alliance" / f for f in (
+    "159c83d6-0128-4c16-beb7-7242990f4850.jsonl", "4ca301d2-deec-4498-9f87-fd140b1168f0.jsonl")]
+
+
+@pytest.mark.skipif(not all(p.exists() for p in MID_BATTLE_LOGS), reason="log solo in locale")
+def test_no_checkpoint_between_the_roll_and_the_end_of_the_battle():
+    # Law 4.3.3: colpi simultanei, il gioco chiede quale pezzo togliere a metà (26112); e una
+    # richiesta di carte dopo il tiro (23932) il motore la raggiunge anche con un'altra battaglia
+    for log, seq in zip(MID_BATTLE_LOGS, (26112, 23932)):
+        assert seq not in [c["seq"] for c in convert(log)["checkpoints"]]

@@ -9,7 +9,9 @@ successiva; se non le trova, è una differenza di regole.
 Il caso: l'ordine iniziale del mazzo viene dal log; dopo un rimescolamento (sequenza `Refill`) il
 gioco non manda l'ordine vero (le carte entrano nel mazzo in posizioni 0, 1, ... ma si pescano in
 un altro ordine), quindi lo si ricostruisce dalle carte che escono dal mazzo dopo, più le restanti
-in un ordine qualsiasi. I dadi li prova tutti il motore (sono pochi e la proiezione li distingue).
+in un ordine qualsiasi. I dadi di ogni battaglia vengono dal log (`Log.Roll`, Law 4.3.3), e ogni
+punto di controllo conta i tiri fatti fin lì: così il motore non può saltare una battaglia che non
+cambia nulla di visibile né inventarsi un tiro.
 
 Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tronca (`truncated`):
 - rimescolamento alla pesca successiva invece che appena il mazzo è vuoto (Law 2.1), quando nel
@@ -21,7 +23,10 @@ Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tro
 - battaglia istigata dal Vagrant fra altri due giocatori: il gioco conta come tolti dal Vagrant
   anche i guerrieri (Ostilità e Infamia), la Law V.4.2 solo edifici e segnalini;
 - rivolta dell'Alleanza nella radura del Vagabondo: per la Law 9.2.3.I danneggia tre oggetti, il
-  gioco a volte non lo chiede (dopo gli Ospedali da campo della Marquise).
+  gioco a volte non lo chiede (dopo gli Ospedali da campo della Marquise);
+- Nascondiglio del Ranger: il gioco ripara più dei tre oggetti della Law V.3.2;
+- Arbitro arruolato: il gioco aggiunge ai colpi del difensore solo le S scoperte, la Law V.5.2 tutte
+  quelle integre.
 
 Punti dell'Alleanza: il gioco digitale dà per la n-esima simpatia i punti della casella n-1 della
 plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Il
@@ -51,10 +56,17 @@ VIZIER = "root.eyrie.loyalvizier"
 NUMBER_TO_MOVE = "tuber.canis.actions.MovePiece.NumberToMove"
 DECREE_MOVE = "EyrieDynastiesDaylightAction_Move"
 DISCARD_ITEMS = "tuber.canis.actions.VagabondActions.DiscardItems"
-# Law 4.3.3: colpi simultanei; qui il gioco non ha ancora tolto i guerrieri nemici, il motore sì
+# Law 4.3.3: colpi simultanei; qui il gioco non ha ancora tolto i guerrieri nemici, il motore sì.
+# Più in generale, dopo il tiro e fino alla fine della battaglia non si prendono punti di controllo
+# (`rolled`): l'ordine dei colpi è diverso e una richiesta lì si raggiunge anche con un'altra
+# battaglia; il risultato si confronta al punto successivo
 VAGABOND_DAMAGE = "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections"
 # Law V.4.2: log dell'Instigate (attaccante e difensore) e della nuova Ostilità
 INSTIGATE_LOG = "log.vagabond.vagrant.ability"
+# Law V.5.2: log dell'Arbitro arruolato dal difensore
+ARBITER_LOG = "log.vagabond.arbiter.ability"
+# Law V.3.2: oggetti che il Nascondiglio ripara
+HIDEOUT_REPAIRS = 3
 # Law 6.2.3: il gioco li chiede prima del danno al Vagabondo per la rivolta (Law 9.2.3.I)
 FIELD_HOSPITAL = "FieldHospitalSelection"
 HOSTILE_LOG = "Log.Relationship.Hostile"
@@ -263,6 +275,16 @@ def ruin_items(s: State, root: str, per_ruin: int) -> list[str] | None:
     return out
 
 
+def battle_roll(msg: dict[str, Any]) -> list[int] | None:
+    """Law 4.3.3: i due dadi di un `Log.Roll`, il più alto prima (None se il log è un altro)."""
+    log = msg["value"].get("effectMessage", {}).get("value", {}).get("log", {})
+    for a in log.get("attributes", []):
+        if a["name"] == 600004 and a["value"].get("id") == "Log.Roll":
+            dice = a["value"]["textVars"]["varMap"]
+            return sorted([int(dice["[X]"]), int(dice["[X2]"])], reverse=True)
+    return None
+
+
 def base_clearings(proj: dict[str, Any]) -> set[int]:
     """Radure con una base dell'Alleanza (Law 8.1.1)."""
     return {i for i, c in enumerate(proj["board"]) if any(b[0].startswith("Base(") for b in c["buildings"])}
@@ -273,7 +295,7 @@ def convert(path: Path) -> dict[str, Any]:
     root = ""
     refills: list[list[str]] = []
     checkpoints: list[dict[str, Any]] = []
-    out: dict[str, Any] = {"game": path.stem, "winner": None, "truncated": None}
+    out: dict[str, Any] = {"game": path.stem, "winner": None, "truncated": None, "dice": []}
     deck = discard = ""
     emptied: list[str] | None = None  # scarti quando il mazzo si è svuotato (Law 2.1)
     decree_move = cancel_counts = False
@@ -281,6 +303,8 @@ def convert(path: Path) -> dict[str, Any]:
     instigated = False  # battaglia istigata dal Vagrant fra altri due giocatori (Law V.4.2)
     revolt_bases: set[int] | None = None  # basi a inizio rivolta (Law 8.4.1)
     damage_due = False  # il Vagabondo deve danneggiare tre oggetti dopo la rivolta (Law 9.2.3.I)
+    hideout: int | None = None  # riparazioni del Nascondiglio in corso (Law V.3.2)
+    rolled = False  # battaglia fra il tiro e la fine (Law 4.3.3)
     bonus = 0  # punti della Law in più per l'Alleanza (vedi `sympathy_bonus`)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
 
@@ -296,6 +320,7 @@ def convert(path: Path) -> dict[str, Any]:
     def checkpoint(seq: int) -> bool:
         """Registra lo stato; True se per la Law l'Alleanza ha appena vinto (Law 3.1)."""
         proj = project(state, root)
+        proj["rolls"] = len(out["dice"])
         if bonus:
             a = out["factions"].index("Alliance")
             proj["vp"][a] += bonus
@@ -334,7 +359,7 @@ def convert(path: Path) -> dict[str, Any]:
             elif damage_due and not prompt.endswith(FIELD_HOSPITAL):
                 out["truncated"] = {"seq": seq, "reason": "rivolta nella radura del Vagabondo senza danni (Law 9.2.3.I)"}
                 break
-            if prompt != VAGABOND_DAMAGE and checkpoint(seq):
+            if prompt != VAGABOND_DAMAGE and not rolled and checkpoint(seq):
                 break
             eyrie = any(a["name"] == 500011 and a["value"] == "EyrieDynasties" for a in req.get("attributes", []))
             if prompt != NUMBER_TO_MOVE and not prompt.endswith("SelectDestination"):
@@ -371,15 +396,35 @@ def convert(path: Path) -> dict[str, Any]:
                 deck, discard = _child(state, root, "Deck"), _child(state, root, "Discard")
             continue
         if msg["name"] == "EffectPlayed":
+            roll = battle_roll(msg)
+            if roll is not None:
+                out["dice"].append(roll)
             text = json.dumps(msg["value"])
             if INSTIGATE_LOG in text:
-                # i nomi delle due fazioni in battaglia: se c'è il Vagrant, toglie lui i pezzi
-                instigated = "vagabondWith" not in text
+                # i personaggi delle due fazioni in battaglia: se c'è il Vagrant, toglie lui i
+                # pezzi (con due Vagabondi può istigare l'altro)
+                instigated = "root.vagabond.vagrant" not in text
             elif instigated and HOSTILE_LOG in text:
                 out["truncated"] = {"seq": seq, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
                 break
+            elif ARBITER_LOG in text:
+                arbiter = next(v for v in project(state, root)["vagabond"] if v and v["character"] == "Arbiter")
+                if any(i.startswith("sword:exhausted") for i in arbiter["items"]):
+                    out["truncated"] = {"seq": seq, "reason": "Arbitro con S esauste, che il gioco non conta (Law V.5.2)"}
+                    break
+            elif "Log.Hideout" in text:
+                hideout = None
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "Hideout":
+            hideout = 0
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "Repair" and hideout is not None:
+            hideout += 1
+            if hideout > HIDEOUT_REPAIRS:
+                out["truncated"] = {"seq": seq, "reason": "Nascondiglio con più di tre riparazioni (Law V.3.2)"}
+                break
+        if msg["name"] == "StartSequence" and msg["value"].get("name") == "BattleFight":
+            rolled = True
         if msg["name"] == "StartSequence" and msg["value"].get("name") == "BattleResolved":
-            instigated = False
+            instigated = rolled = False
         if msg["name"] == "StartSequence" and msg["value"].get("name") == "Revolt":
             revolt_bases = base_clearings(project(state, root))
         if msg["name"] == "StopSequence" and msg["value"].get("name") == "Revolt" and revolt_bases is not None:
