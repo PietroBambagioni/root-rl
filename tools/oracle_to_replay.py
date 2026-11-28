@@ -15,7 +15,9 @@ Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tro
 - rimescolamento alla pesca successiva invece che appena il mazzo è vuoto (Law 2.1), quando nel
   frattempo sono cambiati gli scarti: da lì le pescate non si possono più confrontare;
 - "Cancel" dell'Eyrie sul numero di guerrieri di una carta Muovi del Decreto: per il gioco la carta
-  è risolta senza muovere, per la Law 7.5.2 no.
+  è risolta senza muovere, per la Law 7.5.2 no;
+- scarto degli oggetti oltre il limite del Vagabondo: il gioco chiede quanti ne servono (Law 9.6.4)
+  ma accetta dall'IA una scelta più corta.
 
 Punti dell'Alleanza: il gioco digitale dà per la n-esima simpatia i punti della casella n-1 della
 plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Il
@@ -33,11 +35,16 @@ from typing import Any
 
 from oracle_replay import State, _state_value, apply_in_place, flatten
 
-FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie", "WoodlandAlliance": "Alliance"}
+FACTIONS = {"MarquiseDeCat": "Marquise", "EyrieDynasties": "Eyrie", "WoodlandAlliance": "Alliance",
+            "Vagabond": "Vagabond"}
+# Law 9.2.9: nel gioco il marcatore vale 0 nella casella Ostile e 1-4 sul tracciato
+# (1 = Indifferente, 4 = Alleato); il motore conta il tracciato da 0
+RELATIONSHIP_TRACK = range(1, 5)
 DECREE = ["RecruitDecree", "MoveDecree", "BattleDecree", "BuildDecree"]
 VIZIER = "root.eyrie.loyalvizier"
 NUMBER_TO_MOVE = "tuber.canis.actions.MovePiece.NumberToMove"
 DECREE_MOVE = "EyrieDynastiesDaylightAction_Move"
+DISCARD_ITEMS = "tuber.canis.actions.VagabondActions.DiscardItems"
 # Law 8.4.2.III: punti delle caselle Simpatia (plancia) e quelli che dà il gioco digitale (dai
 # log; la decima casella non si è mai vista)
 SYMPATHY_VP_LAW = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]
@@ -139,6 +146,7 @@ def project(s: State, root: str) -> dict[str, Any]:
         for p in players
     ]
     return {
+        "vagabond": [vagabond(s, root, p, players) if s[p].attrs[500011] == "Vagabond" else None for p in players],
         "vp": [int(s[p].attrs.get(500017, 0)) for p in players],
         "hands": [kinds(_child(s, p, "Hand")) for p in players],
         "board": board,
@@ -154,6 +162,68 @@ def project(s: State, root: str) -> dict[str, Any]:
     }
 
 
+def vagabond(s: State, root: str, player: str, players: list[str]) -> dict[str, Any]:
+    """Law 9.2: personaggio, pedina (nodo: radura, o 12+ per le foreste), oggetti come
+    `tipo[:damaged][:exhausted]` (Satchel e tracciati insieme), relazioni per seggio (0-3 sul
+    tracciato, -1 = Ostile),
+    missioni scoperte e completate."""
+    def kinds(eid: str) -> list[str]:
+        return sorted(s[c].attrs[10020] for c in s[eid].children)
+
+    active = _children(s, _child(s, player, "ActiveCardArea"))
+    pawn = next((int(s[e.parent].attrs[500002]) for e in s.values()
+                 if e.attrs.get(500009) == "Pawn" and e.attrs.get(500011) == "Vagabond"
+                 and s[e.parent].attrs.get(500000) in ("Clearing", "Forest")), None)
+    items = []
+    for area in s[player].children:
+        if s[area].name == "ItemArea":
+            continue  # oggetti fabbricati come gli altri giocatori (`player_items`)
+        for c in _children(s, area, "TuberItem"):
+            flags = s[c].attrs.get(500013) or []
+            items.append(s[c].attrs[500005].lower() + ":damaged" * ("Damaged" in flags)
+                         + ":exhausted" * ("Exhausted" in flags))
+    markers = {s[m].attrs[500011]: s[m].attrs.get(500033) for m in _children(s, _child(s, player, "TokensArea"), "RelationshipMarker")}
+    relationships = []
+    for p in players:
+        if p == player:
+            relationships.append(None)
+            continue
+        value = markers[s[p].attrs[500011]]
+        relationships.append(value - 1 if value in RELATIONSHIP_TRACK else -1)
+    return {
+        "character": s[active[0]].attrs[10020] if active else None,
+        "pawn": pawn,
+        "items": sorted(items),
+        "relationships": relationships,
+        "quests": kinds(_child(s, root, "AvailableQuests")),
+        "completed": kinds(_child(s, player, "QuestDiscard")),
+    }
+
+
+def quest_setup(s: State, root: str) -> list[str] | None:
+    """Law 9.3.3: le tre missioni scoperte, poi il mazzo nell'ordine di pesca."""
+    face_up = [s[c].attrs[10020] for c in s[_child(s, root, "AvailableQuests")].children]
+    if len(face_up) < 3:
+        return None
+    return face_up + [s[c].attrs[10020] for c in s[_child(s, root, "QuestsDeck")].children]
+
+
+def ruin_items(s: State, root: str) -> list[str] | None:
+    """Law 9.3.4: l'oggetto sotto ogni rovina, in ordine di radura (None finché manca)."""
+    plan = _child(s, root, "Board")
+    nodes = sorted((c for c in _children(s, plan) if s[c].attrs.get(500000) == "Clearing"),
+                   key=lambda c: int(s[c].attrs[500002]))
+    out = []
+    for node in nodes:
+        for ruin in s[node].children:
+            if s[ruin].attrs.get(500008) == "Ruin":
+                items = _children(s, ruin, "TuberItem")
+                if not items:
+                    return None
+                out += [s[i].attrs[500005].lower() for i in items]
+    return out
+
+
 def convert(path: Path) -> dict[str, Any]:
     state: State | None = None
     root = ""
@@ -163,6 +233,7 @@ def convert(path: Path) -> dict[str, Any]:
     deck = discard = ""
     emptied: list[str] | None = None  # scarti quando il mazzo si è svuotato (Law 2.1)
     decree_move = cancel_counts = False
+    discard_items = 0  # oggetti che il gioco chiede di scartare (Law 9.6.4)
     bonus = 0  # punti della Law in più per l'Alleanza (vedi `sympathy_bonus`)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
 
@@ -184,6 +255,12 @@ def convert(path: Path) -> dict[str, Any]:
             if proj["vp"][a] >= WINNING_VP > proj["vp"][a] - bonus:
                 out["winner"] = a
                 out["truncated"] = {"seq": seq, "reason": "l'Alleanza arriva a 30 con i punti Simpatia della Law"}
+        if "Vagabond" in out["factions"]:
+            # il caso del setup del Vagabondo, appena il gioco l'ha preparato
+            if out.get("quests") is None:
+                out["quests"] = quest_setup(state, root)
+            if out.get("ruin_items") is None:
+                out["ruin_items"] = ruin_items(state, root)
         if not checkpoints or checkpoints[-1]["state"] != proj:
             checkpoints.append({"seq": seq, "state": proj})
         return out["truncated"] is not None
@@ -204,6 +281,16 @@ def convert(path: Path) -> dict[str, Any]:
             if prompt != NUMBER_TO_MOVE and not prompt.endswith("SelectDestination"):
                 decree_move = prompt.endswith(DECREE_MOVE)
             cancel_counts = prompt == NUMBER_TO_MOVE and eyrie and decree_move
+            discard_items = 0
+            if prompt == DISCARD_ITEMS:
+                (target,) = (t for ts in req["targetMap"].values() for t in ts)
+                discard_items = target["minimumToSelect"]
+            continue
+        if "response" in row and discard_items:
+            (chosen,) = row["response"]["msg"]["value"]["selection"]["targetResponses"]
+            if len(chosen["entityList"]) < discard_items:
+                out["truncated"] = {"seq": seq, "reason": "il gioco accetta meno oggetti scartati del dovuto (Law 9.6.4)"}
+                break
             continue
         if "response" in row and cancel_counts:
             cancel_counts = False

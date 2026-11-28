@@ -87,6 +87,60 @@ def test_alliance_pieces_supporters_and_officers_are_projected():
     assert p["eyrie"] == [None, None]
 
 
+def vagabond_table():
+    """Il tavolo piccolo con un Vagabondo (il Ladro) in una foresta."""
+    e = tiny_table()
+    e["root"].children += ["vb", "forest", "avail", "qdeck"]
+    e["board"].children.append("forest")
+    e["forest"] = Entity("BoardNode_12", "board", {500000: "Forest", 500002: "12"}, ["pawn"])
+    e["pawn"] = Entity("Vagabond", "forest", {500009: "Pawn", 500011: "Vagabond"})
+    e["avail"] = Entity("AvailableQuests", "root", children=["q1"])
+    e["q1"] = Entity("Playable", "avail", {10020: "fox_quest_errand"})
+    e["qdeck"] = Entity("QuestsDeck", "root")
+    e["vb"] = Entity("VagabondPlayer", "root", {500011: "Vagabond", 500017: 2},
+                     ["vhand", "vitems", "vpersist", "tokens", "satchel", "tea", "active", "done"])
+    e["vhand"] = Entity("Hand", "vb")
+    e["vitems"] = Entity("ItemArea", "vb")
+    e["vpersist"] = Entity("PersistentArea", "vb")
+    e["tokens"] = Entity("TokensArea", "vb", children=["rel"])
+    e["rel"] = Entity("RelationshipMarker", "tokens", {500033: 3, 500011: "MarquiseDeCat"})
+    e["satchel"] = Entity("Satchel", "vb", children=["i1", "i2", "i3"])
+    e["i1"] = Entity("TuberItem", "satchel", {500005: "Torch", 500013: ["Exhausted"]})
+    e["i2"] = Entity("TuberItem", "satchel", {500005: "Sword", 500013: ["Exhausted", "Damaged"]})
+    e["i3"] = Entity("TuberItem", "satchel", {500005: "Boot", 500013: ["Damaged"]})
+    e["tea"] = Entity("TeaArea", "vb", children=["i4"])
+    e["i4"] = Entity("TuberItem", "tea", {500005: "TeaPot", 500013: []})
+    e["active"] = Entity("ActiveCardArea", "vb", children=["ch"])
+    e["ch"] = Entity("Playable", "active", {10020: "Thief"})
+    e["done"] = Entity("QuestDiscard", "vb", children=["q2"])
+    e["q2"] = Entity("Playable", "done", {10020: "bunny_quest_errand"})
+    return e
+
+
+def test_vagabond_pawn_items_relationships_and_quests_are_projected():
+    # Law 9.2.5-9.2.9: personaggio, pedina (in una foresta: nodo 12+), oggetti per tipo e stato,
+    # relazioni (0-3 sul tracciato), missioni scoperte e completate
+    p = project(vagabond_table(), "root")
+    assert p["vagabond"] == [None, {
+        "character": "Thief",
+        "pawn": 12,
+        "items": ["boot:damaged", "sword:damaged:exhausted", "teapot", "torch:exhausted"],
+        "relationships": [2, None],  # nel gioco 3: la casella Indifferente vale 1
+        "quests": ["fox_quest_errand"],
+        "completed": ["bunny_quest_errand"],
+    }]
+    # la pedina non è un pezzo della radura
+    assert p["board"][0]["warriors"] == [1, 0]
+    assert project(tiny_table(), "root")["vagabond"] == [None]
+
+
+def test_hostile_relationship_is_minus_one():
+    # Law 9.2.9.III: la casella Ostile vale 0 nel gioco
+    e = vagabond_table()
+    e["rel"].attrs[500033] = 0
+    assert project(e, "root")["vagabond"][1]["relationships"] == [-1, None]
+
+
 @pytest.mark.skipif(not LOG.exists(), reason="log dell'oracolo solo in locale")
 def test_converts_a_logged_game():
     r = convert(LOG)
@@ -123,6 +177,17 @@ def test_late_refill_with_other_discards_truncates():
     # Law 2.1: il motore rimescola appena il mazzo è vuoto, il gioco alla pesca successiva
     r = convert(LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl")
     assert r["truncated"]["seq"] == 24816 and r["refills"] == []
+
+
+VAGABOND_LOG = LOG.parent.parent / "oracle_logs_vagabond/12aef9fc-73f0-44ed-b02b-57f31f305cb6.jsonl"
+
+
+@pytest.mark.skipif(not VAGABOND_LOG.exists(), reason="log solo in locale")
+def test_short_item_discard_truncates():
+    # Law 9.6.4: tre oggetti oltre il limite, l'IA del gioco ne scarta uno (seq 29616)
+    r = convert(VAGABOND_LOG)
+    assert r["truncated"]["seq"] == 29616
+    assert r["quests"][:3] and len(r["quests"]) == 15 and len(r["ruin_items"]) == 4
 
 
 def test_sympathy_bonus_is_law_minus_digital_track():
