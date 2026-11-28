@@ -592,6 +592,10 @@ pub(crate) enum Step {
     VagabondInstigate {
         player: usize,
     },
+    /// Law 9.7.3: con due Vagabondi, quale oggetto prendere dalla rovina esplorata (o nessuno).
+    VagabondExplore {
+        player: usize,
+    },
     /// Law V.4.2: chi deve difendersi (anche il Vagrant).
     VagabondInstigateDefender {
         player: usize,
@@ -739,7 +743,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 104;
+    pub(crate) const KINDS: usize = 105;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -850,6 +854,7 @@ impl Step {
             Step::VagabondInstigate { .. } => (101, [None, None]),
             Step::VagabondInstigateDefender { .. } => (102, [None, None]),
             Step::VagabondOrder { .. } => (103, [None, None]),
+            Step::VagabondExplore { .. } => (104, [None, None]),
         }
     }
 }
@@ -1592,6 +1597,10 @@ impl GameState {
                 self.take_aid_item(player, target, item);
             }
             (Some(Step::VagabondAidTake { .. }), Action::Pass) => {}
+            (Some(Step::VagabondExplore { player }), Action::Item(item, state)) => {
+                self.take_ruin_item(player, item, state);
+            }
+            (Some(Step::VagabondExplore { .. }), Action::Pass) => {}
             (Some(Step::VagabondStrike { player }), Action::Player(target)) => {
                 self.strike(player, target);
             }
@@ -2627,6 +2636,17 @@ impl GameState {
                             question: Question::Item(
                                 items.iter().map(|&(i, s, _)| (i, s)).collect(),
                             ),
+                        };
+                    }
+                }
+                Step::VagabondExplore { player } => {
+                    let items = self.explore_options(player);
+                    if items.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::OptionalItem(items),
                         };
                     }
                 }

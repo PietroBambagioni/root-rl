@@ -548,15 +548,49 @@ impl GameState {
     }
 
     /// Law 9.5.3: esaurisce una F, prende l'oggetto della rovina e segna un punto; l'ultimo
-    /// oggetto toglie la rovina.
+    /// oggetto toglie la rovina. Law 9.7.3: con due Vagabondi l'oggetto si sceglie.
     pub(crate) fn explore(&mut self, player: usize) {
+        self.vagabond_mut(player).exhaust(Item::Torch);
+        if self.vagabonds().len() > 1 {
+            self.stack.push(Step::VagabondExplore { player });
+            return;
+        }
         let c = self.pawn(player);
-        let Some(item) = self.board[c].ruin_items.pop() else {
+        let Some(&item) = self.board[c].ruin_items.last() else {
             unreachable!("Esplorazione senza rovina");
         };
-        let v = self.vagabond_mut(player);
-        v.exhaust(Item::Torch);
-        v.add_item(item, ItemState::READY);
+        self.take_ruin_item(player, item, ItemState::READY);
+    }
+
+    /// Law 9.7.3: gli oggetti della rovina che si possono prendere, cioè di un tipo di cui non
+    /// si ha già un oggetto "R" sulla plancia.
+    pub(crate) fn explore_options(&self, player: usize) -> Vec<(Item, ItemState)> {
+        let v = self.vagabond(player);
+        let ruin = ItemState {
+            ruin: true,
+            ..ItemState::READY
+        };
+        let mut options: Vec<(Item, ItemState)> = Vec::new();
+        for &item in &self.board[self.pawn(player)].ruin_items {
+            let owned = ItemState::STATES
+                .iter()
+                .any(|&s| s.ruin && v.item_count(item, s) > 0);
+            if !owned && !options.contains(&(item, ruin)) {
+                options.push((item, ruin));
+            }
+        }
+        options
+    }
+
+    /// Law 9.5.3: toglie l'oggetto dalla rovina della pedina, lo dà al Vagabondo e segna un
+    /// punto; l'ultimo oggetto toglie la rovina.
+    pub(crate) fn take_ruin_item(&mut self, player: usize, item: Item, state: ItemState) {
+        let c = self.pawn(player);
+        let Some(i) = self.board[c].ruin_items.iter().rposition(|&r| r == item) else {
+            unreachable!("oggetto non nella rovina");
+        };
+        self.board[c].ruin_items.remove(i);
+        self.vagabond_mut(player).add_item(item, state);
         self.score(player, 1);
         if self.board[c].ruin_items.is_empty() {
             self.board[c].ruin = false;
@@ -1244,6 +1278,72 @@ mod tests {
         for c in ruins {
             assert_eq!(g.board()[c].ruin_items.len(), 2);
         }
+    }
+
+    /// Oggetto "R" scoperto e integro preso da una rovina (Law 9.7.3).
+    const RUIN: ItemState = ItemState::STATES[4];
+
+    fn item_options(g: &GameState) -> Vec<(Item, ItemState)> {
+        match g.pending() {
+            Pending::Decision {
+                question: Question::OptionalItem(items),
+                ..
+            } => items.clone(),
+            other => panic!("non si sceglie un oggetto: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn with_two_vagabonds_explore_chooses_one_of_the_ruin_items() {
+        // Law 9.7.3: chi esplora una rovina con due oggetti li guarda e ne prende uno a scelta;
+        // con due Esplorazioni li prende entrambi. Sotto la rovina in 3: stivali e sacca
+        let mut g = daylight(two_vagabonds(), 3);
+        set(&mut g, Item::Torch, READY, 2);
+        assert_eq!(g.board()[3].ruin_items, vec![Item::Boot, Item::Sack]);
+        let vp = g.vp(2);
+        press(&mut g, Button::Explore);
+        assert_eq!(
+            item_options(&g),
+            vec![(Item::Boot, RUIN), (Item::Sack, RUIN)]
+        );
+        g.apply(Action::Item(Item::Sack, RUIN)).unwrap();
+        assert_eq!(g.vagabond(2).item_count(Item::Sack, RUIN), 1);
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+        assert_eq!(g.vp(2), vp + 1);
+        assert_eq!(g.board()[3].ruin_items, vec![Item::Boot]);
+        assert!(g.board()[3].ruin);
+        // gli stivali del Ranger non sono "R": si possono prendere quelli della rovina
+        press(&mut g, Button::Explore);
+        assert_eq!(item_options(&g), vec![(Item::Boot, RUIN)]);
+        g.apply(Action::Item(Item::Boot, RUIN)).unwrap();
+        assert_eq!(g.vp(2), vp + 2);
+        assert!(!g.board()[3].ruin);
+        assert!(g.board()[3].ruin_items.is_empty());
+    }
+
+    #[test]
+    fn a_vagabond_cannot_take_an_r_item_of_a_type_it_already_has() {
+        // Law 9.7.3: niente oggetto "R" dello stesso tipo di uno "R" sulla plancia (in ogni
+        // stato); chi esplora e non prende nulla non segna, ma la F resta esaurita
+        let mut g = daylight(two_vagabonds(), 3);
+        set(&mut g, Item::Sack, ItemState::STATES[7], 1);
+        let vp = g.vp(2);
+        press(&mut g, Button::Explore);
+        assert_eq!(item_options(&g), vec![(Item::Boot, RUIN)]);
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.vp(2), vp);
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+        assert_eq!(g.board()[3].ruin_items, vec![Item::Boot, Item::Sack]);
+        // con entrambi i tipi già presi non c'è nulla da scegliere
+        let mut g = two_vagabonds();
+        set(&mut g, Item::Sack, RUIN, 1);
+        set(&mut g, Item::Boot, RUIN, 1);
+        let mut g = daylight(g, 3);
+        press(&mut g, Button::Explore);
+        buttons(&g);
+        assert_eq!(g.vp(2), vp);
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+        assert_eq!(g.board()[3].ruin_items, vec![Item::Boot, Item::Sack]);
     }
 
     #[test]
