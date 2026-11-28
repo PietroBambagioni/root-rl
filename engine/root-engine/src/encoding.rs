@@ -553,7 +553,7 @@ impl GameState {
                 },
             ) => [Some(*attacker), Some(*defender)],
             Some(Step::RemovePieces { dealer, taker, .. }) => [Some(*dealer), Some(*taker)],
-            Some(Step::StealCard { player, from }) => [Some(*player), Some(*from)],
+            Some(Step::StealCard { player, from, .. }) => [Some(*player), Some(*from)],
             Some(Step::Outrage {
                 player, alliance, ..
             }) => [Some(*player), Some(*alliance)],

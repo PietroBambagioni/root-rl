@@ -151,11 +151,13 @@ pub enum Button {
     QuestScore,
     /// ...o due carte.
     QuestDraw,
+    /// Law 9.5.9: azione speciale del personaggio del Vagabondo.
+    Special,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 29] = [
+    pub const ALL: [Button; 30] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -185,6 +187,7 @@ impl Button {
         Button::Quest,
         Button::QuestScore,
         Button::QuestDraw,
+        Button::Special,
     ];
     pub const COUNT: usize = Button::ALL.len();
 }
@@ -554,6 +557,14 @@ pub(crate) enum Step {
     VagabondCoalition {
         player: usize,
     },
+    /// Law V.1.2: a chi rubare.
+    VagabondSteal {
+        player: usize,
+    },
+    /// Law V.2.2: quale carta prendere dagli scarti.
+    VagabondDayLabor {
+        player: usize,
+    },
     /// Law 9.2.7: colpi ancora da subire danneggiando oggetti integri.
     VagabondDamage {
         player: usize,
@@ -596,6 +607,8 @@ pub(crate) enum Step {
     StealCard {
         player: usize,
         from: usize,
+        /// Imboscata ai viandanti: la vittima segna un punto (il Furto del Ladro no).
+        scores: bool,
     },
     /// Covo di comando: a inizio Giorno, battaglia facoltativa.
     CommandWarren {
@@ -684,7 +697,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 95;
+    pub(crate) const KINDS: usize = 97;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -786,6 +799,8 @@ impl Step {
             Step::VagabondAllyHits { .. } => (92, [None, None]),
             Step::VagabondAllyCheck { .. } => (93, [None, None]),
             Step::VagabondCoalition { .. } => (94, [None, None]),
+            Step::VagabondSteal { .. } => (95, [None, None]),
+            Step::VagabondDayLabor { .. } => (96, [None, None]),
         }
     }
 }
@@ -1119,7 +1134,9 @@ impl GameState {
             (Some(Step::Daylight), Action::Button(i)) => {
                 let player = self.current;
                 let button = self.daylight_buttons(player)[i];
-                if !matches!(button, Button::EndDaylight | Button::ResolveDecree) {
+                if !matches!(button, Button::EndDaylight | Button::ResolveDecree)
+                    && !self.ends_daylight(player, button)
+                {
                     // finita l'azione si torna al menu del Giorno
                     self.stack.push(Step::Daylight);
                 }
@@ -1161,6 +1178,7 @@ impl GameState {
                         self.vagabond_mut(player).exhaust(Item::Hammer);
                         self.stack.push(Step::VagabondRepair { player });
                     }
+                    Button::Special => self.special_action(player),
                     Button::EndOperations | Button::Organize => {
                         unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
                     }
@@ -1640,7 +1658,24 @@ impl GameState {
                 self.use_birdsong_card(player, button);
             }
             (Some(Step::StandAndDeliver { player }), Action::Player(from)) => {
-                self.stack.push(Step::StealCard { player, from });
+                self.stack.push(Step::StealCard {
+                    player,
+                    from,
+                    scores: true,
+                });
+            }
+            (Some(Step::VagabondSteal { player }), Action::Player(from)) => {
+                self.stack.push(Step::StealCard {
+                    player,
+                    from,
+                    scores: false,
+                });
+            }
+            (Some(Step::VagabondDayLabor { player }), Action::Card(card)) => {
+                self.discard.retain(|&c| c != card);
+                self.players[player].hand.push(card);
+                // la carta era scoperta negli scarti
+                self.reveal(player, &[card], u8::MAX);
             }
             (Some(Step::BetterBurrowBank { player }), Action::Player(other)) => {
                 self.burrow_bank_draw(player, other);
@@ -1894,10 +1929,15 @@ impl GameState {
                 self.resolve_roll(attacker, defender, clearing, dice);
             }
             (Chance::RandomCard { cards }, ChanceOutcome::Index(i)) if i < *cards => {
-                let Some(Step::StealCard { player, from }) = self.stack.pop() else {
+                let Some(Step::StealCard {
+                    player,
+                    from,
+                    scores,
+                }) = self.stack.pop()
+                else {
                     unreachable!("carta a caso in attesa senza il passo StealCard");
                 };
-                self.steal_card(player, from, i);
+                self.steal_card(player, from, i, scores);
             }
             (Chance::SuitMarkers { clearings }, ChanceOutcome::Permutation(perm))
                 if is_permutation(&perm, *clearings) =>
@@ -2309,6 +2349,21 @@ impl GameState {
                 Step::VagabondAllyCheck { player } => {
                     self.stack.pop();
                     self.ally_check(player);
+                }
+                Step::VagabondSteal { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Player(self.steal_targets(player)),
+                    };
+                }
+                Step::VagabondDayLabor { player } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Card {
+                            cards: self.day_labor_cards(player),
+                            optional: false,
+                        },
+                    };
                 }
                 Step::VagabondCoalition { player } => {
                     return Pending::Decision {

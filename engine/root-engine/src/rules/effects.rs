@@ -237,6 +237,7 @@ impl GameState {
                     [only] => self.stack.push(Step::StealCard {
                         player,
                         from: *only,
+                        scores: true,
                     }),
                     _ => self.stack.push(Step::StandAndDeliver { player }),
                 }
@@ -245,14 +246,16 @@ impl GameState {
         }
     }
 
-    /// La carta in posizione `index` passa dalla mano di `from` a quella di `player`; `from`
-    /// segna un punto.
-    pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize) {
+    /// La carta in posizione `index` passa dalla mano di `from` a quella di `player`; se
+    /// `scores`, `from` segna un punto.
+    pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize, scores: bool) {
         let card = self.players[from].hand.remove(index);
         self.players[player].hand.push(card);
         // la vittima sa quale carta ha perso
         self.reveal(player, &[card], 1 << from);
-        self.score(from, 1);
+        if scores {
+            self.score(from, 1);
+        }
     }
 
     pub(crate) fn own_warrior_clearings(&self, player: usize) -> Vec<usize> {

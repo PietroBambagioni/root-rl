@@ -88,6 +88,8 @@ const TRACK_VP: [u32; 3] = [1, 2, 2];
 pub(crate) const ALLIED: u8 = 3;
 /// Law 9.2.9.IIa: punti per ogni Aiuto a un Alleato.
 const ALLY_AID_VP: u32 = 2;
+/// Law V.3.2: oggetti riparati dal Nascondiglio del Ramingo.
+const HIDEOUT_REPAIRS: u8 = 3;
 
 /// Law 9.2.9: relazione con una fazione non Vagabondo, come spazio del tracciato Alleato
 /// (quattro spazi: `Track(0)` è Indifferente, `Track(ALLIED)` è Alleato).
@@ -795,7 +797,86 @@ impl GameState {
         if v.ready(Item::Sword) > 0 && self.can_battle(player) {
             buttons.push(Button::Battle);
         }
+        if self.can_special(player) {
+            buttons.push(Button::Special);
+        }
         buttons
+    }
+
+    /// Law 9.5.9 e appendice V: l'azione speciale del personaggio si può usare? Senza effetto
+    /// (nessuno da derubare, nessuna carta, niente da riparare) non si offre.
+    fn can_special(&self, player: usize) -> bool {
+        let v = self.vagabond(player);
+        v.ready(Item::Torch) > 0
+            && match v.character {
+                Some(Character::Thief) => !self.steal_targets(player).is_empty(),
+                Some(Character::Tinker) => !self.day_labor_cards(player).is_empty(),
+                Some(Character::Ranger) => !v.damaged_slots().is_empty(),
+                _ => false,
+            }
+    }
+
+    /// Law V.1.2: chi ha pezzi nella radura e almeno una carta.
+    pub(crate) fn steal_targets(&self, player: usize) -> Vec<usize> {
+        self.factions_here(player)
+            .into_iter()
+            .filter(|&p| !self.players[p].hand.is_empty())
+            .collect()
+    }
+
+    /// Law V.2.2: carte degli scarti del seme della radura, o uccelli.
+    pub(crate) fn day_labor_cards(&self, player: usize) -> Vec<CardId> {
+        let c = self.pawn(player);
+        if c >= MAX_CLEARINGS {
+            return Vec::new();
+        }
+        let suit = self.map.clearings[c].suit;
+        let mut cards: Vec<CardId> = self
+            .discard
+            .iter()
+            .copied()
+            .filter(|&card| {
+                let s = self.cards.cards[usize::from(card)].suit;
+                s == Suit::Bird || Some(s) == suit
+            })
+            .collect();
+        cards.sort_unstable();
+        cards.dedup();
+        cards
+    }
+
+    /// Law V.3.2: il Nascondiglio chiude il Giorno.
+    pub(crate) fn ends_daylight(&self, player: usize, button: Button) -> bool {
+        button == Button::Special && self.vagabond(player).character == Some(Character::Ranger)
+    }
+
+    /// Law 9.5.9: esaurisce la F e prepara l'azione del personaggio.
+    pub(crate) fn special_action(&mut self, player: usize) {
+        self.vagabond_mut(player).exhaust(Item::Torch);
+        match self.vagabond(player).character {
+            Some(Character::Thief) => match self.steal_targets(player)[..] {
+                [from] => self.stack.push(Step::StealCard {
+                    player,
+                    from,
+                    scores: false,
+                }),
+                _ => self.stack.push(Step::VagabondSteal { player }),
+            },
+            Some(Character::Tinker) => self.stack.push(Step::VagabondDayLabor { player }),
+            Some(Character::Ranger) => {
+                // Law V.3.2: tre oggetti, o quanti sono danneggiati
+                let damaged: u8 = self
+                    .vagabond(player)
+                    .damaged_slots()
+                    .iter()
+                    .map(|&(_, _, n)| n)
+                    .sum();
+                for _ in 0..damaged.min(HIDEOUT_REPAIRS) {
+                    self.stack.push(Step::VagabondRepair { player });
+                }
+            }
+            _ => unreachable!("azione speciale non disponibile"),
+        }
     }
 
     pub(crate) fn ruins(&self) -> usize {
@@ -2083,5 +2164,94 @@ mod tests {
                 winners: vec![1, 3]
             }
         );
+    }
+
+    /// Una carta del mazzo del seme dato (non Dominio), spostata negli scarti.
+    fn discard_one(g: &mut GameState, suit: crate::map::Suit) -> crate::cards::CardId {
+        let i = g
+            .deck
+            .iter()
+            .position(|&c| {
+                let info = &g.cards.cards[usize::from(c)];
+                info.suit == suit && !info.dominance
+            })
+            .unwrap();
+        let card = g.deck.remove(i);
+        g.discard.push(card);
+        card
+    }
+
+    #[test]
+    fn the_thief_steals_a_random_card_without_giving_points() {
+        // Law V.1.2 (Autunno: in 5 guerriero ed edificio della Marquise)
+        let mut g = daylight(set_up(Character::Thief), 5);
+        let cards = g.players[0].hand.len();
+        let vp = g.vp(0);
+        press(&mut g, Button::Special);
+        assert_eq!(g.pending(), &Pending::Chance(Chance::RandomCard { cards }));
+        let stolen = g.players[0].hand[0];
+        g.resolve_chance(ChanceOutcome::Index(0)).unwrap();
+        assert!(g.players[2].hand.contains(&stolen));
+        assert_eq!(g.players[0].hand.len(), cards - 1);
+        assert_eq!(g.vp(0), vp);
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+    }
+
+    #[test]
+    fn the_tinker_takes_a_matching_card_from_the_discard() {
+        // Law V.2.2 (Autunno: 5 è volpe; l'uccello si prende sempre)
+        use crate::map::Suit;
+        let mut g = set_up(Character::Tinker);
+        assert_eq!(g.map().clearings[5].suit, Some(Suit::Fox));
+        discard_one(&mut g, Suit::Rabbit);
+        let fox = discard_one(&mut g, Suit::Fox);
+        let bird = discard_one(&mut g, Suit::Bird);
+        let mut g = daylight(g, 5);
+        press(&mut g, Button::Special);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Card {
+                    cards: vec![fox, bird],
+                    optional: false
+                }
+            }
+        );
+        g.apply(Action::Card(fox)).unwrap();
+        assert!(g.players[2].hand.contains(&fox));
+        assert!(!g.discard.contains(&fox));
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
+    }
+
+    #[test]
+    fn the_ranger_hideout_repairs_three_items_and_ends_daylight() {
+        // Law V.3.2
+        let mut g = set_up(Character::Ranger);
+        let v = g.vagabond_mut(2);
+        for item in [Item::Boot, Item::Crossbow, Item::Sword] {
+            v.damage(item, READY);
+        }
+        let mut g = daylight(g, 5);
+        let days = |g: &GameState| g.stack.iter().filter(|s| **s == Step::Daylight).count();
+        let before = days(&g);
+        press(&mut g, Button::Special);
+        for _ in 0..2 {
+            g.apply(g.legal_actions()[0]).unwrap();
+        }
+        let v = g.vagabond(2);
+        assert!(v.damaged_slots().is_empty());
+        assert_eq!(v.item_count(Item::Torch, EXHAUSTED), 1);
+        // il Giorno è finito: non si torna al suo menu
+        assert_eq!(days(&g), before - 1);
+    }
+
+    #[test]
+    fn the_hideout_needs_a_damaged_item() {
+        let mut g = daylight(set_up(Character::Ranger), 5);
+        assert!(!buttons(&g).contains(&Button::Special));
+        g.vagabond_mut(2).damage(Item::Boot, READY);
+        g.refresh();
+        assert!(buttons(&g).contains(&Button::Special));
     }
 }
