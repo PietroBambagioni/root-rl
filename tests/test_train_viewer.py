@@ -8,7 +8,7 @@ import torch
 
 from rl.baselines import random_bot
 from rl.env import DATA
-from rl.ppo import Config, evaluate, make_policy, new_game, train
+from rl.ppo import FACTIONS, Config, evaluate, make_policy, new_game, train
 from tools.train_viewer import (
     CURVE_METRICS,
     build_viewer,
@@ -26,7 +26,7 @@ def _assert_exact_game_replay(recorded_game: dict) -> None:
     map_json = (DATA / "maps" / f"{map_file}.json").read_text()
     map_info = json.loads(map_json)
     g = new_game(map_json, cards_json, recorded_game["seed"], recorded_game["random_suits"],
-                 recorded_game["first"])
+                 [FACTIONS.index(f) for f in recorded_game["factions"]])
     action_names = g.action_names
 
     assert len(recorded_game["clearing_coords"]) == 12
@@ -116,7 +116,7 @@ def test_train_viewer_end_to_end_curves_and_exact_step_replay(tmp_path: Path) ->
     assert run_data["name"] == "run_seed0"
     assert [m["iteration"] for m in run_data["metrics"]] == [1, 2]
     assert "vs_greedy" in run_data["metrics"][1]
-    assert len(run_data["games"]) == 2  # 1 partita per ciascuno dei 2 seggi
+    assert len(run_data["games"]) == len(FACTIONS)  # 1 partita per ciascuna fazione
 
     for recorded_game in run_data["games"]:
         _assert_exact_game_replay(recorded_game)
@@ -128,7 +128,8 @@ def test_train_viewer_filters_size_and_complete_curves(tmp_path: Path) -> None:
     run_dir = tmp_path / "run_many"
     (run_dir / "games").mkdir(parents=True)
 
-    cfg = Config(envs=1, steps=8, hidden=16, eval_games=1, record_games=1, max_decisions=180, seed=7)
+    cfg = Config(factions="marquise,eyrie", envs=1, steps=8, hidden=16, eval_games=1, record_games=1,
+                 max_decisions=180, seed=7)
     map_json = (DATA / "maps" / "fall.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     model = make_policy(new_game(map_json, cards_json, 0), cfg.hidden)
@@ -295,6 +296,7 @@ def test_train_viewer_mountain_and_lake_exact_replay(tmp_path: Path) -> None:
         torch.manual_seed(0)
         model = make_policy(new_game(map_json, cards_json, 0), 16)
         cfg = Config(
+            factions="marquise,eyrie",
             map_name=map_name,
             hidden=16,
             eval_games=1,

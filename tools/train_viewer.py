@@ -21,7 +21,7 @@ import numpy as np
 import root_rs
 
 from rl.env import DATA
-from rl.ppo import new_game
+from rl.ppo import FACTIONS, new_game
 from vision.board import get_clearing_coords
 
 SUIT_NAMES: tuple[str, str, str] = ("fox", "rabbit", "mouse")
@@ -380,7 +380,7 @@ def replay_recorded_game(game_data: dict[str, Any], name: str, iteration: int) -
     seed = int(game_data["seed"])
     random_suits = bool(game_data.get("random_suits", False))
 
-    g = new_game(map_json, cards_json, seed, random_suits, int(game_data.get("first", 0)))
+    g = new_game(map_json, cards_json, seed, random_suits, [FACTIONS.index(f) for f in game_data["factions"]])
     action_names = g.action_names
     coords = get_clearing_coords(map_name).round(4).tolist()
     paths = [list(p) for p in map_info.get("paths", [])]

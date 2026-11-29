@@ -29,13 +29,14 @@ def test_spearman_measures_monotonic_growth():
 
 
 def test_greedy_beats_random_in_balanced_matches():
-    cfg = Config()
+    cfg = Config(factions="marquise,eyrie")
     score = match(greedy_bot, random_bot, 8, cfg, seed=0)
     assert len(score) == 2 and all(0 <= s <= 4 for s in score) and sum(score) >= 6
 
 
 def test_tournament_on_a_run(tmp_path):
-    cfg = Config(envs=4, steps=32, iterations=3, minibatches=2, hidden=16, eval_games=1, save_every=1,
+    cfg = Config(factions="marquise,eyrie", envs=4, steps=32, iterations=3, minibatches=2, hidden=16,
+                 eval_games=1, save_every=1,
                  max_decisions=300)
     train(cfg, tmp_path)
     out = run_elo(tmp_path, games=4)
