@@ -161,3 +161,41 @@ diventano 5 o più e le loro strategie divergono di più (Vagabondo, Alleanza).
 Per rifarlo basta riportare i due flag dal branch sopra la `Policy` di T3.8 (foreste come nodi,
 adiacenza a 2 canali): `viewer_faction` legge ancora gli indici giusti finché la tupla
 `FACTIONS` di `rl/ppo.py` segue l'ordine dell'enum `Faction` del motore.
+
+### 8.1 Rifatto con 4 fazioni (Marquise, Eyrie, Alleanza, Vagabondo)
+
+PPO a 4 fazioni (`e93c09f`): ordine di turno casuale, ricompensa finale +1 diviso fra i vincitori
+(Coalizione, Law 9.2.8) e −1/(N−1) a ogni sconfitto, league con un avversario su tutti gli altri
+seggi. Tre architetture:
+- **condivisa**: una rete per tutte le fazioni (nessun flag);
+- **tronco comune + teste** (`--faction-heads`): come sopra, una testa per fazione;
+- **reti separate** (`--faction-nets`): una `Policy` intera per fazione, nessun parametro
+  condiviso, clipping del gradiente per rete (4× i parametri della condivisa).
+
+Protocollo come sopra: 1000 iterazioni, Autunno con semi casuali, seed 0 / 1 / 2; ogni fazione
+contro **3 Greedy**, 400 partite per fazione, il learner a turno in ogni posto dell'ordine di
+turno, seed di `evaluate`. La parità è il 25%.
+
+| Architettura | Checkpoint | Marquise 0 / 1 / 2 | Eyrie 0 / 1 / 2 | Alleanza 0 / 1 / 2 | Vagabondo 0 / 1 / 2 | Media |
+|---|---|---|---|---|---|---|
+| Condivisa | `latest.pt` | 77,0 / 76,6 / 87,1 | 45,6 / 38,8 / 44,1 | 92,2 / 85,8 / 91,0 | 82,0 / 85,0 / 86,2 | **74,3%** |
+| Condivisa | `best.pt` | 77,0 / 79,3 / 84,0 | 45,6 / 30,9 / 47,5 | 92,2 / 82,8 / 90,2 | 82,0 / 74,5 / 81,2 | 72,3% |
+| Tronco + teste | `latest.pt` | 56,4 / 54,2 / 50,7 | 48,3 / 36,9 / 36,6 | 89,8 / 90,2 / 90,2 | 80,0 / 73,2 / 77,0 | 65,3% |
+| Tronco + teste | `best.pt` | 53,6 / 45,3 / 50,7 | 52,3 / 38,4 / 36,6 | 87,0 / 86,0 / 90,2 | 80,0 / 73,8 / 77,0 | 64,2% |
+| Reti separate | `latest.pt` | 48,6 / 45,9 / 46,9 | 46,4 / 27,5 / 35,3 | 88,5 / 90,5 / 90,5 | 82,0 / 80,2 / 77,5 | 63,3% |
+| Reti separate | `best.pt` | 47,5 / 51,2 / 43,7 | 48,6 / 42,3 / 36,2 | 86,2 / 81,8 / 87,2 | 78,0 / 70,8 / 75,6 | 62,6% |
+
+Medie per fazione su `latest.pt`: condivisa M 80,2 / E 42,8 / A 89,7 / V 84,4%; tronco + teste
+53,8 / 40,6 / 90,1 / 76,8%; reti separate 47,1 / 36,4 / 89,8 / 79,9%.
+
+Lettura: errore standard ~±2,2% per misura. La rete condivisa vince di ~9–11 punti di media su
+tutti e 3 i seed, quasi tutto dalla Marquise (80% contro 47–54%); Eyrie e Alleanza sono pari
+fra le tre, il Vagabondo un po' meglio con la condivisa. Separare non toglie interferenza, toglie
+dati: con teste o reti per fazione ogni parte vede circa un quarto delle decisioni, e la Marquise
+(che a 2 fazioni era già al 100%) ne soffre di più. `best.pt` non migliora `latest.pt`: il
+criterio "miglior seggio peggiore" su 100 partite è troppo rumoroso a 4 fazioni. Tempo per
+iterazione con 9 run in parallelo: ~9 / 12 / 14 s.
+
+**Decisione**: anche con 4 fazioni la rete resta condivisa, flag spenti. L'Eyrie (~40%) è la
+fazione su cui lavorare. Domanda aperta: con la Coalizione la ricompensa del piano non è a somma
+zero (+1/2 +1/2 −1/3 −1/3); l'alternativa è −1/(N−k) agli sconfitti, con k vincitori.
