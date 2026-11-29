@@ -29,18 +29,37 @@ internal static class MessageLogger
     private static string _gameID = "";
     private static StreamWriter? _writer;
     private static long _seq;
+    // In modalità headless: registra solo il flusso osservatore (to == ""), evita il flush a ogni
+    // riga e (opzionalmente) salta gli snapshot completi che `oracle_to_replay.py` non usa.
+    internal static bool ObserverOnly;
+    internal static bool WriteSnapshots = true;
+    internal static bool Buffered;
 
-    internal static void Open(string bepinexDir)
+    internal static void Open(string bepinexDir) => OpenDir(Path.Combine(bepinexDir, "oracle_logs"));
+
+    internal static void OpenDir(string dir)
     {
-        _dir = Path.Combine(bepinexDir, "oracle_logs");
+        _dir = dir;
         Directory.CreateDirectory(_dir);
-        Plugin.Logger.LogInfo($"oracle log: {_dir}\\<gameID>.jsonl");
+        Plugin.Logger.LogInfo($"oracle log: {_dir}\\<gameID>.jsonl (observerOnly={ObserverOnly}, snapshots={WriteSnapshots}, buffered={Buffered})");
+    }
+
+    internal static void Close()
+    {
+        lock (Lock)
+        {
+            _writer?.Flush();
+            _writer?.Dispose();
+            _writer = null;
+            _gameID = "";
+        }
     }
 
     // Prefix: il messaggio viene registrato prima che il gioco lo elabori.
     private static void Prefix(Canis.Match __instance, AccountID accountID, DWDEvent message, bool shouldStoreDisplayAction)
     {
         if (_dir == "" || message == null) return;
+        if (ObserverOnly && accountID != null) return;
         try
         {
             string json = Canis.json.JSON.ToJSON(message, false);
@@ -49,7 +68,7 @@ internal static class MessageLogger
             {
                 SwitchGame(__instance.GameID._ID.ToString());
                 // Istantanea una sola volta per messaggio: sul flusso senza destinatario
-                if (to == "" && IsCheckpoint(json)) WriteSnapshot(__instance);
+                if (WriteSnapshots && to == "" && IsCheckpoint(json)) WriteSnapshot(__instance);
                 _writer!.WriteLine($"{{\"seq\":{_seq++},\"to\":\"{to}\",\"store\":{(shouldStoreDisplayAction ? "true" : "false")},\"msg\":{json}}}");
             }
         }
@@ -63,10 +82,14 @@ internal static class MessageLogger
     private static void SwitchGame(string gameID)
     {
         if (gameID == _gameID) return;
+        _writer?.Flush();
         _writer?.Dispose();
         _gameID = gameID;
         _seq = 0;
-        _writer = new StreamWriter(Path.Combine(_dir, $"{gameID}.jsonl"), append: false) { AutoFlush = true };
+        _writer = new StreamWriter(Path.Combine(_dir, $"{gameID}.jsonl"), append: false, new System.Text.UTF8Encoding(false), 65536)
+        {
+            AutoFlush = !Buffered
+        };
         Plugin.Logger.LogInfo($"MessageLogger: nuova partita {gameID}");
     }
 

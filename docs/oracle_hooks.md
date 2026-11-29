@@ -113,3 +113,34 @@ Protocollo osservato:
   l'IA indica la voce con una selezione anche parziale e il motore completa l'azione: Recruit con
   1 radura indicata mette guerrieri in tutte le radure con reclutatore (Law 6.5.3).
 - Voci senza bersagli, per esempio `DaylightActivations`: si sceglie l'entità della voce.
+
+## Modalità headless (`HeadlessRunner.cs`, T4.8)
+
+Per raccogliere partite IA-vs-IA (es. dataset `Hard` per Behavioral Cloning / DAgger) senza
+il collo di bottiglia di `tuber-client` (animazioni, menu, GPU), `HeadlessRunner` istanzia
+direttamente `TuberMatch` dentro `Root.exe -batchmode -nographics`:
+
+- **Attivazione**: `[Headless] Enabled = true` in `rootagent.oracle.cfg`, oppure variabile
+  d'ambiente `ROOT_HEADLESS=1` (override via `ROOT_HEADLESS_GAMES`, `ROOT_HEADLESS_SEED`,
+  `ROOT_HEADLESS_AILEVEL`, `ROOT_HEADLESS_TEMPLATE`, `ROOT_HEADLESS_OUT`,
+  `ROOT_HEADLESS_RANDOM_SUITS`, `ROOT_HEADLESS_LOG`, `ROOT_HEADLESS_TIMEOUT`).
+- **Script parallelo**: `tools/run_oracle_headless.sh <N> <partite_per_istanza> <modello.json> [out_dir] [ai_level] [random_suits]`.
+  Avvia `N` processi headless separati (`root-oracle`, `root-oracle-2` …), perché più `TuberMatch`
+  nello stesso processo Unity si serializzano sul main thread (~3,5 s/partita con 8 slot contro
+  ~4,0 s/partita con 1 slot), mentre processi separati scalano linearmente sui core.
+- **Dettagli IL2CPP/Unity**:
+  1. `Canis.Match.AIDecisionDelayForSelection` inserisce ~300 ms di attesa artificiale prima di
+     ogni decisione IA (~85 s a partita): `HeadlessHooks` la azzera (`null`), portando la partita
+     a velocità CPU.
+  2. Il delegate passato a `SetMessageDispatcher` è salvato in un campo `static` per evitare che
+     il GC .NET lo raccolga mentre il match gira.
+  3. In `-batchmode -nographics` il client può chiamare `Application.Quit()` durante splash/landing:
+     `HeadlessHooks` lo blocca finché `HeadlessRunner` non ha finito tutte le partite e chiuso
+     `MessageLogger`.
+  4. In headless `MessageLogger` registra solo il flusso osservatore (`to == ""`, `ObserverOnly`),
+     usa un buffer da 64 KB (`Buffered`) e salta gli snapshot completi (`ROOT_HEADLESS_SNAPSHOTS=1`
+     per riattivarli): file ~3,5–5 MB invece di ~20 MB e overhead minimo.
+- **Prestazioni misurate** (Mac M4 Pro, 4 giocatori, Autunno, IA `Hard`, con logging JSONL attivo):
+  **~5 s/partita** per istanza (~11–14 partite/min, **~16×** rispetto alla modalità grafica ×20).
+  Con 4–8 istanze headless: ~45–100 partite/min. I log `.jsonl` prodotti hanno lo stesso formato
+  di T2.5b/c e passano `oracle_replay.py` e `oracle_to_replay.py` + `replay.rs` a 0 differenze.

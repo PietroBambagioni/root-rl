@@ -22,6 +22,10 @@ public class Plugin : BasePlugin
     internal static ConfigEntry<int> AutoStartSeed = null!;
     internal static ConfigEntry<float> AutoStartDelay = null!;
     internal static ConfigEntry<float> AutoStartPostMatchDelay = null!;
+    internal static ConfigEntry<bool> Headless = null!;
+    internal static ConfigEntry<int> HeadlessGames = null!;
+    internal static ConfigEntry<int> HeadlessSeed = null!;
+    internal static ConfigEntry<int> HeadlessAiLevel = null!;
     internal static ManualLogSource Logger = null!;
 
     public override void Load()
@@ -43,8 +47,25 @@ public class Plugin : BasePlugin
         AutoStartDelay = Config.Bind("AutoStart", "DelaySeconds", 3f, "Attesa sulla schermata principale prima di avviare");
         AutoStartPostMatchDelay = Config.Bind("AutoStart", "PostMatchDelaySeconds", 8f, "Attesa in più dopo il fine partita, prima della partita successiva");
 
-        AddComponent<SpeedController>();
+        // T4.8: esecuzione headless di TuberMatch senza client grafico (-batchmode -nographics)
+        Headless = Config.Bind("Headless", "Enabled", false, "Esegue TuberMatch senza grafica (oppure env ROOT_HEADLESS=1)");
+        HeadlessGames = Config.Bind("Headless", "Games", 10, "Numero di partite headless da eseguire (0 = senza limite)");
+        HeadlessSeed = Config.Bind("Headless", "Seed", 0, "Seed iniziale headless (0 = casuale)");
+        HeadlessAiLevel = Config.Bind("Headless", "AiLevel", 2, "Livello IA headless (0=Easy, 1=Medium, 2=Hard, -1=dal modello)");
+
         var harmony = new Harmony("rootagent.oracle");
+        bool headless = Headless.Value || Environment.GetEnvironmentVariable("ROOT_HEADLESS") == "1";
+        if (headless)
+        {
+            string? logEnv = Environment.GetEnvironmentVariable("ROOT_HEADLESS_LOG");
+            bool log = logEnv != null ? logEnv != "0" : LogMessages.Value;
+            HeadlessRunner.Install(harmony, log);
+            AddComponent<HeadlessRunner>();
+            Log.LogInfo($"RootOracle caricato in modalità Headless (LogMessages={log})");
+            return;
+        }
+
+        AddComponent<SpeedController>();
         if (LogMessages.Value)
         {
             MessageLogger.Open(Paths.BepInExRootPath);
