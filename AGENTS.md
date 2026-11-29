@@ -13,7 +13,7 @@ Il piano completo e lo stato dei task sono in `PLAN.md`.
 
 ## Regole non negoziabili
 1. **Fai solo il task che ti è stato assegnato** (ID tipo `T1.3` in `PLAN.md`). Non aggiungere funzioni, refactoring o "miglioramenti" non richiesti. Se noti un problema altrove, **scrivilo nella risposta**, non correggerlo.
-2. **Niente dal gioco originale nel repository.** Non committare mai `game/`, `extracted/`, codice decompilato, asset o PDF. Il motore Rust è scritto da noi a partire dalla *Law of Root*. Il codice decompilato si può **leggere**, non copiare.
+2. **Niente dal gioco originale nel repository.** Non committare mai `game/`, `extracted/`, codice decompilato, asset o PDF. Il motore Rust è scritto da noi a partire dalla *Law of Root*. 
 3. **Ogni regola implementata cita la sezione della Law** in un commento, es. `// Law 6.4.2: Overwork`. Il PDF è in `docs/Root_Base_Law_Oct_2025.pdf`.
 4. **Se una regola è ambigua, fermati e chiedi.** Non inventare. Scrivi la domanda citando la sezione della Law.
 5. **Prima i test, poi il codice.** Il task è finito solo quando i test passano.
