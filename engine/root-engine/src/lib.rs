@@ -6,8 +6,7 @@ mod cards;
 mod encoding;
 mod factions;
 mod map;
-#[cfg(test)]
-mod replay;
+pub mod replay;
 mod rng;
 mod rules;
 mod state;
@@ -25,6 +24,7 @@ pub use encoding::{
 pub use factions::eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};
 pub use factions::Faction;
 pub use map::{Clearing, Forest, Map, Suit};
+pub use replay::{export_replay_samples, ReplaySamples};
 pub use rng::Rng;
 pub use state::{
     Action, Button, Chance, ChanceOutcome, Config, EngineError, GameState, Pending, Question,

@@ -7,8 +7,8 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_engine::{
-    clearing_feature_names, CardDb, Config, Faction, GameState, Map, Pending, CLEARING_ACTIONS,
-    CLEARING_FEATURES, MAX_CLEARINGS, MAX_NODES,
+    clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
+    Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS, MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -219,7 +219,48 @@ impl Game {
     }
 }
 
+/// Rigioca un JSON prodotto da `tools/oracle_to_replay.py` ed esporta i campioni
+/// `(clearings, global, mask, action, faction, truncated)` del percorso trovato (T4.8).
+#[pyfunction]
+#[pyo3(signature = (replay_json, map_json, cards_json, skip_forced = true))]
+#[allow(clippy::type_complexity)]
+fn replay_samples<'py>(
+    py: Python<'py>,
+    replay_json: &str,
+    map_json: &str,
+    cards_json: &str,
+    skip_forced: bool,
+) -> PyResult<(
+    Bound<'py, PyArray3<f32>>,
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray2<u8>>,
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<u8>>,
+    bool,
+)> {
+    let s = py
+        .allow_threads(|| export_replay_samples(replay_json, map_json, cards_json, skip_forced))
+        .map_err(PyValueError::new_err)?;
+    let n = s.count;
+    let clearings = s
+        .clearings
+        .into_pyarray(py)
+        .reshape([n, MAX_NODES, CLEARING_FEATURES])?;
+    let global = s.global.into_pyarray(py).reshape([n, s.global_features])?;
+    let mask = s.mask.into_pyarray(py).reshape([n, s.action_space_size])?;
+    Ok((
+        clearings,
+        global,
+        mask,
+        s.action.into_pyarray(py),
+        s.faction.into_pyarray(py),
+        s.truncated,
+    ))
+}
+
 #[pymodule]
 fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<Game>()
+    m.add_class::<Game>()?;
+    m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
+    Ok(())
 }

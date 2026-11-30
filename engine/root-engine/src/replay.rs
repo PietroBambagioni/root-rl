@@ -117,6 +117,7 @@ pub(crate) struct Checkpoint {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Replay {
     game: String,
+    #[allow(dead_code)]
     map: String,
     factions: Vec<String>,
     /// Semi delle radure a inizio partita (sull'Inverno li assegna il gioco, Law 5.1.2 / A.1).
@@ -141,6 +142,7 @@ pub(crate) struct Replay {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 pub(crate) struct Truncation {
     seq: u64,
     reason: String,
@@ -153,8 +155,8 @@ const MAX_SKIPPED: usize = 2;
 
 struct Miss {
     closest: Projection,
-    /// Vincitori delle partite finite incontrate nella ricerca, anche oltre `SLACK`.
-    ended: Vec<usize>,
+    /// Vincitori (e relativa traccia) delle partite finite incontrate nella ricerca, anche oltre `SLACK`.
+    ended: Vec<(usize, Option<Arc<Trace>>)>,
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -501,12 +503,45 @@ fn permutation_to(g: &GameState, target: &[String]) -> Option<Vec<usize>> {
 }
 
 #[derive(Clone)]
+enum TraceStep {
+    Action(Action),
+    Chance(ChanceOutcome),
+}
+
+/// Lista persistente dei passi del motore lungo il percorso trovato dalla ricerca (T4.8).
+#[derive(Clone)]
+struct Trace {
+    prev: Option<Arc<Trace>>,
+    step: TraceStep,
+}
+
+impl Trace {
+    fn push(prev: &Option<Arc<Trace>>, step: TraceStep) -> Option<Arc<Trace>> {
+        Some(Arc::new(Trace {
+            prev: prev.clone(),
+            step,
+        }))
+    }
+
+    fn to_vec(mut cur: Option<Arc<Trace>>) -> Vec<TraceStep> {
+        let mut steps = Vec::new();
+        while let Some(node) = cur {
+            steps.push(node.step.clone());
+            cur = node.prev.clone();
+        }
+        steps.reverse();
+        steps
+    }
+}
+
+#[derive(Clone)]
 struct Node {
     game: GameState,
     /// Prossimo ordine del mazzo da usare (0 = mescolamento iniziale, poi i Refill).
     shuffle: usize,
     /// Prossimo tiro di dadi del log da usare.
     dice: usize,
+    trace: Option<Arc<Trace>>,
 }
 
 /// Il caso preso dal log: ordini del mazzo, dadi e setup del Vagabondo.
@@ -571,6 +606,7 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
             .filter_map(|a: Action| {
                 let mut next = node.clone();
                 next.game.apply(a).ok()?;
+                next.trace = Trace::push(&node.trace, TraceStep::Action(a));
                 Some(next)
             })
             .collect(),
@@ -591,8 +627,10 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
                 .into_iter()
                 .filter_map(|dice| {
                     let mut next = node.clone();
-                    next.game.resolve_chance(ChanceOutcome::Dice(dice)).ok()?;
+                    let outcome = ChanceOutcome::Dice(dice);
+                    next.game.resolve_chance(outcome.clone()).ok()?;
                     next.dice += 1;
+                    next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
                     Some(next)
                 })
                 .collect()
@@ -601,14 +639,18 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
         Pending::Chance(Chance::FirstVagabond) => (0..2)
             .filter_map(|i| {
                 let mut next = node.clone();
-                next.game.resolve_chance(ChanceOutcome::Index(i)).ok()?;
+                let outcome = ChanceOutcome::Index(i);
+                next.game.resolve_chance(outcome.clone()).ok()?;
+                next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
                 Some(next)
             })
             .collect(),
         Pending::Chance(Chance::RandomCard { cards }) => (0..*cards)
             .filter_map(|i| {
                 let mut next = node.clone();
-                next.game.resolve_chance(ChanceOutcome::Index(i)).ok()?;
+                let outcome = ChanceOutcome::Index(i);
+                next.game.resolve_chance(outcome.clone()).ok()?;
+                next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
                 Some(next)
             })
             .collect(),
@@ -621,15 +663,16 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
             };
             let mut next = node.clone();
             match perm {
-                Some(p)
-                    if next
-                        .game
-                        .resolve_chance(ChanceOutcome::Permutation(p.clone()))
-                        .is_ok() =>
-                {
-                    vec![next]
+                Some(p) => {
+                    let outcome = ChanceOutcome::Permutation(p);
+                    if next.game.resolve_chance(outcome.clone()).is_ok() {
+                        next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
+                        vec![next]
+                    } else {
+                        Vec::new()
+                    }
                 }
-                _ => Vec::new(),
+                None => Vec::new(),
             }
         }
         Pending::Chance(Chance::Shuffle { cards }) => {
@@ -643,14 +686,12 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
                 return Vec::new();
             };
             let mut next = node.clone();
-            if next
-                .game
-                .resolve_chance(ChanceOutcome::Permutation(perm))
-                .is_err()
-            {
+            let outcome = ChanceOutcome::Permutation(perm);
+            if next.game.resolve_chance(outcome.clone()).is_err() {
                 return Vec::new();
             }
             next.shuffle += 1;
+            next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
             vec![next]
         }
     }
@@ -672,7 +713,7 @@ fn search(starts: Vec<Node>, target: &Projection, luck: &Luck) -> Result<Vec<Nod
         let mut found: Vec<Node> = Vec::new();
         for (d, n) in &level {
             if let Pending::GameOver { winners } = n.game.pending() {
-                ended.push(winners[0]);
+                ended.push((winners[0], n.trace.clone()));
             }
             if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
                 found.push(n.clone());
@@ -691,7 +732,7 @@ fn search(starts: Vec<Node>, target: &Projection, luck: &Luck) -> Result<Vec<Nod
             for next in successors(n, luck) {
                 let d = gap(&next, target);
                 if let Pending::GameOver { winners } = next.game.pending() {
-                    ended.push(winners[0]);
+                    ended.push((winners[0], next.trace.clone()));
                 }
                 if d < best.0 {
                     best = (d, next.clone());
@@ -733,15 +774,40 @@ fn faction(name: &str) -> Faction {
     }
 }
 
-/// Rigioca una partita; Ok con i `seq` dei punti di controllo saltati, Err con il primo che il
-/// motore non raggiunge.
-pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
-    let map = Map::from_json(&data(&format!("maps/{}.json", r.map))).map_err(|e| e.to_string())?;
-    let cards = CardDb::from_json(&data("cards/base.json")).map_err(|e| e.to_string())?;
+/// Campioni `(osservazione, maschera, azione, fazione)` esportati lungo il percorso trovato dal
+/// replay (T4.8, Behavioral Cloning).
+pub struct ReplaySamples {
+    pub clearings: Vec<f32>,
+    pub global: Vec<f32>,
+    pub mask: Vec<u8>,
+    pub action: Vec<i64>,
+    pub faction: Vec<u8>,
+    pub count: usize,
+    pub global_features: usize,
+    pub action_space_size: usize,
+    pub truncated: bool,
+}
+
+struct ReplayOutcome {
+    initial: GameState,
+    trace: Option<Arc<Trace>>,
+    #[allow(dead_code)]
+    skipped: Vec<u64>,
+}
+
+/// Rigioca una partita; Ok con lo stato iniziale dopo SuitMarkers, la traccia e i seq saltati.
+fn replay_core(r: &Replay, map: Map, cards: CardDb) -> Result<ReplayOutcome, String> {
+    // Law A.1: usa i semi del log anche su mappe con semi stampati se RandomSuits li ha cambiati
+    let random_suits = !r.suits.is_empty()
+        && map
+            .clearings
+            .iter()
+            .zip(&r.suits)
+            .any(|(c, &s)| c.suit != Some(s));
     let config = Config {
         factions: r.factions.iter().map(|f| faction(f)).collect(),
         seed: 0,
-        random_suits: false,
+        random_suits,
     };
     let mut game =
         GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
@@ -761,11 +827,13 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
         game.resolve_chance(ChanceOutcome::Permutation(perm))
             .map_err(|e| format!("{}: {e:?}", r.game))?;
     }
+    let initial = game.clone();
     let luck = Luck::new(r)?;
     let mut nodes = vec![Node {
         game,
         shuffle: 0,
         dice: 0,
+        trace: None,
     }];
     // nodi da cui è partita la ricerca di ciascun punto di controllo (per tornare indietro)
     let mut starts: Vec<Option<Vec<Node>>> = vec![None; r.checkpoints.len()];
@@ -803,32 +871,125 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
                     // Law 3.1: il motore chiude appena si arriva a 30, il gioco finisce prima
                     // l'azione in corso; i punti successivi non contano se il vincitore è lo
                     // stesso
-                    _ if r.winner.is_some_and(|w| miss.ended.contains(&w)) => return Ok(skipped),
                     _ => {
+                        if let Some(w) = r.winner {
+                            if let Some((_, tr)) = miss.ended.iter().find(|(ew, _)| *ew == w) {
+                                return Ok(ReplayOutcome {
+                                    initial,
+                                    trace: tr.clone(),
+                                    skipped,
+                                });
+                            }
+                        }
                         return Err(format!(
                             "{}: punto di controllo {k}/{} (seq {}) irraggiungibile\n  {}",
                             r.game,
                             r.checkpoints.len(),
                             cp.seq,
                             describe(&miss.closest, &cp.state)
-                        ))
+                        ));
                     }
                 }
             }
         }
         k += 1;
     }
-    if r.truncated.is_none()
-        && !nodes
+    let chosen = if r.truncated.is_none() {
+        let Some(done) = nodes
             .iter()
-            .any(|n| matches!(n.game.pending(), Pending::GameOver { .. }))
-    {
-        return Err(format!(
-            "{}: l'oracolo ha finito la partita, il motore no",
-            r.game
-        ));
+            .find(|n| matches!(n.game.pending(), Pending::GameOver { .. }))
+        else {
+            return Err(format!(
+                "{}: l'oracolo ha finito la partita, il motore no",
+                r.game
+            ));
+        };
+        done
+    } else {
+        nodes
+            .first()
+            .ok_or_else(|| format!("{}: nessuno stato finale", r.game))?
+    };
+    Ok(ReplayOutcome {
+        initial,
+        trace: chosen.trace.clone(),
+        skipped,
+    })
+}
+
+/// Rigioca una partita; Ok con i `seq` dei punti di controllo saltati, Err con il primo che il
+/// motore non raggiunge.
+#[cfg(test)]
+pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
+    let map = Map::from_json(&data(&format!("maps/{}.json", r.map))).map_err(|e| e.to_string())?;
+    let cards = CardDb::from_json(&data("cards/base.json")).map_err(|e| e.to_string())?;
+    replay_core(r, map, cards).map(|o| o.skipped)
+}
+
+/// Esporta tutte le coppie `(osservazione, maschera, azione, fazione)` del percorso trovato dal
+/// replay (T4.8). Con `skip_forced = true` salta le decisioni con una sola azione legale.
+pub fn export_replay_samples(
+    replay_json: &str,
+    map_json: &str,
+    cards_json: &str,
+    skip_forced: bool,
+) -> Result<ReplaySamples, String> {
+    let r: Replay = serde_json::from_str(replay_json).map_err(|e| e.to_string())?;
+    let map = Map::from_json(map_json).map_err(|e| e.to_string())?;
+    let cards = CardDb::from_json(cards_json).map_err(|e| e.to_string())?;
+    let ReplayOutcome {
+        initial: mut game,
+        trace,
+        ..
+    } = replay_core(&r, map, cards)?;
+    let steps = Trace::to_vec(trace);
+    let global_features = game.global_features();
+    let action_space_size = game.action_space_size();
+    let mut clearings = Vec::new();
+    let mut global = Vec::new();
+    let mut mask_all = Vec::new();
+    let mut action_all = Vec::new();
+    let mut faction_all = Vec::new();
+    for step in steps {
+        match step {
+            TraceStep::Action(action) => {
+                let Pending::Decision { player, .. } = *game.pending() else {
+                    return Err(format!("{}: traccia incoerente (attesa decisione)", r.game));
+                };
+                let mask = game.action_mask();
+                let legal = mask.iter().filter(|&&b| b != 0).count();
+                let idx = game
+                    .encode_action(action)
+                    .ok_or_else(|| format!("{}: azione non codificabile {action:?}", r.game))?;
+                if !skip_forced || legal > 1 {
+                    let obs = game.observe(player);
+                    clearings.extend_from_slice(&obs.clearings);
+                    global.extend_from_slice(&obs.global);
+                    mask_all.extend_from_slice(&mask);
+                    action_all.push(idx as i64);
+                    faction_all.push(game.players[player].faction as u8);
+                }
+                game.apply(action)
+                    .map_err(|e| format!("{}: errore replay azione {e:?}", r.game))?;
+            }
+            TraceStep::Chance(outcome) => {
+                game.resolve_chance(outcome)
+                    .map_err(|e| format!("{}: errore replay caso {e:?}", r.game))?;
+            }
+        }
     }
-    Ok(skipped)
+    let count = action_all.len();
+    Ok(ReplaySamples {
+        clearings,
+        global,
+        mask: mask_all,
+        action: action_all,
+        faction: faction_all,
+        count,
+        global_features,
+        action_space_size,
+        truncated: r.truncated.is_some(),
+    })
 }
 
 #[cfg(test)]
@@ -1004,6 +1165,7 @@ mod tests {
             game: g,
             shuffle: 0,
             dice: 0,
+            trace: None,
         };
         luck.dice = Some(vec![[1, 3]]);
         let next = successors(&node, &luck);
@@ -1076,14 +1238,15 @@ mod tests {
                 game: start,
                 shuffle: luck.shuffles.len(),
                 dice: 0,
+                trace: None,
             }];
             let Err(miss) = search(starts, &target, &luck) else {
                 panic!("seed {seed}: bersaglio raggiunto");
             };
             assert!(
-                miss.ended.contains(&winner),
+                miss.ended.iter().any(|(w, _)| *w == winner),
                 "seed {seed}: {:?}",
-                miss.ended
+                miss.ended.iter().map(|(w, _)| *w).collect::<Vec<_>>()
             );
             return;
         }
@@ -1100,6 +1263,43 @@ mod tests {
         assert!(replay(&r).is_ok());
         r.winner = r.winner.map(|w| 1 - w);
         assert!(replay(&r).is_err());
+    }
+
+    #[test]
+    fn export_replay_samples_produces_valid_legal_decisions() {
+        let r = record_random_game(7);
+        let map_json = data(&format!("maps/{}.json", r.map));
+        let cards_json = data("cards/base.json");
+        let ReplayOutcome {
+            initial: mut game,
+            trace,
+            ..
+        } = replay_core(
+            &r,
+            Map::from_json(&map_json).unwrap(),
+            CardDb::from_json(&cards_json).unwrap(),
+        )
+        .unwrap();
+        let steps = Trace::to_vec(trace);
+        let mut non_forced = 0;
+        for step in steps {
+            match step {
+                TraceStep::Action(a) => {
+                    let mask = game.action_mask();
+                    let idx = game.encode_action(a).unwrap();
+                    assert_eq!(mask[idx], 1, "azione esportata non legale");
+                    if mask.iter().filter(|&&b| b != 0).count() > 1 {
+                        non_forced += 1;
+                    }
+                    game.apply(a).unwrap();
+                }
+                TraceStep::Chance(o) => game.resolve_chance(o).unwrap(),
+            }
+        }
+        assert!(
+            non_forced > 10,
+            "troppo poche decisioni esportate: {non_forced}"
+        );
     }
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:
