@@ -433,7 +433,11 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
                     if ref is not None and kl_coef > 0:
                         with torch.no_grad():
                             ref_logits, _ = ref(c_mb, g_mb, m_mb)
-                        kl_ref = torch.distributions.kl_divergence(dist, Categorical(logits=ref_logits)).mean()
+                            log_q = torch.log_softmax(ref_logits, dim=-1)
+                        log_p = torch.log_softmax(logits, dim=-1)
+                        # usa log_softmax diretto sulle sole azioni legali: evita +inf di kl_divergence
+                        # quando una probabilità di `ref` va in underflow float32 a 0
+                        kl_ref = (log_p.exp() * (log_p - log_q)).masked_fill(~m_mb, 0.0).sum(dim=-1).mean()
                         loss = loss + kl_coef * kl_ref
                         stats["kl_ref"].append(kl_ref.item())
                 opt.zero_grad()
