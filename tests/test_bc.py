@@ -76,3 +76,56 @@ def test_bc_trains_improves_accuracy_and_loads_in_ppo(tmp_path: Path) -> None:
     with torch.no_grad():
         rates = evaluate(loaded, ppo_cfg, random_opponent, games=1)
     assert len(rates) == len(FACTIONS)
+
+
+def test_ppo_warmstart_critic_warmup_and_kl_anchor(tmp_path: Path) -> None:
+    from rl.ppo import Config, SelfPlay, tensors, train, update
+
+    shards_dir = tmp_path / "shards"
+    shards_dir.mkdir()
+    _synthetic_shard(shards_dir / "shard_00000.npz", samples=96)
+    bc_dir = tmp_path / "bc"
+    bc_model, _ = train_bc(
+        sorted(shards_dir.glob("shard_*.npz")),
+        bc_dir,
+        BCConfig(random_suits=True, hidden=32, epochs=2, batch_size=32, eval_games=0, eval_random_games=0),
+        run_eval=False,
+    )
+
+    # 1. critic_warmup (value_only=True) aggiorna solo `value`, lasciando i logit identici
+    cfg = Config(random_suits=True, envs=2, steps=16, iterations=2, hidden=32, epochs=1, minibatches=2, eval_every=10, eval_games=1)
+    play = SelfPlay(cfg)
+    b = play.collect(bc_model)
+    sample_c = torch.as_tensor(b["clearings"][:4])
+    sample_g = torch.as_tensor(b["global"][:4])
+    sample_m = torch.as_tensor(b["mask"][:4])
+    with torch.no_grad():
+        logits_before, val_before = bc_model(sample_c, sample_g, sample_m)
+    opt = torch.optim.Adam(bc_model.parameters(), lr=1e-2)
+    update(bc_model, opt, b, cfg, value_only=True)
+    with torch.no_grad():
+        logits_after, val_after = bc_model(sample_c, sample_g, sample_m)
+    assert torch.equal(logits_before, logits_after)
+    assert not torch.equal(val_before, val_after)
+
+    # 2. train() end-to-end con init_from + critic_warmup + kl_coef + bc_opponent
+    ppo_dir = tmp_path / "ppo_ws"
+    ws_cfg = Config(
+        random_suits=True,
+        envs=2,
+        steps=16,
+        iterations=3,
+        hidden=32,
+        epochs=1,
+        minibatches=2,
+        eval_every=3,
+        eval_games=1,
+        record_games=0,
+        init_from=str(bc_dir / "bc_best.pt"),
+        critic_warmup=1,
+        kl_coef=0.05,
+        bc_opponent=True,
+        threads=2,
+    )
+    train(ws_cfg, ppo_dir)
+    assert (ppo_dir / "latest.pt").exists()

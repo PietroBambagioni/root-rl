@@ -77,6 +77,12 @@ class Config:
     faction_heads: bool = False  # tronco condiviso, teste di azioni, radure e valore separate per fazione
     faction_nets: bool = False  # una rete intera per fazione, nessun parametro condiviso
     faction_adv_norm: bool = False  # vantaggi normalizzati per fazione dentro ogni minibatch
+    # warm-start da Behavioral Cloning (T4.8)
+    init_from: str = ""  # checkpoint iniziale (es. checkpoints/bc_4p_hard/bc_10000g/bc_best.pt)
+    critic_warmup: int = 0  # iterazioni iniziali in cui si aggiorna solo la testa di valore
+    kl_coef: float = 0.0  # penalità KL verso la policy iniziale `init_from` (decade linearmente a 0)
+    bc_opponent: bool = False  # aggiunge la policy `init_from` congelata agli avversari fissi della league
+    threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
 
 
 def playing(cfg: Config) -> list[int]:
@@ -392,36 +398,60 @@ class SelfPlay:
         return b
 
 
-def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config) -> dict[str, float]:
+def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config,
+           ref: Policy | None = None, kl_coef: float = 0.0, value_only: bool = False) -> dict[str, float]:
     t = {k: torch.as_tensor(v) for k, v in b.items() if k in ("clearings", "global", "mask", "action", "logp", "adv", "ret")}
     size = len(b["action"])
     mb = size // cfg.minibatches
     stats: dict[str, list[float]] = {"pg": [], "vf": [], "entropy": [], "kl": [], "clipfrac": []}
-    for _ in range(cfg.epochs):
-        perm = torch.randperm(size)
-        for start in range(0, size - mb + 1, mb):
-            idx = perm[start:start + mb]
-            logits, value = model(t["clearings"][idx], t["global"][idx], t["mask"][idx])
-            dist = Categorical(logits=logits)
-            log_ratio = dist.log_prob(t["action"][idx]) - t["logp"][idx]
-            ratio = log_ratio.exp()
-            adv = normalize_advantages(t["adv"][idx], viewer_faction(t["global"][idx]), cfg.faction_adv_norm)
-            pg = torch.max(-adv * ratio, -adv * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)).mean()
-            vf = 0.5 * ((value - t["ret"][idx]) ** 2).mean()
-            entropy = dist.entropy().mean()
-            loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy
-            opt.zero_grad()
-            loss.backward()
-            # con reti separate, una norma per rete: una globale legherebbe i passi delle fazioni
-            for part in model.nets if isinstance(model, FactionNets) else [model]:
-                nn.utils.clip_grad_norm_(part.parameters(), cfg.max_grad_norm)
-            opt.step()
-            with torch.no_grad():
-                stats["pg"].append(pg.item())
-                stats["vf"].append(vf.item())
-                stats["entropy"].append(entropy.item())
-                stats["kl"].append(((ratio - 1) - log_ratio).mean().item())
-                stats["clipfrac"].append(((ratio - 1).abs() > cfg.clip).float().mean().item())
+    if ref is not None and kl_coef > 0:
+        stats["kl_ref"] = []
+    # durante il critic warmup blocchiamo tutto tranne la testa di valore per non rovinare la policy BC
+    if value_only:
+        value_params = {id(p) for m in (model.nets if isinstance(model, FactionNets) else [model]) for p in m.value.parameters()}
+        for p in model.parameters():
+            p.requires_grad_(id(p) in value_params)
+    try:
+        for _ in range(cfg.epochs):
+            perm = torch.randperm(size)
+            for start in range(0, size - mb + 1, mb):
+                idx = perm[start:start + mb]
+                c_mb, g_mb, m_mb = t["clearings"][idx], t["global"][idx], t["mask"][idx]
+                logits, value = model(c_mb, g_mb, m_mb)
+                dist = Categorical(logits=logits)
+                log_ratio = dist.log_prob(t["action"][idx]) - t["logp"][idx]
+                ratio = log_ratio.exp()
+                vf = 0.5 * ((value - t["ret"][idx]) ** 2).mean()
+                entropy = dist.entropy().mean()
+                if value_only:
+                    pg = torch.zeros((), dtype=vf.dtype)
+                    loss = cfg.vf_coef * vf
+                else:
+                    adv = normalize_advantages(t["adv"][idx], viewer_faction(g_mb), cfg.faction_adv_norm)
+                    pg = torch.max(-adv * ratio, -adv * ratio.clamp(1 - cfg.clip, 1 + cfg.clip)).mean()
+                    loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy
+                    if ref is not None and kl_coef > 0:
+                        with torch.no_grad():
+                            ref_logits, _ = ref(c_mb, g_mb, m_mb)
+                        kl_ref = torch.distributions.kl_divergence(dist, Categorical(logits=ref_logits)).mean()
+                        loss = loss + kl_coef * kl_ref
+                        stats["kl_ref"].append(kl_ref.item())
+                opt.zero_grad()
+                loss.backward()
+                # con reti separate, una norma per rete: una globale legherebbe i passi delle fazioni
+                for part in model.nets if isinstance(model, FactionNets) else [model]:
+                    nn.utils.clip_grad_norm_(part.parameters(), cfg.max_grad_norm)
+                opt.step()
+                with torch.no_grad():
+                    stats["pg"].append(pg.item())
+                    stats["vf"].append(vf.item())
+                    stats["entropy"].append(entropy.item())
+                    stats["kl"].append(((ratio - 1) - log_ratio).mean().item())
+                    stats["clipfrac"].append(((ratio - 1).abs() > cfg.clip).float().mean().item())
+    finally:
+        if value_only:
+            for p in model.parameters():
+                p.requires_grad_(True)
     return {k: float(np.mean(v)) for k, v in stats.items()}
 
 
@@ -476,9 +506,19 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
 
 
 def train(cfg: Config, out: Path) -> Policy:
+    if cfg.threads > 0:
+        torch.set_num_threads(cfg.threads)
     torch.manual_seed(cfg.seed)
     play = SelfPlay(cfg)
     model = make_model(play.games[0], cfg)
+    ref: Policy | FactionNets | None = None
+    if cfg.init_from:
+        ckpt = torch.load(Path(cfg.init_from), weights_only=True)
+        model.load_state_dict(ckpt["model"])
+        ref = copy.deepcopy(model).requires_grad_(False)
+        if cfg.bc_opponent:
+            play.fixed["bc"] = ref  # type: ignore[assignment]
+            play.rate["bc"] = [1.0 / len(play.factions)] * len(FACTIONS)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
     out.mkdir(parents=True, exist_ok=True)
     (out / "games").mkdir(exist_ok=True)
@@ -490,8 +530,10 @@ def train(cfg: Config, out: Path) -> Policy:
             group["lr"] = cfg.lr * (1 - (it - 1) / cfg.iterations)
         b = play.collect(model)
         collected = time.perf_counter()
-        stats = update(model, opt, b, cfg)
-        if it % cfg.snapshot_every == 0:
+        value_only = it <= cfg.critic_warmup
+        kl_cur = cfg.kl_coef * max(0.0, 1.0 - (it - cfg.critic_warmup - 1) / max(cfg.iterations - cfg.critic_warmup, 1)) if not value_only else 0.0
+        stats = update(model, opt, b, cfg, ref=ref, kl_coef=kl_cur, value_only=value_only)
+        if it % cfg.snapshot_every == 0 and not value_only:
             play.snapshot(model)
         done = play.finished[-400:]
         tie = 1 / len(play.factions)
@@ -542,8 +584,9 @@ def train(cfg: Config, out: Path) -> Policy:
 
 def load(path: Path) -> tuple[Policy, Config]:
     ckpt = torch.load(path, weights_only=True)
-    cfg = Config(**ckpt["config"])
-    model = make_model(SelfPlay(Config(**{**ckpt["config"], "envs": 1})).games[0], cfg)
+    raw = {k: v for k, v in ckpt["config"].items() if k in Config.__dataclass_fields__}
+    cfg = Config(**raw)
+    model = make_model(SelfPlay(Config(**{**raw, "envs": 1})).games[0], cfg)
     model.load_state_dict(ckpt["model"])
     return model, cfg
 
