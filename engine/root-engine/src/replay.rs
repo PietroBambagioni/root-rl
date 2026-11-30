@@ -534,6 +534,18 @@ impl Trace {
     }
 }
 
+impl Drop for Trace {
+    // distrugge la catena in modo iterativo: la drop automatica ricorre su `prev` e sfora lo
+    // stack con tracce lunghe (migliaia di passi)
+    fn drop(&mut self) {
+        let mut cur = self.prev.take();
+        while let Some(node) = cur {
+            // si ferma al primo nodo condiviso con un altro ramo della ricerca
+            cur = Arc::into_inner(node).and_then(|mut t| t.prev.take());
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Node {
     game: GameState,
@@ -1263,6 +1275,26 @@ mod tests {
         assert!(replay(&r).is_ok());
         r.winner = r.winner.map(|w| 1 - w);
         assert!(replay(&r).is_err());
+    }
+
+    #[test]
+    fn a_long_trace_is_dropped_without_overflowing_the_stack() {
+        let mut trace = None;
+        for _ in 0..1_000_000 {
+            trace = Trace::push(&trace, TraceStep::Chance(ChanceOutcome::Index(0)));
+        }
+        drop(trace);
+    }
+
+    #[test]
+    fn a_shared_trace_prefix_survives_dropping_one_branch() {
+        let mut prefix = None;
+        for _ in 0..3 {
+            prefix = Trace::push(&prefix, TraceStep::Chance(ChanceOutcome::Index(0)));
+        }
+        let branch = Trace::push(&prefix, TraceStep::Chance(ChanceOutcome::Index(1)));
+        drop(branch);
+        assert_eq!(Trace::to_vec(prefix).len(), 3);
     }
 
     #[test]
