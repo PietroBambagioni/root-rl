@@ -167,3 +167,9 @@ Attivato in modalità headless impostando `ROOT_BRIDGE_PORT=<porta>` su `127.0.0
   `CommandTimeoutMs = 300 s` su `ReadCommand`, `SendTimeoutMs = 30 s`) e `HeadlessRunner` valida
   che `agent_faction` corrisponda a un seggio del template (altrimenti segnala errore su `done`
   senza lanciare 4 IA).
+- Il gioco digitale **non è deterministico**: `randomSeed` fissa semi, mazzo e missioni, ma
+  ordine di turno, oggetti delle rovine e mosse dell'IA usano altra casualità (verificato con due
+  bottle allo stesso seed, 01/12/2026). Per questo il comando `start` accetta `seat_order`
+  (fazioni nell'ordine di turno) che `HeadlessRunner` scrive in `PlayerStartingOrder`
+  (= posizione nel giro), e `tools/eval_oracle.py` ruota i seggi in modo bilanciato
+  (ogni fazione in ogni seggio, `--games-per-level` multiplo di 16) riportando l'IC95 di Wilson.

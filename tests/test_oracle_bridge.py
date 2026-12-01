@@ -561,3 +561,53 @@ def test_eval_oracle_summary_and_html_report(tmp_path: Path) -> None:
     assert "| Easy |" in md and "| Hard |" in md and "Fedeltà" in md
     doc = render_html(summary, rows)
     assert "Valutazione contro le IA" in doc and "0-diff (tronc.)" in doc and "Law 2.1" in doc
+
+
+def _eval_oracle() -> Any:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import eval_oracle
+
+    return eval_oracle
+
+
+def test_eval_oracle_jobs_rotate_seats_balanced_per_faction() -> None:
+    """Il gioco sceglie l'ordine di turno con una casualità che non dipende da `randomSeed`:
+    i seggi li assegnamo noi, con ogni (fazione, seggio) coperto lo stesso numero di volte."""
+    eo = _eval_oracle()
+    templates = [Path("a.json"), Path("b.json"), Path("c.json")]
+    jobs = eo.build_jobs(["easy", "hard"], 32, templates, seed=100)
+    assert len(jobs) == 64
+    assert [j["seed"] for j in jobs] == list(range(100, 164))
+    for lv in ("easy", "hard"):
+        cells: dict[tuple[str, int], int] = {}
+        for j in (j for j in jobs if j["level"] == lv):
+            assert sorted(j["seat_order"]) == sorted(eo.ORACLE_FACTIONS)
+            key = (j["faction"], j["seat_order"].index(j["faction"]))
+            cells[key] = cells.get(key, 0) + 1
+        assert cells == {(f, s): 2 for f in eo.ORACLE_FACTIONS for s in range(4)}
+
+
+def test_eval_oracle_jobs_reject_unbalanced_game_count() -> None:
+    eo = _eval_oracle()
+    with pytest.raises(ValueError):
+        eo.build_jobs(["easy"], 40, [Path("a.json")], seed=0)
+
+
+def test_eval_oracle_summary_reports_wilson_ci95() -> None:
+    eo = _eval_oracle()
+    lo, hi = eo.wilson_ci95(10, 40)
+    assert (round(lo, 3), round(hi, 3)) == (0.142, 0.402)
+    assert eo.wilson_ci95(0, 0) == (0.0, 1.0)
+    rows = [
+        {"level": "hard", "faction": f, "seat": s, "seed": i, "winner": "Eyrie", "won": f == "Eyrie",
+         "stalled": False, "seconds": 1.0, "decisions": 10, "policy_matches": 9, "fallbacks": 1,
+         "replay_ok": True, "replay_truncated": False, "replay_error": None}
+        for i, (f, s) in enumerate((f, s) for f in ("Marquise", "Eyrie", "Alliance", "Vagabond") for s in range(4))
+    ]
+    info = eo.summarize_results(rows, "ckpt.pt", ["hard"])["levels"]["hard"]
+    assert info["win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(4, 16)]
+    assert info["by_faction"]["Eyrie"]["win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(4, 4)]
+    assert info["by_seat"]["0"]["win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(1, 4)]
+    assert "IC95" in eo.format_markdown_table(eo.summarize_results(rows, "ckpt.pt", ["hard"]))

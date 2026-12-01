@@ -8,7 +8,7 @@ e `Hard` (2), verifica a fine partita 0 differenze motore/gioco tramite `oracle_
 Uso tipico:
   uv run python tools/eval_oracle.py \
       --checkpoint checkpoints/ppo_bc20k_2500it_seed1/best.pt \
-      --games-per-level 40 --levels easy,medium,hard --bottles 4 \
+      --games-per-level 128 --levels easy,medium,hard --bottles 4 \
       --out checkpoints/eval_oracle_ppo2500
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import fcntl
 import html
 import json
+import math
 import os
 import shutil
 import socket
@@ -151,6 +152,7 @@ def _run_worker(
                 "ai_level": int(job["ai_level"]),
                 "random_suits": bool(random_suits),
                 "agent_faction": fac,
+                "seat_order": job["seat_order"],
             }
             wfile.write(json.dumps(cmd) + "\n")
             wfile.flush()
@@ -261,6 +263,52 @@ def _run_worker(
     return results
 
 
+def build_jobs(
+    levels: list[str], games_per_level: int, templates: list[Path], seed: int
+) -> list[dict[str, Any]]:
+    """Piano bilanciato per livello: ogni (fazione dell'agente, seggio) compare lo stesso numero
+    di volte. Il gioco digitale sceglie l'ordine di turno, gli oggetti delle rovine e le mosse
+    dell'IA con una casualità che non dipende da `randomSeed` (che fissa solo semi, mazzo e
+    missioni): i seggi li imponiamo noi con `seat_order` e la riproducibilità è statistica."""
+    n = len(ORACLE_FACTIONS)
+    if games_per_level <= 0 or games_per_level % (n * n):
+        raise ValueError(f"--games-per-level deve essere un multiplo positivo di {n * n} (fazione × seggio)")
+    jobs: list[dict[str, Any]] = []
+    seed_cur = seed
+    for lv in levels:
+        for i in range(games_per_level):
+            # rotazione ciclica dell'ordine base: in 16 partite ogni fazione occupa ogni seggio
+            shift = (i // n) % n
+            jobs.append(
+                {
+                    "level": lv,
+                    "ai_level": LEVEL_TO_ID[lv],
+                    "faction": ORACLE_FACTIONS[i % n],
+                    "seat_order": [ORACLE_FACTIONS[(s + shift) % n] for s in range(n)],
+                    "template": str(templates[i % len(templates)]),
+                    "seed": seed_cur,
+                }
+            )
+            seed_cur += 1
+    return jobs
+
+
+def wilson_ci95(wins: int, games: int) -> tuple[float, float]:
+    """Intervallo di confidenza di Wilson al 95% per un win-rate (`(0, 1)` senza partite)."""
+    if games == 0:
+        return 0.0, 1.0
+    z = 1.959963984540054
+    p = wins / games
+    den = 1 + z * z / games
+    center = p + z * z / (2 * games)
+    margin = z * math.sqrt(p * (1 - p) / games + z * z / (4 * games * games))
+    return max(0.0, (center - margin) / den), min(1.0, (center + margin) / den)
+
+
+def _ci(wins: int, games: int) -> list[float]:
+    return [round(x, 4) for x in wilson_ci95(wins, games)]
+
+
 def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[str]) -> dict[str, Any]:
     """Aggrega le partite per livello, fazione e seggio (ordine di turno 0..3).
     Gli stalli restano nel denominatore del win-rate (mai scartati silenziosamente)."""
@@ -279,6 +327,7 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
                 "stalled": sum(1 for r in fs if r["stalled"]),
                 "wins": wins,
                 "win_rate": round(wins / len(fs), 4) if fs else 0.0,
+                "win_rate_ci95": _ci(wins, len(fs)),
             }
         seat_stats: dict[str, Any] = {}
         for s in range(4):
@@ -288,6 +337,7 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
                 "games": len(ss),
                 "wins": wins,
                 "win_rate": round(wins / len(ss), 4) if ss else 0.0,
+                "win_rate_ci95": _ci(wins, len(ss)),
             }
         total_wins = sum(1 for r in sub if r["won"])
         replay_clean = sum(1 for r in completed if r["replay_ok"] and not r["replay_truncated"])
@@ -306,6 +356,7 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
             "stalled": stalled_count,
             "wins": total_wins,
             "win_rate": round(total_wins / len(sub), 4) if sub else 0.0,
+            "win_rate_ci95": _ci(total_wins, len(sub)),
             "mean_faction_win_rate": round(
                 sum(fac_stats[f]["win_rate"] for f in factions) / len(factions), 4
             ),
@@ -350,7 +401,7 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
 def format_markdown_table(summary: dict[str, Any]) -> str:
     factions = [SHORT_NAME[f] for f in ORACLE_FACTIONS]
     lines = [
-        "| Livello IA | Partite | Marquise | Eyrie | Alliance | Vagabond | **Media** | Fedeltà | Sync err | 0-diff (pulite/tronc.) |",
+        "| Livello IA | Partite | Marquise | Eyrie | Alliance | Vagabond | **Media** [IC95] | Fedeltà | Sync err | 0-diff (pulite/tronc.) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for lv, info in summary["levels"].items():
@@ -361,9 +412,10 @@ def format_markdown_table(summary: dict[str, Any]) -> str:
             if info["replay_truncated"] == 0
             else f"{info['replay_clean']}+{info['replay_truncated']}t/{info['completed']}"
         )
+        lo, hi = info["win_rate_ci95"]
         lines.append(
             f"| {lv.capitalize()} | {games_col} | {' | '.join(cols)} | "
-            f"**{info['win_rate'] * 100:.1f}%** | {info['policy_fidelity'] * 100:.1f}% | "
+            f"**{info['win_rate'] * 100:.1f}%** [{lo * 100:.0f}–{hi * 100:.0f}] | {info['policy_fidelity'] * 100:.1f}% | "
             f"{info['sync_errors']} ({info['games_with_sync_errors']}g) | {diff_col} |"
         )
     return "\n".join(lines)
@@ -388,9 +440,10 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
             else f"{info['replay_clean']} + {info['replay_truncated']} tronc. / {info['completed']}"
         )
         games_td = str(info["games"]) if info["stalled"] == 0 else f"{info['games']} <small>({info['stalled']} st.)</small>"
+        lo, hi = info["win_rate_ci95"]
         level_rows.append(
             f"<tr><td><b>{html.escape(lv.capitalize())}</b></td><td>{games_td}</td>{tds}"
-            f"<td><b>{info['win_rate'] * 100:.1f}%</b></td><td>{seats_td}</td>"
+            f"<td><b>{info['win_rate'] * 100:.1f}%</b> <small>[{lo * 100:.0f}–{hi * 100:.0f}]</small></td><td>{seats_td}</td>"
             f"<td>{info['policy_fidelity'] * 100:.1f}%</td>"
             f"<td>{info['sync_errors']} <small>({info['games_with_sync_errors']}g)</small></td>"
             f"<td>{diff_td}</td></tr>"
@@ -433,7 +486,9 @@ Fedeltà policy: <b>{summary['policy_fidelity'] * 100:.1f}%</b> ({summary['total
 Errori sync specchio: <b>{summary['total_sync_errors']}</b> ({summary['total_games_with_sync_errors']} partite) ·
 Riconciliazioni live: <b>Law 2.1={summary['total_law21_reconciles']}</b>, <b>Law 8.4.2.III={summary['total_law842_vp_adjustments']}</b> ·
 Verifica offline: <b>{summary['total_replay_clean']}</b> pulite, <b>{summary['total_replay_truncated']}</b> troncate, <b>{summary['total_replay_diffs']}</b> differenze</p>
-<h2>Win-rate per livello, fazione e seggio (parità a 4 giocatori = 25,0%)</h2>
+<h2>Win-rate per livello, fazione e seggio (parità a 4 giocatori = 25,0%; totale con IC95 di Wilson)</h2>
+<p class="meta">Il gioco digitale non è deterministico (ordine di turno, rovine e IA non dipendono dal seed):
+i seggi sono ruotati in modo bilanciato e i risultati vanno letti entro l'intervallo di confidenza.</p>
 <table>
 <thead><tr><th>Livello</th><th>Partite</th><th>Marquise</th><th>Eyrie</th><th>Alliance</th><th>Vagabond</th><th>Totale</th><th>Per seggio</th><th>Fedeltà</th><th>Sync err</th><th>0-diff</th></tr></thead>
 <tbody>{''.join(level_rows)}</tbody>
@@ -449,7 +504,7 @@ Verifica offline: <b>{summary['total_replay_clean']}</b> pulite, <b>{summary['to
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--games-per-level", type=int, default=40, help="Partite per livello (divise equamente fra le 4 fazioni)")
+    parser.add_argument("--games-per-level", type=int, default=128, help="Partite per livello (multiplo di 16: ogni fazione in ogni seggio)")
     parser.add_argument("--levels", type=str, default="easy,medium,hard")
     parser.add_argument("--bottles", type=int, default=4)
     parser.add_argument("--seed", type=int, default=10_000)
@@ -471,6 +526,10 @@ def main() -> None:
     templates = sorted((ROOT / "oracle/match_templates").glob("marquise_eyrie_alliance_vagabond_fall_*.json"))
     if not templates:
         raise SystemExit("nessun template 4p trovato in oracle/match_templates/")
+    try:
+        all_jobs = build_jobs(levels, args.games_per_level, templates, args.seed)
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
 
     args.out.mkdir(parents=True, exist_ok=True)
     raw_dir = args.out / "raw_logs"
@@ -479,24 +538,6 @@ def main() -> None:
     metrics_path.write_text("", encoding="utf-8")
 
     _sync_plugin(args.bottles)
-
-    # Costruisci piano bilanciato: tutte le 4 fazioni equamente coperte per ogni livello
-    all_jobs: list[dict[str, Any]] = []
-    seed_cur = args.seed
-    for lv in levels:
-        for i in range(args.games_per_level):
-            fac = ORACLE_FACTIONS[i % len(ORACLE_FACTIONS)]
-            tmpl = templates[i % len(templates)]
-            all_jobs.append(
-                {
-                    "level": lv,
-                    "ai_level": LEVEL_TO_ID[lv],
-                    "faction": fac,
-                    "template": str(tmpl),
-                    "seed": seed_cur,
-                }
-            )
-            seed_cur += 1
 
     # Distribuisci in round-robin sulle bottle
     shards: list[list[dict[str, Any]]] = [[] for _ in range(args.bottles)]

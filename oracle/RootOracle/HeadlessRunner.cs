@@ -359,6 +359,12 @@ public class HeadlessRunner : MonoBehaviour
         int aiLevel = root.TryGetProperty("ai_level", out var aiProp) ? aiProp.GetInt32() : _aiLevel;
         bool randomSuits = root.TryGetProperty("random_suits", out var rsProp) && rsProp.GetBoolean();
         string agentFaction = root.GetProperty("agent_faction").GetString() ?? "";
+        // Ordine di turno imposto da Python (T4.7): il gioco altrimenti lo sceglie con una casualità
+        // che non dipende da `randomSeed`. `PlayerStartingOrder` = posizione nel giro di turno.
+        var seatOrder = new List<string>();
+        if (root.TryGetProperty("seat_order", out var seatProp))
+            foreach (var s in seatProp.EnumerateArray())
+                seatOrder.Add(s.GetString() ?? "");
 
         _gameIndex++;
         var mid = Canis.json.JSON.Deserialize(templateJson, Il2CppType.Of<TuberMatchInitData>()).Cast<TuberMatchInitData>();
@@ -378,12 +384,18 @@ public class HeadlessRunner : MonoBehaviour
         _lastHumanCounter = -1;
 
         var humanIndices = new HashSet<int>();
+        var unseated = new List<string>();
         if (mid.TuberPlayers != null)
         {
             for (int i = 0; i < mid.TuberPlayers.Count; i++)
             {
                 var p = mid.TuberPlayers[i];
                 string fac = p.Faction.ToString();
+                if (seatOrder.Count > 0)
+                {
+                    p.PlayerStartingOrder = seatOrder.IndexOf(fac);
+                    if (p.PlayerStartingOrder < 0) unseated.Add(fac);
+                }
                 bool isAgent = fac == agentFaction;
                 p.isHuman = isAgent;
                 p.aiLevel = isAgent ? 0 : aiLevel;
@@ -411,6 +423,13 @@ public class HeadlessRunner : MonoBehaviour
         {
             string avail = string.Join(", ", AccountToFaction.Values);
             string err = $"agent_faction '{agentFaction}' non trovata nel template (disponibili: {avail})";
+            Plugin.Logger.LogError($"HeadlessRunner: {err}");
+            BridgeClient.SendDone("", stalled: true, guid, 0, err);
+            return false;
+        }
+        if (unseated.Count > 0)
+        {
+            string err = $"seat_order [{string.Join(", ", seatOrder)}] non contiene: {string.Join(", ", unseated)}";
             Plugin.Logger.LogError($"HeadlessRunner: {err}");
             BridgeClient.SendDone("", stalled: true, guid, 0, err);
             return false;

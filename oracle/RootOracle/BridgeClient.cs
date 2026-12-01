@@ -12,7 +12,8 @@ namespace RootOracle;
 // Ponte TCP locale (127.0.0.1:<porta>) fra HeadlessRunner e l'agente Python (T4.4(2), T4.7).
 // Protocollo a righe JSON delimitate da '\n':
 //   C# -> Py: {"type":"ready"}
-//   Py -> C#: {"cmd":"start","template":"...","seed":N,"ai_level":2,"random_suits":true,"agent_faction":"MarquiseDeCat"}
+//   Py -> C#: {"cmd":"start","template":"...","seed":N,"ai_level":2,"random_suits":true,"agent_faction":"MarquiseDeCat",
+//             "seat_order":["WoodlandAlliance","Vagabond","MarquiseDeCat","EyrieDynasties"]}  (seat_order opzionale)
 //             oppure {"cmd":"quit"}
 //   C# -> Py: {"type":"msg","msg":<DWDEvent JSON>}          (flusso osservatore to == "")
 //   C# -> Py: {"type":"checkpoint","prompt":"..."}          (prima di ogni scelta IA avversaria)
