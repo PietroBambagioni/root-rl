@@ -34,6 +34,8 @@ internal static class MessageLogger
     internal static bool ObserverOnly;
     internal static bool WriteSnapshots = true;
     internal static bool Buffered;
+    // In modalità bridge: filtra eventuali messaggi tardivi della partita precedente
+    internal static string ActiveGameFilter = "";
 
     internal static void Open(string bepinexDir) => OpenDir(Path.Combine(bepinexDir, "oracle_logs"));
 
@@ -55,22 +57,34 @@ internal static class MessageLogger
         }
     }
 
+    internal static void FlushCurrent()
+    {
+        lock (Lock)
+        {
+            _writer?.Flush();
+        }
+    }
+
     // Prefix: il messaggio viene registrato prima che il gioco lo elabori.
     private static void Prefix(Canis.Match __instance, AccountID accountID, DWDEvent message, bool shouldStoreDisplayAction)
     {
         if (_dir == "" || message == null) return;
         if (ObserverOnly && accountID != null) return;
+        string gid = __instance.GameID._ID.ToString();
+        if (!string.IsNullOrEmpty(ActiveGameFilter) && gid != ActiveGameFilter) return;
         try
         {
             string json = Canis.json.JSON.ToJSON(message, false);
             string to = accountID?.ToString() ?? "";
             lock (Lock)
             {
-                SwitchGame(__instance.GameID._ID.ToString());
+                SwitchGame(gid);
                 // Istantanea una sola volta per messaggio: sul flusso senza destinatario
                 if (WriteSnapshots && to == "" && IsCheckpoint(json)) WriteSnapshot(__instance);
                 _writer!.WriteLine($"{{\"seq\":{_seq++},\"to\":\"{to}\",\"store\":{(shouldStoreDisplayAction ? "true" : "false")},\"msg\":{json}}}");
             }
+            if (to == "" && BridgeClient.Active)
+                BridgeClient.SendObserverMsg(json);
         }
         catch (Exception e)
         {
@@ -125,9 +139,11 @@ internal static class DecisionLogger
     [HarmonyPatch(typeof(TuberMatch), nameof(TuberMatch.GetPreAIDecisionAction)), HarmonyPrefix]
     private static void AIRequest(SelectionMessage selection) => Log("request", selection);
 
-    // Richiesta registrata per un giocatore (umano)
+    // Richiesta registrata per un giocatore (umano); in modalità bridge usa "request" così
+    // `tools/oracle_to_replay.py` valida anche le decisioni dell'agente a 0 differenze.
     [HarmonyPatch(typeof(Canis.Match), nameof(Canis.Match.SetPlayerSelectionMessage)), HarmonyPrefix]
-    private static void PlayerRequest(SelectionMessage selectionMsg) => Log("request_player", selectionMsg);
+    private static void PlayerRequest(SelectionMessage selectionMsg) =>
+        Log(BridgeClient.Active ? "request" : "request_player", selectionMsg);
 
     // Risposta consumata dal thread della partita
     [HarmonyPatch(typeof(MatchThreadV2), nameof(MatchThreadV2.ConsumeCounter)), HarmonyPrefix]

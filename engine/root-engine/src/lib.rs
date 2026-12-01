@@ -24,7 +24,7 @@ pub use encoding::{
 pub use factions::eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};
 pub use factions::Faction;
 pub use map::{Clearing, Forest, Map, Suit};
-pub use replay::{export_replay_samples, ReplaySamples};
+pub use replay::{export_replay_samples, OracleMirror, ReplaySamples};
 pub use rng::Rng;
 pub use state::{
     Action, Button, Chance, ChanceOutcome, Config, EngineError, GameState, Pending, Question,

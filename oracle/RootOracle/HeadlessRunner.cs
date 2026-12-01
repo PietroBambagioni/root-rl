@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using BepInEx;
 using Canis;
 using Canis.json.events;
+using Canis.messages.sequence;
 using Canis.utils.ids;
 using HarmonyLib;
 using Il2CppInterop.Runtime;
@@ -55,10 +57,21 @@ public class HeadlessRunner : MonoBehaviour
     private static int _messages;
     private static volatile bool _allowQuit;
 
+    // Stato bridge TCP (T4.7): attivo quando ROOT_BRIDGE_PORT > 0
+    private static int _bridgePort;
+    private static AccountID? _humanAccount;
+    private static string _humanAccountId = "";
+    private static string _currentGameId = "";
+    private static readonly object SelectionLock = new();
+    private static string? _pendingSelectionJson;
+    private static int _lastHumanCounter = -1;
+
     public HeadlessRunner(IntPtr ptr) : base(ptr) { }
 
     internal static void Install(Harmony harmony, bool logMessages)
     {
+        _bridgePort = EnvInt("ROOT_BRIDGE_PORT", 0);
+        if (_bridgePort > 0) logMessages = true;
         if (logMessages)
         {
             MessageLogger.ObserverOnly = Environment.GetEnvironmentVariable("ROOT_HEADLESS_ALL_RECIPIENTS") != "1";
@@ -73,11 +86,13 @@ public class HeadlessRunner : MonoBehaviour
             harmony.PatchAll(typeof(DecisionLogger));
         }
         harmony.PatchAll(typeof(DecreeMovePatch));
+        harmony.PatchAll(typeof(VagabondDiscardPatch));
         harmony.PatchAll(typeof(HeadlessHooks));
     }
 
     private static void Finish(int code)
     {
+        BridgeClient.Close();
         MessageLogger.Close();
         _allowQuit = true;
         Application.Quit(code);
@@ -130,11 +145,53 @@ public class HeadlessRunner : MonoBehaviour
                 $"template={templatePath}, games={_gamesTarget}, seed={_seedBase}, " +
                 $"aiLevel={_aiLevel}, randomSuits={_randomSuits ?? "template"}");
             _totalSw = Stopwatch.StartNew();
-            StartNextGame();
+            if (_bridgePort > 0)
+            {
+                BridgeClient.Connect(_bridgePort);
+                BridgeClient.SendReady();
+                if (!StartNextBridgeGame())
+                    Finish(0);
+            }
+            else
+            {
+                StartNextGame();
+            }
             return;
         }
 
         if (_match == null) return;
+
+        // In modalità bridge drena le richieste in sospeso del seggio controllato dall'agente Python
+        if (_bridgePort > 0)
+        {
+            for (int step = 0; step < 16; step++)
+            {
+                string? selJson;
+                lock (SelectionLock)
+                {
+                    selJson = _pendingSelectionJson;
+                    _pendingSelectionJson = null;
+                }
+                if (selJson == null) break;
+                var reply = BridgeClient.RequestDecision(selJson);
+                if (reply == null)
+                {
+                    Plugin.Logger.LogWarning("BridgeClient: connessione chiusa dal server Python");
+                    Finish(0);
+                    return;
+                }
+                var respObj = BridgeClient.DeserializeResponse(reply.Value.kind, reply.Value.msgJson);
+                if (respObj == null)
+                {
+                    Plugin.Logger.LogError($"BridgeClient: deserializzazione fallita per {reply.Value.kind}");
+                    Finish(1);
+                    return;
+                }
+                Interlocked.Increment(ref _decisions);
+                _match.Write(respObj, _humanAccount);
+                if (_match.WinnerExists || _finished) break;
+            }
+        }
 
         int progress = (_decisions - _decBefore) + (_messages - _msgBefore);
         double elapsed = _gameSw!.Elapsed.TotalSeconds;
@@ -145,11 +202,13 @@ public class HeadlessRunner : MonoBehaviour
         }
 
         bool done = _match.WinnerExists || _finished;
-        bool stalled = (elapsed - _lastProgressAt) > _stallTimeout;
+        int curDecs = _decisions - _decBefore;
+        bool stalled = (elapsed - _lastProgressAt) > _stallTimeout || (_bridgePort > 0 && curDecs > 2000);
         if (!done && !stalled) return;
 
         _gameSw.Stop();
         int decs = _decisions - _decBefore;
+        string winner = "";
         if (stalled && !done)
         {
             _stalled++;
@@ -160,7 +219,7 @@ public class HeadlessRunner : MonoBehaviour
         {
             _completed++;
             string winnerId = _match.Winner?.ToString() ?? "";
-            string winner = AccountToFaction.TryGetValue(winnerId, out string? fac) ? fac : winnerId;
+            winner = AccountToFaction.TryGetValue(winnerId, out string? fac) ? fac : winnerId;
             if (!string.IsNullOrEmpty(winner))
                 WinsByFaction[winner] = WinsByFaction.TryGetValue(winner, out int c) ? c + 1 : 1;
             Plugin.Logger.LogInfo(
@@ -169,6 +228,14 @@ public class HeadlessRunner : MonoBehaviour
         }
 
         _match = null;
+        if (_bridgePort > 0)
+        {
+            MessageLogger.FlushCurrent();
+            BridgeClient.SendDone(winner, stalled && !done, _currentGameId, decs);
+            if (!StartNextBridgeGame())
+                Finish(0);
+            return;
+        }
         if (_gamesTarget == 0 || _gameIndex < _gamesTarget)
         {
             StartNextGame();
@@ -188,8 +255,33 @@ public class HeadlessRunner : MonoBehaviour
     private static void OnMessage(AccountID acc, DWDEvent ev)
     {
         Interlocked.Increment(ref _messages);
-        if (ev != null && ev.GetIl2CppType().Name == "GameResults")
+        if (ev == null) return;
+        string typeName = ev.GetIl2CppType().Name;
+        if (typeName == "GameResults")
             _finished = true;
+        if (_bridgePort > 0 && !string.IsNullOrEmpty(_humanAccountId) && acc?.ToString() == _humanAccountId)
+        {
+            var seqMsg = ev.TryCast<SequenceMessage>();
+            var sel = seqMsg?.Msg?.TryCast<SelectionMessage>() ?? ev.TryCast<SelectionMessage>();
+            if (sel != null)
+            {
+                int counter = sel.Counter;
+                lock (SelectionLock)
+                {
+                    if (counter != _lastHumanCounter)
+                    {
+                        _lastHumanCounter = counter;
+                        string json = Canis.json.JSON.ToJSON(sel, false);
+                        // I prompt di conferma Undo esistono solo nell'UI umana e non sono punti di
+                        // controllo della Law: non vanno registrati come "request" nel log replay.
+                        string pid = sel.Prompt?.ID ?? "";
+                        if (!pid.StartsWith("tuber.canis.undo.", StringComparison.Ordinal))
+                            MessageLogger.WriteExtra("request", json);
+                        _pendingSelectionJson = json;
+                    }
+                }
+            }
+        }
     }
 
     private static void StartNextGame()
@@ -245,6 +337,87 @@ public class HeadlessRunner : MonoBehaviour
         match.Start();
     }
 
+    private static bool StartNextBridgeGame()
+    {
+        using var doc = BridgeClient.ReadCommand();
+        if (doc == null) return false;
+        var root = doc.RootElement;
+        string cmd = root.GetProperty("cmd").GetString() ?? "";
+        if (cmd != "start") return false;
+
+        string templateJson = root.TryGetProperty("template", out var tmplProp) && !string.IsNullOrWhiteSpace(tmplProp.GetString())
+            ? File.ReadAllText(tmplProp.GetString()!)
+            : _json!;
+        int seed = root.TryGetProperty("seed", out var seedProp) ? seedProp.GetInt32() : new System.Random().Next(1, int.MaxValue);
+        int aiLevel = root.TryGetProperty("ai_level", out var aiProp) ? aiProp.GetInt32() : _aiLevel;
+        bool randomSuits = root.TryGetProperty("random_suits", out var rsProp) && rsProp.GetBoolean();
+        string agentFaction = root.GetProperty("agent_faction").GetString() ?? "";
+
+        _gameIndex++;
+        var mid = Canis.json.JSON.Deserialize(templateJson, Il2CppType.Of<TuberMatchInitData>()).Cast<TuberMatchInitData>();
+        string guid = Guid.NewGuid().ToString();
+        _currentGameId = guid;
+        MessageLogger.ActiveGameFilter = guid;
+        mid.gameID = GameID.CreateID(guid).Cast<GameID>();
+        mid.randomSeed = seed;
+        mid.createdAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (mid.options != null)
+            mid.options["RandomSuits"] = randomSuits ? "True" : "False";
+
+        AccountToFaction.Clear();
+        _humanAccount = null;
+        _humanAccountId = "";
+        lock (SelectionLock) { _pendingSelectionJson = null; }
+        _lastHumanCounter = -1;
+
+        var humanIndices = new HashSet<int>();
+        if (mid.TuberPlayers != null)
+        {
+            for (int i = 0; i < mid.TuberPlayers.Count; i++)
+            {
+                var p = mid.TuberPlayers[i];
+                string fac = p.Faction.ToString();
+                bool isAgent = fac == agentFaction;
+                p.isHuman = isAgent;
+                p.aiLevel = isAgent ? 0 : aiLevel;
+                if (isAgent)
+                {
+                    humanIndices.Add(i);
+                    _humanAccount = p.accountID;
+                    _humanAccountId = p.accountID?.ToString() ?? "";
+                }
+                string? acc = p.accountID?.ToString();
+                if (!string.IsNullOrEmpty(acc))
+                    AccountToFaction[acc] = fac;
+            }
+        }
+        if (mid.players != null)
+        {
+            for (int i = 0; i < mid.players.Count; i++)
+            {
+                bool isAgent = humanIndices.Contains(i);
+                mid.players[i].isHuman = isAgent;
+                mid.players[i].aiLevel = isAgent ? 0 : aiLevel;
+            }
+        }
+
+        _decBefore = _decisions;
+        _msgBefore = _messages;
+        _finished = false;
+        _lastProgressCount = -1;
+        _lastProgressAt = 0;
+        _gameSw = Stopwatch.StartNew();
+
+        var match = new TuberMatch();
+        match.UseTimers = false;
+        match.UseTurnTimers = false;
+        match.SetMessageDispatcher(_dispatcher);
+        match.Configure(mid);
+        _match = match;
+        match.Start();
+        return true;
+    }
+
     private static string? EnvStr(string name)
     {
         string? v = Environment.GetEnvironmentVariable(name);
@@ -272,6 +445,26 @@ public class HeadlessRunner : MonoBehaviour
         private static void CountDecision(SelectionMessage selection)
         {
             Interlocked.Increment(ref _decisions);
+            if (_bridgePort > 0 && BridgeClient.Active && selection != null)
+            {
+                string promptId = selection.Prompt?.ID ?? "";
+                BridgeClient.SendCheckpoint(promptId);
+            }
+        }
+
+        [HarmonyPatch(typeof(Canis.Match), nameof(Canis.Match.SetPlayerSelectionMessage))]
+        [HarmonyPostfix]
+        private static void OnHumanSelection(AccountID accountID, SelectionMessage selectionMsg)
+        {
+            if (_bridgePort <= 0 || selectionMsg == null || string.IsNullOrEmpty(_humanAccountId)) return;
+            if (accountID?.ToString() != _humanAccountId) return;
+            int counter = selectionMsg.Counter;
+            lock (SelectionLock)
+            {
+                if (counter == _lastHumanCounter) return;
+                _lastHumanCounter = counter;
+                _pendingSelectionJson = Canis.json.JSON.ToJSON(selectionMsg, false);
+            }
         }
 
         // In `-batchmode -nographics` il client può invocare Application.Quit() allo splash/landing:

@@ -144,3 +144,20 @@ direttamente `TuberMatch` dentro `Root.exe -batchmode -nographics`:
   **~5 s/partita** per istanza (~11–14 partite/min, **~16×** rispetto alla modalità grafica ×20).
   Con 4–8 istanze headless: ~45–100 partite/min. I log `.jsonl` prodotti hanno lo stesso formato
   di T2.5b/c e passano `oracle_replay.py` e `oracle_to_replay.py` + `replay.rs` a 0 differenze.
+
+## Ponte TCP agente ↔ gioco digitale (`BridgeClient.cs`, T4.4(2) / T4.7)
+
+Attivato in modalità headless impostando `ROOT_BRIDGE_PORT=<porta>` su `127.0.0.1`:
+- `HeadlessRunner` mantiene il processo `Root.exe` attivo tra più partite e riceve comandi JSON
+  (`start` / `quit`) dal server Python (`tools/eval_oracle.py`), impostando `isHuman = true` sul
+  solo seggio controllato dall'agente e `aiLevel` (`0=Easy`, `1=Medium`, `2=Hard`) sugli altri 3.
+- `MessageLogger` inoltra in tempo reale il flusso osservatore (`to == ""`, filtrato per `gameID`)
+  e `GetPreAIDecisionAction` invia un `checkpoint` prima di ogni scelta IA avversaria così
+  `root_rs.OracleMirror` avanza incrementalmente (`~1 ms/checkpoint`).
+- Le richieste al seggio umano arrivano in `OnMessage` incapsulate in `SequenceMessage.Msg`
+  (`SelectionMessage`); le risposte JSON (`SelectionWithTargets` / `GameCustomChoice`) vengono
+  deserializzate con `Canis.json.JSON.Deserialize` e iniettate in `Update()` tramite
+  `_match.Write(respObj, _humanAccount)`. I prompt solo-UI `tuber.canis.undo.*` non vengono
+  registrati come `"request"` nel `.jsonl` di replay.
+- `VagabondDiscardPatch` (`DecreeMovePatch.cs`) completa la risposta dell'IA del Vagabondo su
+  `DiscardItems` fino a `minimumToSelect` (Law 9.6.4, stesso principio di `DecreeMovePatch`).

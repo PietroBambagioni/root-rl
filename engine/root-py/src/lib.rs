@@ -8,7 +8,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
-    Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS, MAX_NODES,
+    OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS,
+    MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -258,9 +259,77 @@ fn replay_samples<'py>(
     ))
 }
 
+/// Specchio incrementale del motore contro una partita live del gioco digitale (T4.7).
+#[pyclass(module = "root_rs")]
+struct OracleMirror {
+    inner: CoreOracleMirror,
+}
+
+#[pymethods]
+impl OracleMirror {
+    #[new]
+    #[pyo3(signature = (map_json, cards_json, factions, suits, deck, quests = None, ruin_items = None))]
+    fn new(
+        map_json: &str,
+        cards_json: &str,
+        factions: Vec<String>,
+        suits: Vec<String>,
+        deck: Vec<String>,
+        quests: Option<Vec<String>>,
+        ruin_items: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        let inner = CoreOracleMirror::new(
+            map_json, cards_json, &factions, &suits, deck, quests, ruin_items,
+        )
+        .map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
+    #[pyo3(signature = (quests = None, ruin_items = None))]
+    fn set_vagabond_setup(
+        &mut self,
+        quests: Option<Vec<String>>,
+        ruin_items: Option<Vec<String>>,
+    ) -> PyResult<()> {
+        self.inner
+            .set_vagabond_setup(quests, ruin_items)
+            .map_err(PyValueError::new_err)
+    }
+
+    #[pyo3(signature = (projection_json, new_dice = Vec::new(), new_refills = Vec::new(), drawn_after_refill = Vec::new()))]
+    fn sync(
+        &mut self,
+        py: Python<'_>,
+        projection_json: &str,
+        new_dice: Vec<[u8; 2]>,
+        new_refills: Vec<Vec<String>>,
+        drawn_after_refill: Vec<String>,
+    ) -> PyResult<usize> {
+        py.allow_threads(|| {
+            self.inner
+                .sync_json(projection_json, new_dice, new_refills, drawn_after_refill)
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    #[pyo3(signature = (decider = None))]
+    fn state(&self, decider: Option<usize>) -> Option<Game> {
+        self.inner.state(decider).map(|g| Game { g })
+    }
+
+    fn candidate_deciders(&self) -> Vec<Option<usize>> {
+        self.inner.candidate_deciders()
+    }
+
+    fn adjust_vp(&mut self, player: usize, delta: i32) {
+        self.inner.adjust_vp(player, delta);
+    }
+}
+
 #[pymodule]
 fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
+    m.add_class::<OracleMirror>()?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
     Ok(())
 }

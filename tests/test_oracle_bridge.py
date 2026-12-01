@@ -1,0 +1,422 @@
+"""Test unitari per il ponte live con il gioco digitale (`rl/oracle_bridge.py`, T4.7)."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+import root_rs
+
+from rl.oracle_bridge import (
+    OracleSession,
+    plan_rust_actions,
+    translate_request,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+
+
+@dataclass
+class FakeEntity:
+    name: str
+    parent: str | None = None
+    attrs: dict[int, Any] = field(default_factory=dict)
+    children: list[str] = field(default_factory=list)
+
+
+def _base_state() -> tuple[dict[str, FakeEntity], str]:
+    """Stato minimale in stile `oracle_replay.State` con 4 fazioni, radure, carte e oggetti."""
+    s: dict[str, FakeEntity] = {}
+    root = "root"
+    s[root] = FakeEntity("Playmat", None, {}, ["board", "p0", "p1", "p2", "p3"])
+    s["board"] = FakeEntity("Board", root, {500189: "Fall"}, [f"c{i}" for i in range(12)] + ["f0", "f1"])
+    for i in range(12):
+        s[f"c{i}"] = FakeEntity(f"BoardNode_{i}", "board", {500000: "Clearing", 500002: i}, [])
+    for j in range(2):
+        s[f"f{j}"] = FakeEntity(f"BoardNode_{12 + j}", "board", {500000: "Forest", 500002: 12 + j}, [])
+    factions = [
+        ("p0", "MarquiseDeCatPlayer", "MarquiseDeCat"),
+        ("p1", "EyrieDynastiesPlayer", "EyrieDynasties"),
+        ("p2", "WoodlandAlliancePlayer", "WoodlandAlliance"),
+        ("p3", "VagabondPlayer", "Vagabond"),
+    ]
+    for pid, pname, fac in factions:
+        s[pid] = FakeEntity(pname, root, {500011: fac}, [])
+    # Pezzi e carte di prova
+    s["w_mar_3"] = FakeEntity("Warrior", "c3", {500009: "Warrior", 500011: "MarquiseDeCat"})
+    s["w_eyr_3"] = FakeEntity("Warrior", "c3", {500009: "Warrior", 500011: "EyrieDynasties"})
+    s["sym_3"] = FakeEntity("Sympathy", "c3", {500009: "Token", 500010: "Sympathy", 500011: "WoodlandAlliance"})
+    s["wood_2"] = FakeEntity("Wood", "c2", {500009: "Token", 500010: "Wood", 500011: "MarquiseDeCat"})
+    s["saw_0"] = FakeEntity("Sawmill", "c0", {500009: "Building", 500008: "Sawmill", 500011: "MarquiseDeCat"})
+    s["card_fox"] = FakeEntity("Playable", "p0", {10020: "fox_anvil"})
+    s["card_bird"] = FakeEntity("Playable", "p0", {10020: "bird_armorers"})
+    s["card_amb"] = FakeEntity("Playable", "p0", {10020: "fox_ambush"})
+    s["dec_rec"] = FakeEntity("RecruitDecree", "p1", {})
+    s["dec_mov"] = FakeEntity("MoveDecree", "p1", {})
+    s["dec_bat"] = FakeEntity("BattleDecree", "p1", {})
+    s["dec_bld"] = FakeEntity("BuildDecree", "p1", {})
+    s["item_boot"] = FakeEntity("TuberItem", "p3", {500009: "Item", 500005: "Boot", 500013: ["Exhausted"]})
+    s["item_sword"] = FakeEntity("TuberItem", "p3", {500009: "Item", 500005: "Sword", 500013: ["Damaged"]})
+    s["item_bag"] = FakeEntity("TuberItem", "p3", {500009: "Item", 500005: "Sack", 500013: []})
+    s["item_tea"] = FakeEntity("TuberItem", "p3", {500009: "Item", 500005: "TeaPot", 500013: ["Exhausted"]})
+    # Abilità
+    for ab in (
+        "BattleAbility", "BuildAbility", "MarchAbility", "OverworkAbility", "RecruitAbility",
+        "CraftAbility", "SpendBirdForAction", "MobilizeAbility", "TrainAbility", "OrganizeAbility",
+        "VagabondAidAbility", "VagabondExploreAbility", "VagabondMoveAbility", "VagabondRepairAbility",
+        "VagabondStrikeAbility", "VagabondQuestAbility",
+    ):
+        s[f"ab_{ab}"] = FakeEntity(ab, "p0", {})
+    return s, root
+
+
+def _swtr(target_map: dict[str, list[dict[str, Any]]], *, forced: bool = False, kind: str = "", prompt: str = "", counter: int = 42) -> dict[str, Any]:
+    return {
+        "name": "SelectionWithTargetsRequired",
+        "value": {
+            "gameID": "g1",
+            "counter": counter,
+            "forced": forced,
+            "targetType": kind,
+            "prompt": {"id": prompt},
+            "targetMap": target_map,
+        },
+    }
+
+
+def test_translate_marquise_menu_battle_and_pass() -> None:
+    s, root = _base_state()
+    req = _swtr(
+        {
+            "ab_BattleAbility": [{"validTargets": ["w_eyr_3", "sym_3"], "numberToSelect": 1, "minimumToSelect": 1}],
+            "ab_BuildAbility": [{"validTargets": ["c0", "c2"], "numberToSelect": 1, "minimumToSelect": 1}],
+        },
+        forced=False,
+        kind="BasicEntityList",
+        prompt="tuber.canis.actions.MarquiseDeCatActions.MarquiseDeCatChoicePhase",
+    )
+    # Battaglia nella radura 3 contro player 2 (Alliance -> sym_3)
+    kind, msg = translate_request(req, s, root, seat=0, plan=["button:Battle", "clearing:3", "player:2"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["entityID"] == "ab_BattleAbility"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["sym_3"]
+
+    # Passa / termina Giorno
+    kind_p, msg_p = translate_request(req, s, root, seat=0, plan=["button:EndDaylight"])
+    assert kind_p == "SelectionWithTargets"
+    assert "selection" not in msg_p
+
+
+def test_translate_ignores_human_undo_ability_prompt() -> None:
+    s, root = _base_state()
+    s["undo_btn"] = FakeEntity("UndoAbility", "p0", {})
+    # Prompt di conferma post-setup: unico tasto è UndoAbility (forced=False) -> deve passare
+    req_confirm = _swtr(
+        {
+            "undo_btn": [
+                {
+                    "validTargets": [],
+                    "numberToSelect": 1,
+                    "forced": False,
+                    "minimumToSelect": 0,
+                    "targetPrompt": {"id": "undoAbility.prompt"},
+                }
+            ]
+        },
+        forced=False,
+    )
+    kind, msg = translate_request(req_confirm, s, root, seat=0, plan=["clearing:2"])
+    assert kind == "SelectionWithTargets"
+    assert "selection" not in msg
+
+    # UndoAbility dentro validTargets va ignorato
+    req_with_undo = _swtr(
+        {"p0": [{"validTargets": ["undo_btn", "c4"], "numberToSelect": 1, "minimumToSelect": 1, "forced": True}]},
+        forced=True,
+    )
+    kind2, msg2 = translate_request(req_with_undo, s, root, seat=0, plan=[])
+    assert kind2 == "SelectionWithTargets"
+    assert msg2["selection"]["targetResponses"][0]["entityList"] == ["c4"]
+
+
+def test_translate_move_destination_and_number() -> None:
+    s, root = _base_state()
+    req_dst = _swtr(
+        {"p0": [{"validTargets": ["c4", "c7"], "numberToSelect": 1, "minimumToSelect": 1}]},
+        forced=False,
+        kind="ChooseClearingToMoveTo",
+        prompt="tuber.canis.actions.MovePieces.SelectDestination",
+    )
+    kind, msg = translate_request(req_dst, s, root, seat=0, plan=["clearing:7", "number:3"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["c7"]
+
+    # Anche se il piano inizia con origin+dest (c4=origin, c7=dest) o con pass, non fa mai Cancel!
+    kind2, msg2 = translate_request(req_dst, s, root, seat=0, plan=["clearing:4", "clearing:7", "number:2"])
+    assert kind2 == "SelectionWithTargets"
+    assert msg2["selection"]["targetResponses"][0]["entityList"] == ["c7"]
+
+    kind3, msg3 = translate_request(req_dst, s, root, seat=0, plan=["pass"])
+    assert kind3 == "SelectionWithTargets"
+    assert "selection" in msg3 and len(msg3["selection"]["targetResponses"][0]["entityList"]) == 1
+
+    # ChooseCardForAiding (forced=False = Cancel UI): non deve mai fare Cancel
+    req_aid_card = _swtr(
+        {"p3": [{"validTargets": ["card_fox"], "numberToSelect": 1, "minimumToSelect": -1, "forced": False}]},
+        forced=False,
+        prompt="tuber.canis.actions.VagabondActions.AidActions.ChooseCardForAiding",
+    )
+    kind_a, msg_a = translate_request(req_aid_card, s, root, seat=3, plan=["pass"])
+    assert kind_a == "SelectionWithTargets"
+    assert msg_a["selection"]["targetResponses"][0]["entityList"] == ["card_fox"]
+
+    # SympathySelection con carte Playable in targetMap (pre-selezione UI): ignora Playable
+    req_sym = _swtr(
+        {"c5": [], "card_fox": []},
+        forced=False,
+        kind="SympathySelection",
+        prompt="tuber.canis.actions.WoodlandAllianceActions.WoodlandAllianceBirdsongAction.SympathyAction",
+    )
+    kind_s, msg_s = translate_request(req_sym, s, root, seat=2, plan=["card:fox_anvil", "clearing:5"])
+    assert kind_s == "SelectionWithTargets"
+    assert msg_s["selection"]["entityID"] == "c5"
+
+    # VagabondImprovisedChoice (forced=False = Cancel UI): non annulla mai
+    req_imp = _swtr(
+        {"p3": [{"validTargets": ["item_boot"], "numberToSelect": 1, "minimumToSelect": -1, "forced": False}]},
+        forced=False,
+        kind="VagabondImprovisedChoice",
+        prompt="vagabond.improvise.item.quest",
+    )
+    kind_i, msg_i = translate_request(req_imp, s, root, seat=3, plan=["pass"])
+    assert kind_i == "SelectionWithTargets"
+    assert msg_i["selection"]["targetResponses"][0]["entityList"] == ["item_boot"]
+
+    req_num = {
+        "name": "IntChoiceRequired",
+        "value": {"gameID": "g1", "counter": 43, "min": 1, "amount": 5, "kind": "MoveNumber", "forced": True},
+    }
+    kind_n, msg_n = translate_request(req_num, s, root, seat=0, plan=["number:3"])
+    assert kind_n == "GameCustomChoice"
+    assert msg_n["selection"] == 3
+
+
+def test_translate_custom_choices_building_leader_quest_and_bool() -> None:
+    s, root = _base_state()
+    req_bld = {
+        "name": "ArchetypeCustomChoiceRequired",
+        "value": {
+            "gameID": "g1", "counter": 10, "kind": "MarquiseBuildingSelection", "forced": False,
+            "buttons": [
+                [{"name": 500008, "value": "Sawmill"}],
+                [{"name": 500008, "value": "Workshop"}],
+                [{"name": 500008, "value": "Recruiter"}],
+            ],
+        },
+    }
+    kind, msg = translate_request(req_bld, s, root, seat=0, plan=["piece:Workshop"])
+    assert kind == "GameCustomChoice" and msg["selection"] == 1
+
+    req_lead = {
+        "name": "ArchetypeCustomChoiceRequired",
+        "value": {
+            "gameID": "g1", "counter": 11, "kind": "EyrieLeaderSelection", "forced": True,
+            "buttons": [
+                [{"name": 10020, "value": "Builder"}],
+                [{"name": 10020, "value": "Charismatic"}],
+                [{"name": 10020, "value": "Commander"}],
+                [{"name": 10020, "value": "Despot"}],
+            ],
+        },
+    }
+    kind, msg = translate_request(req_lead, s, root, seat=1, plan=["leader:Despot"])
+    assert kind == "GameCustomChoice" and msg["selection"] == 3
+
+    req_q = {
+        "name": "ArchetypeCustomChoiceRequired",
+        "value": {
+            "gameID": "g1", "counter": 12, "kind": "CompleteQuestOptions", "forced": True,
+            "buttons": [
+                [{"name": 500060, "value": ["QuestOption", "Draw2"]}],
+                [{"name": 500060, "value": ["QuestOption", "GainVP"]}],
+            ],
+        },
+    }
+    kind, msg = translate_request(req_q, s, root, seat=3, plan=["button:QuestScore"])
+    assert kind == "GameCustomChoice" and msg["selection"] == 1
+
+    req_bool = {
+        "name": "CustomChoiceRequired",
+        "value": {
+            "gameID": "g1", "counter": 13, "kind": "InBattleBoolChoice",
+            "buttons": [{"id": "button.no"}, {"id": "button.yes"}],
+        },
+    }
+    kind, msg = translate_request(req_bool, s, root, seat=3, plan=["pass"])
+    assert kind == "GameCustomChoice" and msg["selection"] == 0
+
+
+def test_translate_eyrie_add_to_decree_and_resolve_decree() -> None:
+    s, root = _base_state()
+    req_add = _swtr(
+        {
+            "card_fox": [{"validTargets": ["dec_rec", "dec_mov", "dec_bat", "dec_bld"], "numberToSelect": 1, "minimumToSelect": 1}],
+            "card_bird": [{"validTargets": ["dec_rec", "dec_mov", "dec_bat", "dec_bld"], "numberToSelect": 1, "minimumToSelect": 1}],
+        },
+        forced=True,
+        kind="EyrieAddToDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.ChooseDecrees",
+    )
+    kind, msg = translate_request(req_add, s, root, seat=1, plan=["column:Battle", "card:bird_armorers"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["entityID"] == "card_bird"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["dec_bat"]
+
+    req_res = _swtr(
+        {"c0": [], "c5": []},
+        forced=True,
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Recruit",
+    )
+    kind, msg = translate_request(req_res, s, root, seat=1, plan=["clearing:5"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["entityID"] == "c5"
+
+    # EyrieResolveDecree Battle con target obbligatorio (carta del Decreto da esaurire)
+    req_bat = _swtr(
+        {
+            "sym_3": [
+                {
+                    "validTargets": ["card_fox"],
+                    "numberToSelect": 1,
+                    "minimumToSelect": 1,
+                    "forced": True,
+                    "overrideKind": "EyrieExhaustDecreeCard",
+                }
+            ],
+            "w_mar_3": [
+                {
+                    "validTargets": ["card_fox"],
+                    "numberToSelect": 1,
+                    "minimumToSelect": 1,
+                    "forced": True,
+                    "overrideKind": "EyrieExhaustDecreeCard",
+                }
+            ],
+        },
+        forced=True,
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Battle",
+    )
+    # EyrieResolveDecree Battle: da seat=1 (Eyrie), Alliance (seggio 2) è player:1 relativo!
+    kind_b, msg_b = translate_request(req_bat, s, root, seat=1, plan=["clearing:3", "player:1"])
+    assert kind_b == "SelectionWithTargets"
+    assert msg_b["selection"]["entityID"] == "sym_3"
+    assert msg_b["selection"]["targetResponses"][0]["entityList"] == ["card_fox"]
+    # E Marquise (seggio 0) da seat=1 è player:3 relativo ((1 + 3) % 4 = 0)!
+    kind_b2, msg_b2 = translate_request(req_bat, s, root, seat=1, plan=["clearing:3", "player:3"])
+    assert msg_b2["selection"]["entityID"] == "w_mar_3"
+
+
+def test_translate_vagabond_slip_forest_and_multi_item_refresh() -> None:
+    s, root = _base_state()
+    req_slip = _swtr(
+        {"c2": [], "f1": []},
+        forced=False,
+        kind="VagabondSlip",
+        prompt="tuber.canis.actions.VagabondActions.VagabondBirdsongActionSlip",
+    )
+    kind, msg = translate_request(req_slip, s, root, seat=3, plan=["forest:1"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["entityID"] == "f1"
+
+    req_ref = _swtr(
+        {"p3": [{"validTargets": ["item_boot", "item_tea"], "numberToSelect": 2, "minimumToSelect": -1}]},
+        forced=True,
+        kind="RefreshChoice",
+        prompt="tuber.canis.actions.VagabondActions.VagabondBirdsongActionRefresh",
+    )
+    kind, msg = translate_request(req_ref, s, root, seat=3, plan=["item:Teapot:exhausted", "item:Boot:exhausted"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["item_tea", "item_boot"]
+
+
+def test_plan_rust_actions_only_uses_observation_and_returns_legal_names() -> None:
+    map_json = (DATA / "maps/fall.json").read_text()
+    cards_json = (DATA / "cards/base.json").read_text()
+    g = root_rs.Game(map_json, cards_json, ["marquise", "eyrie", "alliance", "vagabond"], 0, True)
+    g.resolve_chances()
+    seat = g.decider
+    assert seat is not None
+    # Policy deterministica fittizia: prima azione legale
+    plan = plan_rust_actions(g, seat, lambda game: int(game.action_mask().nonzero()[0][0]), max_steps=6)
+    assert len(plan) >= 1
+    assert all(isinstance(a, str) for a in plan)
+
+
+def test_oracle_session_handles_initial_state_and_live_sync() -> None:
+    """Se esiste almeno un log 4p locale, verifica che OracleSession si sincronizzi sulle
+    prime decisioni e produca risposte strutturalmente valide per tutti i prompt."""
+    logs_dir = ROOT / "extracted/oracle_logs_vagabond4"
+    if not logs_dir.is_dir():
+        pytest.skip("nessun log locale in extracted/oracle_logs_vagabond4")
+    logs = sorted(logs_dir.glob("*.jsonl"))[:2]
+    if not logs:
+        pytest.skip("cartella vuota")
+
+    for path in logs:
+        session = OracleSession(
+            policy_fn=lambda game: int(game.action_mask().nonzero()[0][0]),
+        )
+        checked = 0
+        for raw in path.read_text().splitlines():
+            row = json.loads(raw)
+            if "msg" in row and row.get("to") == "":
+                session.feed_message(row["msg"])
+            elif "request" in row and session.ready:
+                req = row["request"]
+                rval = req.get("value", {})
+                prompt = (rval.get("prompt") or {}).get("id", "")
+                if prompt not in (
+                    "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
+                    "tuber.canis.actions.VagabondActions.ChooseQuestOption",
+                ):
+                    session.sync_to_current()
+                attrs = {a["name"]: a["value"] for a in rval.get("attributes", []) if isinstance(a, dict) and "name" in a}
+                fac = attrs.get(500011)
+                if fac in session.faction_to_seat:
+                    seat = session.faction_to_seat[fac]
+                    kind, msg = session.decide(req, seat)
+                    assert kind in ("SelectionWithTargets", "GameCustomChoice")
+                    assert msg["counter"] == rval["counter"]
+                    checked += 1
+                    if checked >= 30:
+                        break
+        assert checked >= 15
+        assert session.sync_ok >= 30
+
+
+def test_eval_oracle_summary_and_html_report() -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eval_oracle import format_markdown_table, render_html, summarize_results
+
+    rows = [
+        {"level": "easy", "faction": "Marquise", "seat": 0, "seed": 1, "winner": "Marquise", "won": True, "stalled": False, "seconds": 5.0, "decisions": 40, "plan_hits": 39, "replay_ok": True, "replay_truncated": False, "replay_error": None},
+        {"level": "easy", "faction": "Eyrie", "seat": 1, "seed": 2, "winner": "Eyrie", "won": True, "stalled": False, "seconds": 6.0, "decisions": 50, "plan_hits": 48, "replay_ok": True, "replay_truncated": False, "replay_error": None},
+        {"level": "hard", "faction": "Alliance", "seat": 2, "seed": 3, "winner": "Alliance", "won": True, "stalled": False, "seconds": 7.0, "decisions": 35, "plan_hits": 35, "replay_ok": True, "replay_truncated": False, "replay_error": None},
+        {"level": "hard", "faction": "Vagabond", "seat": 3, "seed": 4, "winner": "Eyrie", "won": False, "stalled": False, "seconds": 8.0, "decisions": 60, "plan_hits": 58, "replay_ok": True, "replay_truncated": True, "replay_error": None},
+    ]
+    summary = summarize_results(rows, "checkpoints/test.pt", ["easy", "hard"])
+    assert summary["total_games"] == 4
+    assert summary["total_replay_diffs"] == 0
+    assert summary["levels"]["easy"]["win_rate"] == 1.0
+    assert summary["levels"]["hard"]["win_rate"] == 0.5
+    md = format_markdown_table(summary)
+    assert "| Easy |" in md and "| Hard |" in md
+    doc = render_html(summary, rows)
+    assert "Valutazione contro le IA" in doc and "0-diff" in doc
