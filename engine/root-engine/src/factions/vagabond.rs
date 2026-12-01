@@ -2850,6 +2850,30 @@ mod tests {
         assert!(g.strike_targets(3).is_empty());
     }
 
+    #[test]
+    fn the_vagabond_pawn_lets_him_remove_a_closed_path() {
+        // Law M.4.3: servono pezzi di fazione in una delle due radure; la pedina è un pezzo di
+        // fazione (glossario G.10). Sentiero chiuso [5, 6] aggiunto a mano (l'Autunno non ne ha)
+        let mut g = with_the_alliance();
+        Arc::make_mut(&mut g.map).closed_paths.push([5, 6]);
+        for c in [5, 6] {
+            g.board[c].warriors[3] = 0;
+        }
+        give(&mut g, 3, "fox_anvil");
+        g.vagabond_mut(3).pawn = Some(5);
+        assert_eq!(g.closed_path_ends(3, None), vec![5, 6]);
+        g.current = 3;
+        g.start(Step::Daylight);
+        let Pending::Decision {
+            player: 3,
+            question: Question::Buttons(b),
+        } = g.pending()
+        else {
+            panic!("non è il menu del Giorno del Vagabondo");
+        };
+        assert!(b.contains(&Button::OpenPath));
+    }
+
     /// Una carta del mazzo del seme dato (non Dominio), spostata negli scarti.
     fn discard_one(g: &mut GameState, suit: crate::map::Suit) -> crate::cards::CardId {
         let i = g
