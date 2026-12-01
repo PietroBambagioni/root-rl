@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,6 +83,50 @@ def _sync_plugin(bottles: int) -> None:
         shutil.copytree(src, dst, dirs_exist_ok=True)
 
 
+# Riavvii massimi di una bottle bloccata o caduta prima di rinunciare ai suoi job rimasti.
+MAX_BOTTLE_RESTARTS = 3
+
+
+def run_with_restarts(
+    jobs: list[dict[str, Any]],
+    play: Callable[[list[dict[str, Any]], Callable[[dict[str, Any]], None]], None],
+    on_hang: Callable[[dict[str, Any], BaseException], None],
+    max_restarts: int = MAX_BOTTLE_RESTARTS,
+) -> int:
+    """Esegue `jobs` con `play(pending, started)`, che avvia una bottle, chiama `started(job)` quando
+    invia `start` e toglie ogni job dalla testa di `pending` a partita finita. Se la bottle si
+    blocca o cade (`OSError`, `RuntimeError`), la partita in corso va a `on_hang` (resta nel
+    denominatore come stallo, mai ripetuta) e la bottle riparte con i job rimasti.
+    Restituisce il numero di riavvii."""
+    pending = list(jobs)
+    restarts = 0
+    while pending:
+        started: list[dict[str, Any]] = []
+        try:
+            play(pending, started.append)
+        except (OSError, RuntimeError) as exc:
+            if started and pending and pending[0] is started[-1]:
+                on_hang(pending.pop(0), exc)
+            restarts += 1
+            if restarts > max_restarts:
+                raise RuntimeError(f"bottle bloccata {restarts} volte, ultimo errore: {exc}") from exc
+    return restarts
+
+
+def _stop_bottle(proc: subprocess.Popen[bytes], bottle: str) -> None:
+    """Attende l'uscita del gioco (chiude da solo quando Python chiude il socket), altrimenti
+    termina tutti i processi Wine della bottle."""
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        subprocess.run(
+            [str(CX_WINE.parent / "wineserver"), "-k"],
+            env={**os.environ, "WINEPREFIX": str(BOTTLES_DIR / bottle)},
+            check=False,
+        )
+        proc.kill()
+
+
 def _run_worker(
     bottle_idx: int,
     jobs: list[dict[str, Any]],
@@ -92,7 +137,8 @@ def _run_worker(
     keep_logs: bool,
     timeout_s: int,
 ) -> list[dict[str, Any]]:
-    """Esegue un lotto di partite in una singola bottle Wine persistente (startup pagato 1 volta)."""
+    """Esegue un lotto di partite in una bottle Wine persistente (startup pagato 1 volta),
+    riavviandola se si blocca (`run_with_restarts`)."""
     import root_rs
     from oracle_to_replay import convert
     from rl.oracle_bridge import OracleSession, make_ppo_policy_fn
@@ -107,160 +153,176 @@ def _run_worker(
     map_json = (ROOT / "data/maps/fall.json").read_text()
     cards_json = (ROOT / "data/cards/base.json").read_text()
     policy_fn = make_ppo_policy_fn(Path(checkpoint), threads=1)
-
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    port = srv.getsockname()[1]
-    srv.listen(1)
-    srv.settimeout(60.0)
-
-    first_tmpl = Path(jobs[0]["template"])
-    env = os.environ.copy()
-    env.update(
-        {
-            "ROOT_HEADLESS": "1",
-            "ROOT_BRIDGE_PORT": str(port),
-            "ROOT_HEADLESS_TEMPLATE": _win_path(first_tmpl),
-            "ROOT_HEADLESS_OUT": _win_path(out_dir),
-            "ROOT_HEADLESS_LOG": "1",
-            "ROOT_HEADLESS_TIMEOUT": str(timeout_s),
-        }
-    )
-    proc = subprocess.Popen(
-        [str(CX_WINE), "--bottle", bottle, "--cx-app", r"C:\Root\Root.exe", "-batchmode", "-nographics"],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
     results: list[dict[str, Any]] = []
-    try:
-        conn, _ = srv.accept()
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        conn.settimeout(max(60.0, timeout_s + 30.0))
-        rfile = conn.makefile("r", encoding="utf-8")
-        wfile = conn.makefile("w", encoding="utf-8")
-        hello_line = rfile.readline()
-        if not hello_line:
-            raise RuntimeError(f"bottle {bottle}: connessione chiusa prima di ready")
+    # sessione e inizio della partita in corso, per registrare come stallo quella di una bottle bloccata
+    live: dict[str, Any] = {}
 
-        for job in jobs:
-            fac = job["faction"]
-            t0 = time.perf_counter()
-            cmd = {
-                "cmd": "start",
-                "template": _win_path(Path(job["template"])),
-                "seed": int(job["seed"]),
-                "ai_level": int(job["ai_level"]),
-                "random_suits": bool(random_suits),
-                "agent_faction": fac,
-                "seat_order": job["seat_order"],
+    def record(job: dict[str, Any], session: Any, dt: float, game_id: str, winner: str, stalled: bool,
+               replay: tuple[bool, bool, str | None, str | None]) -> None:
+        replay_ok, replay_truncated, replay_trunc_reason, replay_error = replay
+        fac = job["faction"]
+        seat = session.faction_to_seat.get(fac, -1)
+        fidelity = round(session.policy_matches / session.decisions, 4) if session.decisions else 1.0
+        row = {
+            "level": job["level"],
+            "ai_level": int(job["ai_level"]),
+            "faction": SHORT_NAME[fac],
+            "oracle_faction": fac,
+            "seat": seat,
+            "seed": int(job["seed"]),
+            "template": Path(job["template"]).stem,
+            "game_id": game_id,
+            "winner": SHORT_NAME.get(winner, winner),
+            "won": (not stalled) and (winner == fac),
+            "stalled": stalled,
+            "seconds": round(dt, 2),
+            "decisions": session.decisions,
+            "plan_hits": session.plan_hits,
+            "policy_matches": session.policy_matches,
+            "fallbacks": session.fallbacks,
+            "policy_fidelity": fidelity,
+            "sync_ok": session.sync_ok,
+            "sync_errors": len(session.sync_errors),
+            "law21_reconciles": session.law21_reconciles,
+            "law842_vp_adjustments": session.law842_vp_adjustments,
+            "replay_ok": replay_ok,
+            "replay_truncated": replay_truncated,
+            "replay_trunc_reason": replay_trunc_reason,
+            "replay_error": replay_error,
+        }
+        _append_metric(metrics_path, row)
+        results.append(row)
+        if replay_ok:
+            status = "0-diff (tronc.)" if replay_truncated else "0-diff"
+        else:
+            status = f"ERR({replay_error})"
+        print(
+            f"[b{bottle_idx}] {job['level']:6s} | {SHORT_NAME[fac]:8s} s{seat} | "
+            f"{'WIN ' if row['won'] else 'loss'} (vince {row['winner']:8s}) | "
+            f"{dt:4.1f}s fid={fidelity * 100:5.1f}% ({session.policy_matches}/{session.decisions}) "
+            f"syncErr={len(session.sync_errors)} l21={session.law21_reconciles} | {status}",
+            flush=True,
+        )
+
+    def play(pending: list[dict[str, Any]], started: Callable[[dict[str, Any]], None]) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(1)
+        srv.settimeout(60.0)
+        env = os.environ.copy()
+        env.update(
+            {
+                "ROOT_HEADLESS": "1",
+                "ROOT_BRIDGE_PORT": str(port),
+                "ROOT_HEADLESS_TEMPLATE": _win_path(Path(pending[0]["template"])),
+                "ROOT_HEADLESS_OUT": _win_path(out_dir),
+                "ROOT_HEADLESS_LOG": "1",
+                "ROOT_HEADLESS_TIMEOUT": str(timeout_s),
             }
-            wfile.write(json.dumps(cmd) + "\n")
-            wfile.flush()
-
-            session = OracleSession(policy_fn=policy_fn)
-            done_msg: dict[str, Any] | None = None
-            while True:
-                line = rfile.readline()
-                if not line:
-                    raise RuntimeError(f"bottle {bottle}: EOF durante {job}")
-                ev = json.loads(line)
-                et = ev.get("type")
-                if et == "msg":
-                    session.feed_message(ev["msg"])
-                elif et == "checkpoint":
-                    if session.ready and ev.get("prompt") not in SKIP_SYNC_PROMPTS:
-                        session.sync_to_current()
-                elif et == "request":
-                    seat = session.faction_to_seat[fac]
-                    kind, payload = session.decide(ev["request"], seat)
-                    wfile.write(json.dumps({"kind": kind, "msg": payload}) + "\n")
-                    wfile.flush()
-                elif et == "done":
-                    done_msg = ev
-                    break
-
-            dt = time.perf_counter() - t0
-            assert done_msg is not None
-            game_id = str(done_msg.get("game_id", ""))
-            winner = str(done_msg.get("winner", ""))
-            stalled = bool(done_msg.get("stalled", False))
-            bridge_error = done_msg.get("error")
-            seat = session.faction_to_seat.get(fac, -1)
-
-            log_path = out_dir / f"{game_id}.jsonl"
-            replay_ok = False
-            replay_truncated = False
-            replay_trunc_reason: str | None = None
-            replay_error: str | None = None
-            if not stalled and log_path.exists():
-                try:
-                    rep = convert(log_path)
-                    res = root_rs.replay_samples(json.dumps(rep), map_json, cards_json, True)
-                    replay_ok = True
-                    replay_truncated = bool(res[5])
-                    if rep.get("truncated"):
-                        replay_trunc_reason = str(rep["truncated"].get("reason"))
-                except Exception as exc:
-                    replay_error = str(exc)[:300]
-            elif stalled:
-                replay_error = str(bridge_error) if bridge_error else "stalled"
-            else:
-                replay_error = "missing_log"
-
-            if replay_ok and not keep_logs and log_path.exists():
-                log_path.unlink(missing_ok=True)
-
-            fidelity = round(session.policy_matches / session.decisions, 4) if session.decisions else 1.0
-            row = {
-                "level": job["level"],
-                "ai_level": int(job["ai_level"]),
-                "faction": SHORT_NAME[fac],
-                "oracle_faction": fac,
-                "seat": seat,
-                "seed": int(job["seed"]),
-                "template": Path(job["template"]).stem,
-                "game_id": game_id,
-                "winner": SHORT_NAME.get(winner, winner),
-                "won": (not stalled) and (winner == fac),
-                "stalled": stalled,
-                "seconds": round(dt, 2),
-                "decisions": session.decisions,
-                "plan_hits": session.plan_hits,
-                "policy_matches": session.policy_matches,
-                "fallbacks": session.fallbacks,
-                "policy_fidelity": fidelity,
-                "sync_ok": session.sync_ok,
-                "sync_errors": len(session.sync_errors),
-                "law21_reconciles": session.law21_reconciles,
-                "law842_vp_adjustments": session.law842_vp_adjustments,
-                "replay_ok": replay_ok,
-                "replay_truncated": replay_truncated,
-                "replay_trunc_reason": replay_trunc_reason,
-                "replay_error": replay_error,
-            }
-            _append_metric(metrics_path, row)
-            results.append(row)
-            if replay_ok:
-                status = "0-diff (tronc.)" if replay_truncated else "0-diff"
-            else:
-                status = f"ERR({replay_error})"
-            print(
-                f"[b{bottle_idx}] {job['level']:6s} | {SHORT_NAME[fac]:8s} s{seat} | "
-                f"{'WIN ' if row['won'] else 'loss'} (vince {row['winner']:8s}) | "
-                f"{dt:4.1f}s fid={fidelity * 100:5.1f}% ({session.policy_matches}/{session.decisions}) "
-                f"syncErr={len(session.sync_errors)} l21={session.law21_reconciles} | {status}",
-                flush=True,
-            )
-
-        wfile.write(json.dumps({"cmd": "quit"}) + "\n")
-        wfile.flush()
-    finally:
-        srv.close()
+        )
+        proc = subprocess.Popen(
+            [str(CX_WINE), "--bottle", bottle, "--cx-app", r"C:\Root\Root.exe", "-batchmode", "-nographics"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        conn: socket.socket | None = None
         try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            conn, _ = srv.accept()
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.settimeout(max(60.0, timeout_s + 30.0))
+            rfile = conn.makefile("r", encoding="utf-8")
+            wfile = conn.makefile("w", encoding="utf-8")
+            if not rfile.readline():
+                raise RuntimeError(f"bottle {bottle}: connessione chiusa prima di ready")
+
+            while pending:
+                job = pending[0]
+                fac = job["faction"]
+                cmd = {
+                    "cmd": "start",
+                    "template": _win_path(Path(job["template"])),
+                    "seed": int(job["seed"]),
+                    "ai_level": int(job["ai_level"]),
+                    "random_suits": bool(random_suits),
+                    "agent_faction": fac,
+                    "seat_order": job["seat_order"],
+                }
+                session = OracleSession(policy_fn=policy_fn)
+                live.update(session=session, t0=time.perf_counter())
+                started(job)
+                wfile.write(json.dumps(cmd) + "\n")
+                wfile.flush()
+
+                done_msg: dict[str, Any] | None = None
+                while True:
+                    line = rfile.readline()
+                    if not line:
+                        raise RuntimeError(f"bottle {bottle}: EOF durante {job}")
+                    ev = json.loads(line)
+                    et = ev.get("type")
+                    if et == "msg":
+                        session.feed_message(ev["msg"])
+                    elif et == "checkpoint":
+                        if session.ready and ev.get("prompt") not in SKIP_SYNC_PROMPTS:
+                            session.sync_to_current()
+                    elif et == "request":
+                        seat = session.faction_to_seat[fac]
+                        kind, payload = session.decide(ev["request"], seat)
+                        wfile.write(json.dumps({"kind": kind, "msg": payload}) + "\n")
+                        wfile.flush()
+                    elif et == "done":
+                        done_msg = ev
+                        break
+
+                dt = time.perf_counter() - live["t0"]
+                assert done_msg is not None
+                game_id = str(done_msg.get("game_id", ""))
+                stalled = bool(done_msg.get("stalled", False))
+                bridge_error = done_msg.get("error")
+
+                log_path = out_dir / f"{game_id}.jsonl"
+                replay_ok = False
+                replay_truncated = False
+                replay_trunc_reason: str | None = None
+                replay_error: str | None = None
+                if not stalled and log_path.exists():
+                    try:
+                        rep = convert(log_path)
+                        res = root_rs.replay_samples(json.dumps(rep), map_json, cards_json, True)
+                        replay_ok = True
+                        replay_truncated = bool(res[5])
+                        if rep.get("truncated"):
+                            replay_trunc_reason = str(rep["truncated"].get("reason"))
+                    except Exception as exc:
+                        replay_error = str(exc)[:300]
+                elif stalled:
+                    replay_error = str(bridge_error) if bridge_error else "stalled"
+                else:
+                    replay_error = "missing_log"
+
+                if replay_ok and not keep_logs and log_path.exists():
+                    log_path.unlink(missing_ok=True)
+
+                record(job, session, dt, game_id, str(done_msg.get("winner", "")), stalled,
+                       (replay_ok, replay_truncated, replay_trunc_reason, replay_error))
+                pending.pop(0)
+
+            wfile.write(json.dumps({"cmd": "quit"}) + "\n")
+            wfile.flush()
+        finally:
+            if conn is not None:
+                conn.close()
+            srv.close()
+            _stop_bottle(proc, bottle)
+
+    def on_hang(job: dict[str, Any], exc: BaseException) -> None:
+        print(f"[b{bottle_idx}] bottle bloccata ({exc}): partita registrata come stallo, riavvio", flush=True)
+        record(job, live["session"], time.perf_counter() - live["t0"], "", "", True,
+               (False, False, None, f"bottle bloccata: {exc}"[:300]))
+
+    run_with_restarts(jobs, play, on_hang)
     return results
 
 

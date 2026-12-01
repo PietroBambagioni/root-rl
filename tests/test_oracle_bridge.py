@@ -624,3 +624,54 @@ def test_eval_oracle_shards_mix_factions_across_bottles() -> None:
     for s in shards:
         assert {j["faction"] for j in s} == set(eo.ORACLE_FACTIONS)
     assert shards == eo.shard_jobs(jobs, 4, seed=0)
+
+
+def test_eval_oracle_restarts_hung_bottle_and_records_the_game_as_stalled() -> None:
+    """Una bottle bloccata non deve far perdere i job rimasti: la partita in corso resta nel
+    denominatore come stallo e la bottle riparte con gli altri job."""
+    eo = _eval_oracle()
+    jobs = [{"seed": s} for s in range(5)]
+    played: list[int] = []
+    hung: list[int] = []
+    calls = {"n": 0}
+
+    def play(pending: list[dict[str, Any]], started: Any) -> None:
+        calls["n"] += 1
+        while pending:
+            started(pending[0])
+            if pending[0]["seed"] in (1, 3) and pending[0]["seed"] not in hung:
+                raise TimeoutError("timed out")
+            played.append(pending.pop(0)["seed"])
+
+    restarts = eo.run_with_restarts(jobs, play, lambda job, exc: hung.append(job["seed"]))
+    assert (played, hung, restarts, calls["n"]) == ([0, 2, 4], [1, 3], 2, 3)
+
+
+def test_eval_oracle_gives_up_after_too_many_restarts() -> None:
+    eo = _eval_oracle()
+
+    def play(pending: list[dict[str, Any]], started: Any) -> None:
+        started(pending[0])
+        raise ConnectionResetError("reset")
+
+    hung: list[int] = []
+    with pytest.raises(RuntimeError):
+        eo.run_with_restarts([{"seed": s} for s in range(10)], play, lambda j, e: hung.append(j["seed"]), max_restarts=2)
+    assert hung == [0, 1, 2]
+
+
+def test_eval_oracle_restart_before_any_start_keeps_all_jobs() -> None:
+    eo = _eval_oracle()
+    calls = {"n": 0}
+    played: list[int] = []
+
+    def play(pending: list[dict[str, Any]], started: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("connessione chiusa prima di ready")
+        while pending:
+            started(pending[0])
+            played.append(pending.pop(0)["seed"])
+
+    assert eo.run_with_restarts([{"seed": s} for s in range(3)], play, lambda j, e: None) == 1
+    assert played == [0, 1, 2]
