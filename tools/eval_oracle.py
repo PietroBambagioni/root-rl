@@ -6,7 +6,7 @@ e `Hard` (2), verifica a fine partita 0 differenze motore/gioco tramite `oracle_
 `root_rs.replay_samples`, e salva `metrics.jsonl`, `summary.json` e `report.html`.
 
 Uso tipico:
-  uv run python tools/eval_oracle.py \
+  caffeinate -i uv run python tools/eval_oracle.py \
       --checkpoint checkpoints/ppo_bc20k_2500it_seed1/best.pt \
       --games-per-level 128 --levels easy,medium,hard --bottles 4 \
       --out checkpoints/eval_oracle_ppo2500
@@ -20,6 +20,7 @@ import html
 import json
 import math
 import os
+import random
 import shutil
 import socket
 import subprocess
@@ -293,6 +294,18 @@ def build_jobs(
     return jobs
 
 
+def shard_jobs(jobs: list[dict[str, Any]], bottles: int, seed: int) -> list[list[dict[str, Any]]]:
+    """Round-robin sulle bottle dopo un rimescolamento deterministico: senza, con 4 bottle e 4
+    fazioni ogni bottle giocherebbe sempre la stessa fazione (e una bottle lenta o caduta
+    distorcerebbe o cancellerebbe un'intera fazione)."""
+    order = list(jobs)
+    random.Random(seed).shuffle(order)
+    shards: list[list[dict[str, Any]]] = [[] for _ in range(bottles)]
+    for idx, job in enumerate(order):
+        shards[idx % bottles].append(job)
+    return shards
+
+
 def wilson_ci95(wins: int, games: int) -> tuple[float, float]:
     """Intervallo di confidenza di Wilson al 95% per un win-rate (`(0, 1)` senza partite)."""
     if games == 0:
@@ -539,10 +552,7 @@ def main() -> None:
 
     _sync_plugin(args.bottles)
 
-    # Distribuisci in round-robin sulle bottle
-    shards: list[list[dict[str, Any]]] = [[] for _ in range(args.bottles)]
-    for idx, job in enumerate(all_jobs):
-        shards[idx % args.bottles].append(job)
+    shards = shard_jobs(all_jobs, args.bottles, args.seed)
 
     t0 = time.perf_counter()
     print(

@@ -611,3 +611,16 @@ def test_eval_oracle_summary_reports_wilson_ci95() -> None:
     assert info["by_faction"]["Eyrie"]["win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(4, 4)]
     assert info["by_seat"]["0"]["win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(1, 4)]
     assert "IC95" in eo.format_markdown_table(eo.summarize_results(rows, "ckpt.pt", ["hard"]))
+
+
+def test_eval_oracle_shards_mix_factions_across_bottles() -> None:
+    """Con il round-robin semplice e 4 bottle ogni bottle giocava una sola fazione: un crash o una
+    bottle lenta cancellava o distorceva un'intera fazione."""
+    eo = _eval_oracle()
+    jobs = eo.build_jobs(["easy", "hard"], 32, [Path("a.json")], seed=0)
+    shards = eo.shard_jobs(jobs, 4, seed=0)
+    assert sorted(j["seed"] for s in shards for j in s) == [j["seed"] for j in jobs]
+    assert max(len(s) for s in shards) - min(len(s) for s in shards) <= 1
+    for s in shards:
+        assert {j["faction"] for j in s} == set(eo.ORACLE_FACTIONS)
+    assert shards == eo.shard_jobs(jobs, 4, seed=0)
