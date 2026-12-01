@@ -58,6 +58,10 @@ public class HeadlessRunner : MonoBehaviour
     private static volatile bool _allowQuit;
 
     // Stato bridge TCP (T4.7): attivo quando ROOT_BRIDGE_PORT > 0
+    // Massimo di richieste umane drenate in un singolo Update() prima di verificare timeout/stallo.
+    private const int MaxBridgeStepsPerFrame = 16;
+    // Tetto di sicurezza anti-loop per singola partita in modalità bridge (~250-500 decisioni tipiche).
+    private const int MaxBridgeDecisionsPerGame = 2000;
     private static int _bridgePort;
     private static AccountID? _humanAccount;
     private static string _humanAccountId = "";
@@ -86,7 +90,10 @@ public class HeadlessRunner : MonoBehaviour
             harmony.PatchAll(typeof(DecisionLogger));
         }
         harmony.PatchAll(typeof(DecreeMovePatch));
-        harmony.PatchAll(typeof(VagabondDiscardPatch));
+        // Law 9.6.4: installa la patch di sicurezza sugli scarti del Vagabondo solo in modalità
+        // bridge (T4.7), lasciando invariata l'IA originale per la raccolta dataset BC (T4.8).
+        if (_bridgePort > 0)
+            harmony.PatchAll(typeof(VagabondDiscardPatch));
         harmony.PatchAll(typeof(HeadlessHooks));
     }
 
@@ -164,7 +171,7 @@ public class HeadlessRunner : MonoBehaviour
         // In modalità bridge drena le richieste in sospeso del seggio controllato dall'agente Python
         if (_bridgePort > 0)
         {
-            for (int step = 0; step < 16; step++)
+            for (int step = 0; step < MaxBridgeStepsPerFrame; step++)
             {
                 string? selJson;
                 lock (SelectionLock)
@@ -203,7 +210,7 @@ public class HeadlessRunner : MonoBehaviour
 
         bool done = _match.WinnerExists || _finished;
         int curDecs = _decisions - _decBefore;
-        bool stalled = (elapsed - _lastProgressAt) > _stallTimeout || (_bridgePort > 0 && curDecs > 2000);
+        bool stalled = (elapsed - _lastProgressAt) > _stallTimeout || (_bridgePort > 0 && curDecs > MaxBridgeDecisionsPerGame);
         if (!done && !stalled) return;
 
         _gameSw.Stop();
@@ -400,6 +407,14 @@ public class HeadlessRunner : MonoBehaviour
                 mid.players[i].aiLevel = isAgent ? 0 : aiLevel;
             }
         }
+        if (_humanAccount == null || string.IsNullOrEmpty(_humanAccountId))
+        {
+            string avail = string.Join(", ", AccountToFaction.Values);
+            string err = $"agent_faction '{agentFaction}' non trovata nel template (disponibili: {avail})";
+            Plugin.Logger.LogError($"HeadlessRunner: {err}");
+            BridgeClient.SendDone("", stalled: true, guid, 0, err);
+            return false;
+        }
 
         _decBefore = _decisions;
         _msgBefore = _messages;
@@ -449,21 +464,6 @@ public class HeadlessRunner : MonoBehaviour
             {
                 string promptId = selection.Prompt?.ID ?? "";
                 BridgeClient.SendCheckpoint(promptId);
-            }
-        }
-
-        [HarmonyPatch(typeof(Canis.Match), nameof(Canis.Match.SetPlayerSelectionMessage))]
-        [HarmonyPostfix]
-        private static void OnHumanSelection(AccountID accountID, SelectionMessage selectionMsg)
-        {
-            if (_bridgePort <= 0 || selectionMsg == null || string.IsNullOrEmpty(_humanAccountId)) return;
-            if (accountID?.ToString() != _humanAccountId) return;
-            int counter = selectionMsg.Counter;
-            lock (SelectionLock)
-            {
-                if (counter == _lastHumanCounter) return;
-                _lastHumanCounter = counter;
-                _pendingSelectionJson = Canis.json.JSON.ToJSON(selectionMsg, false);
             }
         }
 

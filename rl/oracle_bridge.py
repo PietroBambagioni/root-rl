@@ -38,6 +38,22 @@ from oracle_to_replay import (  # noqa: E402
 
 PolicyFn = Callable[[Any], int]
 
+# Prompt intermedi dove il gioco digitale ha già applicato metà passo (es. danni Vagabondo
+# Law 4.3.3 o oggetti esausti prima della scelta Draw2/GainVP nella Quest): saltiamo la sync
+# live e riusiamo il piano già calcolato allo stato immediatamente precedente.
+SKIP_SYNC_PROMPTS: frozenset[str] = frozenset(
+    {
+        "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
+        "tuber.canis.actions.VagabondActions.ChooseQuestOption",
+    }
+)
+# Massimo di micro-azioni pianificate in avanti sul clone Rust prima del prossimo nodo di caso.
+MAX_PLAN_STEPS: int = 16
+# Finestra di micro-azioni esaminate in `plan` per abbinare chiavi/bottoni/numeri del prompt.
+PLAN_LOOKAHEAD: int = 4
+# Dopo 6 errori consecutivi di sincronizzazione su una partita già divergente, evita BFS costose.
+MAX_CONSECUTIVE_SYNC_ERRORS: int = 6
+
 # Mappa nome abilità del gioco digitale -> azione/bottone del motore Rust
 ABILITY_TO_RUST: dict[str, tuple[str, ...]] = {
     "BattleAbility": ("button:Battle",),
@@ -115,6 +131,15 @@ NEVER_CANCEL_PROMPTS = {
     "tuber.canis.actions.VagabondActions.AidActions.ChooseItemToTake",
     "vagabond.improvise.item.quest",
     "vagabond.improvise.item",
+    # Prompt obbligatori secondo la Law in cui Canis imposta `forced=False` top-level per l'UI:
+    # rimozione colpi in battaglia (Law 4.3.4), scarto mano a fine Sera (Law 2.2) e setup iniziale.
+    "tuber.canis.entities.PlayableClasses.ChoosePiecesToRemove",
+    "tuber.canis.actions.DrawThenDiscard",
+    "tuber.canis.actions.MarquiseDeCatActions.MarquiseDeCatSetup.ChooseStarting",
+    "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Sawmill",
+    "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Workshop",
+    "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Recruiter",
+    "tuber.canis.actions.VagabondActions.VagabondSetup.ChooseStartingLocation",
 }
 
 NEVER_CANCEL_KINDS = {
@@ -125,6 +150,8 @@ NEVER_CANCEL_KINDS = {
     "OutrageSelection",
     "MarquiseBuildingSelection",
     "VagabondImprovisedChoice",
+    "AssignBattleDamange",
+    "MarquiseKeepPlacement",
 }
 
 # Bottoni di uscita fase senza effetto visibile sulla proiezione (usati per allineare il clone
@@ -325,7 +352,7 @@ def plan_rust_actions(
     game: Any,
     seat: int,
     policy_fn: PolicyFn,
-    max_steps: int = 16,
+    max_steps: int = MAX_PLAN_STEPS,
 ) -> list[str]:
     """Esegue in avanti un clone del motore Rust usando solo la policy legale del giocatore `seat`,
     raccogliendo fino a `max_steps` micro-azioni consecutive prima del prossimo nodo di caso o turno
@@ -354,15 +381,17 @@ def _pick_targets(
     need: int,
     min_sel: int,
     forced_ti: bool,
-) -> list[str]:
-    """Sceglie `need` (o `min_sel..need`) bersagli da `valid_targets` seguendo `plan`."""
+) -> tuple[list[str], bool]:
+    """Sceglie `need` (o `min_sel..need`) bersagli da `valid_targets` seguendo `plan`.
+    Restituisce `(chosen, matched_policy)` dove `matched_policy` è False se almeno uno slot
+    è stato riempito da un fallback euristico anziché dal piano della policy."""
     if not valid_targets:
-        return []
+        return [], True
     target_count = max(1, need) if need > 0 else len(valid_targets)
     target_count = min(target_count, len(valid_targets))
     # Se tutte le opzioni devono essere selezionate (es. RecruitAbility con tutti i reclutatori)
     if min_sel >= len(valid_targets) or (forced_ti and min_sel == target_count == len(valid_targets)):
-        return list(valid_targets)
+        return list(valid_targets), True
 
     # Caso speciale Battaglia / Colpo: abbiamo sia `clearing:C` sia `player:P` in `plan`
     # e i validTargets sono pezzi nemici su una radura -> preferisci match congiunto (radura + fazione)
@@ -377,8 +406,9 @@ def _pick_targets(
                 _entity_matches_action(state, vt, clearing_want, fac_to_seat, seat)
                 and _entity_matches_action(state, vt, player_want, fac_to_seat, seat)
             ):
-                return [vt]
+                return [vt], True
 
+    explicit_pass = False
     # Match in ordine di `plan` (prima match esatto sullo stato degli oggetti, poi rilassato)
     for strict in (True, False):
         for act in plan:
@@ -387,7 +417,8 @@ def _pick_targets(
             if act in PASS_ACTIONS:
                 # Se il piano passa prima di riempire un bersaglio opzionale (min_sel <= 0), fermati
                 if min_sel <= 0 and not forced_ti:
-                    return chosen
+                    explicit_pass = True
+                    return chosen, True
                 continue
             for vt in valid_targets:
                 if vt in used:
@@ -402,13 +433,24 @@ def _pick_targets(
     if min_required == 0 and len(chosen) == 0 and need > 0 and min_sel != 0:
         # `minimumToSelect == -1` significa "esattamente numberToSelect se non passi"
         min_required = target_count
+    matched_from_plan = len(chosen)
+    filled_by_fallback = 0
     for vt in valid_targets:
         if len(chosen) >= min_required:
             break
         if vt not in used:
             chosen.append(vt)
             used.add(vt)
-    return chosen
+            filled_by_fallback += 1
+
+    # Nessuna scelta reale se c'è un solo bersaglio valido e va selezionato per forza
+    trivial_forced = min_required >= len(valid_targets)
+    if filled_by_fallback > 0 and not trivial_forced:
+        return chosen, False
+    if matched_from_plan == 0 and len(chosen) == 0:
+        # Restituiamo lista vuota (pass): fedele alla policy solo se `plan` conteneva un pass
+        return chosen, explicit_pass
+    return chosen, True
 
 
 def _pass_swtr(game_id: str, counter: int) -> tuple[str, dict[str, Any]]:
@@ -437,7 +479,7 @@ def _match_ability_key(
     prefixes = ABILITY_TO_RUST.get(key_name)
     if not prefixes:
         return None
-    for idx, act in enumerate(plan[:4]):
+    for idx, act in enumerate(plan[:PLAN_LOOKAHEAD]):
         for pref in prefixes:
             if pref.endswith(":"):
                 if act.startswith(pref):
@@ -458,6 +500,20 @@ def translate_request(
 ) -> tuple[str, dict[str, Any]]:
     """Traduce una `SelectionMessage` del gioco digitale usando la sequenza `plan` di azioni
     scelte dalla policy nel motore Rust. Restituisce `(response_type, payload_dict)`."""
+    kind, payload, _ = translate_request_with_meta(req, state, root, seat, plan)
+    return kind, payload
+
+
+def translate_request_with_meta(
+    req: dict[str, Any],
+    state: dict[str, Any],
+    root: str,
+    seat: int,
+    plan: list[str],
+) -> tuple[str, dict[str, Any], bool]:
+    """Come `translate_request`, ma restituisce `(response_type, payload_dict, matched_policy)`.
+    `matched_policy` è True se la mossa corrisponde al piano della policy (o a una scelta forzata
+    banale con una sola opzione), False se si è usato un fallback euristico o un pass da disallineamento."""
     rname = req["name"]
     rval = req["value"]
     game_id = rval.get("gameID", "")
@@ -469,7 +525,7 @@ def translate_request(
     # Su SelectDestination, se `plan` parte ancora da [origin, dest, ...] (lo specchio non è
     # avanzato perché il movimento non è ancora stato applicato), preferiamo la destinazione!
     if kind == "ChooseClearingToMoveTo" or prompt == "tuber.canis.actions.MovePieces.SelectDestination":
-        clearings_in_plan = [a for a in plan[:5] if a.startswith("clearing:")]
+        clearings_in_plan = [a for a in plan[: PLAN_LOOKAHEAD + 1] if a.startswith("clearing:")]
         if len(clearings_in_plan) >= 2:
             plan = [clearings_in_plan[1], *plan]
     # Su SympathyAction: se lo specchio era ancora fermo su Revolt (passa Revolt senza cambio
@@ -483,22 +539,23 @@ def translate_request(
         lo = int(rval.get("min", 1))
         hi = int(rval.get("amount", lo))
         chosen_num: int | None = None
-        for act in plan[:4]:
+        for act in plan[:PLAN_LOOKAHEAD]:
             if act.startswith("number:"):
                 n = int(act.split(":", 1)[1])
                 chosen_num = max(lo, min(hi, n))
                 break
-        if chosen_num is None:
-            if not forced and first in PASS_ACTIONS and kind != "MoveNumber":
-                return "GameCustomChoice", {"gameID": game_id, "selection": None, "counter": counter}
-            chosen_num = max(lo, 1) if kind == "MoveNumber" else lo
-        return "GameCustomChoice", {"gameID": game_id, "selection": chosen_num, "counter": counter}
+        if chosen_num is not None:
+            return "GameCustomChoice", {"gameID": game_id, "selection": chosen_num, "counter": counter}, True
+        if not forced and first in PASS_ACTIONS and kind != "MoveNumber":
+            return "GameCustomChoice", {"gameID": game_id, "selection": None, "counter": counter}, True
+        chosen_num = max(lo, 1) if kind == "MoveNumber" else lo
+        return "GameCustomChoice", {"gameID": game_id, "selection": chosen_num, "counter": counter}, (lo == hi)
 
     # 2. Scelta da lista bottoni (`ArchetypeCustomChoiceRequired` / `CustomChoiceRequired`)
     if rname in ("ArchetypeCustomChoiceRequired", "CustomChoiceRequired"):
         buttons = rval.get("buttons") or []
-        idx = _match_custom_button(buttons, kind, plan, forced)
-        return "GameCustomChoice", {"gameID": game_id, "selection": idx, "counter": counter}
+        idx, matched_btn = _match_custom_button(buttons, kind, plan, forced)
+        return "GameCustomChoice", {"gameID": game_id, "selection": idx, "counter": counter}, matched_btn
 
     # 3. `SelectionWithTargetsRequired`
     raw_tm: dict[str, list[dict[str, Any]]] = rval.get("targetMap") or {}
@@ -535,13 +592,11 @@ def translate_request(
         tm[k] = cleaned_tis
 
     if not tm:
-        return _pass_swtr(game_id, counter)
+        return (*_pass_swtr(game_id, counter), True)
 
     # Se il prompt è un `NoActions` o il piano comincia con un pass esplicito e la scelta non è forzata
     if not forced and (prompt.endswith(".NoActions") or first in PASS_ACTIONS):
-        # Eccezione: se è una carta/azione di fase opzionale ma il piano indica davvero un pass, passiamo
-        if first in PASS_ACTIONS or prompt.endswith(".NoActions"):
-            return _pass_swtr(game_id, counter)
+        return (*_pass_swtr(game_id, counter), True)
 
     keys = list(tm.keys())
 
@@ -556,9 +611,9 @@ def translate_request(
                     for ti in tis:
                         for vt in ti.get("validTargets") or []:
                             if _entity_matches_action(state, vt, col_act, fac_to_seat, seat):
-                                return _make_swtr(game_id, counter, k, [[vt]])
+                                return (*_make_swtr(game_id, counter, k, [[vt]]), True)
         if not forced:
-            return _pass_swtr(game_id, counter)
+            return (*_pass_swtr(game_id, counter), False)
 
     # 3b. Menu di abilità (chiavi con nome in `ABILITY_TO_RUST`)
     ability_keys = [k for k in keys if k in state and state[k].name in ABILITY_TO_RUST]
@@ -573,12 +628,13 @@ def translate_request(
             tis = tm[chosen_key] or []
             sub_plan = plan[pos + 1:] if state[chosen_key].name not in ("CobblerAbility", "CommandWarrenAbility", "BetterBurrowBankAbility") else plan[pos:]
             tlists: list[list[str]] = []
+            all_matched = True
             for ti in tis:
                 vts = ti.get("validTargets") or []
                 if not vts:
                     tlists.append([])
                     continue
-                picked = _pick_targets(
+                picked, ok_t = _pick_targets(
                     vts,
                     state,
                     sub_plan,
@@ -588,33 +644,34 @@ def translate_request(
                     int(ti.get("minimumToSelect", 1)),
                     bool(ti.get("forced", False)),
                 )
+                all_matched = all_matched and ok_t
                 tlists.append(picked)
-            return _make_swtr(game_id, counter, chosen_key, tlists)
+            return (*_make_swtr(game_id, counter, chosen_key, tlists), all_matched)
         if not forced and len(ability_keys) == len(keys):
-            return _pass_swtr(game_id, counter)
+            return (*_pass_swtr(game_id, counter), False)
 
     # 3c. Scelta diretta fra chiavi che sono radure, foreste, guerrieri o pezzi nemici
     # (es. SympathySelection, RevoltSelection, VagabondSlip, EyrieResolveDecree)
     non_ability_keys = [k for k in keys if k not in ability_keys]
     if len(non_ability_keys) >= 1 and all(not (tm[k] or []) for k in non_ability_keys):
-        clearing_want = next((a for a in plan[:4] if a.startswith("clearing:") or a.startswith("forest:")), None)
-        player_want = next((a for a in plan[:4] if a.startswith("player:")), None)
+        clearing_want = next((a for a in plan[:PLAN_LOOKAHEAD] if a.startswith("clearing:") or a.startswith("forest:")), None)
+        player_want = next((a for a in plan[:PLAN_LOOKAHEAD] if a.startswith("player:")), None)
         if clearing_want and player_want:
             for k in non_ability_keys:
                 if (
                     _entity_matches_action(state, k, clearing_want, fac_to_seat, seat)
                     and _entity_matches_action(state, k, player_want, fac_to_seat, seat)
                 ):
-                    return _make_swtr(game_id, counter, k, [[]])
-        for act in plan[:4]:
+                    return (*_make_swtr(game_id, counter, k, [[]]), True)
+        for act in plan[:PLAN_LOOKAHEAD]:
             if act in PASS_ACTIONS and not forced:
-                return _pass_swtr(game_id, counter)
+                return (*_pass_swtr(game_id, counter), True)
             for k in non_ability_keys:
                 if _entity_matches_action(state, k, act, fac_to_seat, seat):
-                    return _make_swtr(game_id, counter, k, [[]])
+                    return (*_make_swtr(game_id, counter, k, [[]]), True)
         if not forced:
-            return _pass_swtr(game_id, counter)
-        return _make_swtr(game_id, counter, non_ability_keys[0], [[]])
+            return (*_pass_swtr(game_id, counter), False)
+        return (*_make_swtr(game_id, counter, non_ability_keys[0], [[]]), len(non_ability_keys) == 1)
 
     # 3d. Singola chiave (tipicamente PlayerEntity) con `validTargets` in `targetMap[k]`
     # (es. ChooseClearingToMoveTo, PlayAmbush, FieldHospital, Outrage, RefreshChoice, Discard, ...)
@@ -622,12 +679,13 @@ def translate_request(
         k = keys[0]
         tis = tm[k] or []
         tlists = []
+        all_matched = True
         for ti in tis:
             vts = ti.get("validTargets") or []
             if not vts:
                 tlists.append([])
                 continue
-            picked = _pick_targets(
+            picked, ok_t = _pick_targets(
                 vts,
                 state,
                 plan,
@@ -637,14 +695,15 @@ def translate_request(
                 int(ti.get("minimumToSelect", 1)),
                 bool(ti.get("forced", False)) or forced,
             )
+            all_matched = all_matched and ok_t
             if not picked and not forced and int(ti.get("minimumToSelect", 1)) <= 0:
-                return _pass_swtr(game_id, counter)
+                return (*_pass_swtr(game_id, counter), all_matched)
             tlists.append(picked)
-        return _make_swtr(game_id, counter, k, tlists)
+        return (*_make_swtr(game_id, counter, k, tlists), all_matched)
 
     # 3e. Chiavi multiple con target (es. EyrieResolveDecree misto con abilità opzionali)
-    clearing_want = next((a for a in plan[:4] if a.startswith("clearing:") or a.startswith("forest:")), None)
-    player_want = next((a for a in plan[:4] if a.startswith("player:")), None)
+    clearing_want = next((a for a in plan[:PLAN_LOOKAHEAD] if a.startswith("clearing:") or a.startswith("forest:")), None)
+    player_want = next((a for a in plan[:PLAN_LOOKAHEAD] if a.startswith("player:")), None)
     for k in non_ability_keys:
         if clearing_want and player_want:
             if (
@@ -652,8 +711,10 @@ def translate_request(
                 and _entity_matches_action(state, k, player_want, fac_to_seat, seat)
             ):
                 tis = tm[k] or []
-                tlists = [
-                    _pick_targets(
+                tlists = []
+                all_matched = True
+                for ti in tis:
+                    picked, ok_t = _pick_targets(
                         ti.get("validTargets") or [],
                         state,
                         plan,
@@ -663,15 +724,17 @@ def translate_request(
                         int(ti.get("minimumToSelect", 1)),
                         bool(ti.get("forced", False)),
                     )
-                    for ti in tis
-                ]
-                return _make_swtr(game_id, counter, k, tlists)
-    for act in plan[:4]:
+                    all_matched = all_matched and ok_t
+                    tlists.append(picked)
+                return (*_make_swtr(game_id, counter, k, tlists), all_matched)
+    for act in plan[:PLAN_LOOKAHEAD]:
         for k in non_ability_keys:
             if _entity_matches_action(state, k, act, fac_to_seat, seat):
                 tis = tm[k] or []
-                tlists = [
-                    _pick_targets(
+                tlists = []
+                all_matched = True
+                for ti in tis:
+                    picked, ok_t = _pick_targets(
                         ti.get("validTargets") or [],
                         state,
                         plan,
@@ -681,12 +744,12 @@ def translate_request(
                         int(ti.get("minimumToSelect", 1)),
                         bool(ti.get("forced", False)),
                     )
-                    for ti in tis
-                ]
-                return _make_swtr(game_id, counter, k, tlists)
+                    all_matched = all_matched and ok_t
+                    tlists.append(picked)
+                return (*_make_swtr(game_id, counter, k, tlists), all_matched)
 
     if not forced:
-        return _pass_swtr(game_id, counter)
+        return (*_pass_swtr(game_id, counter), False)
 
     # Fallback legale sicuro (solo su prompt forced se nessun match è scattato)
     k0 = non_ability_keys[0] if non_ability_keys else keys[0]
@@ -696,7 +759,7 @@ def translate_request(
         vts = ti.get("validTargets") or []
         need = max(1, int(ti.get("numberToSelect", 1))) if vts else 0
         tlists0.append(vts[:need])
-    return _make_swtr(game_id, counter, k0, tlists0)
+    return (*_make_swtr(game_id, counter, k0, tlists0), False)
 
 
 def _match_custom_button(
@@ -704,49 +767,63 @@ def _match_custom_button(
     kind: str,
     plan: list[str],
     forced: bool,
-) -> int | None:
+) -> tuple[int | None, bool]:
     if not buttons:
-        return None
+        return None, True
     first = plan[0] if plan else ""
     if not forced and first in PASS_ACTIONS and kind not in ("InBattleBoolChoice", "ActivateImproviseChoice"):
-        return None
+        return None, True
 
     # Bottoni booleani (es. `[{"id": "button.no"}, {"id": "button.yes"}]`)
     if kind in ("InBattleBoolChoice", "ActivateImproviseChoice"):
-        want_yes = bool(plan) and first not in PASS_ACTIONS
+        if not plan:
+            for i, b in enumerate(buttons):
+                if isinstance(b, dict) and b.get("id") == "button.no":
+                    return i, False
+            return 0, False
+        want_yes = first not in PASS_ACTIONS
         want_id = "button.yes" if want_yes else "button.no"
         for i, b in enumerate(buttons):
             if isinstance(b, dict) and b.get("id") == want_id:
-                return i
-        return 1 if want_yes and len(buttons) > 1 else 0
+                return i, True
+        return (1 if want_yes and len(buttons) > 1 else 0), True
 
     def btn_attrs(btn: Any) -> dict[int, Any]:
         if isinstance(btn, list):
             return {int(a["name"]): a["value"] for a in btn if isinstance(a, dict) and "name" in a}
         return {}
 
-    for act in plan[:4]:
-        for i, b in enumerate(buttons):
-            attrs = btn_attrs(b)
+    # Filtra i bottoni disabilitati nell'UI (attributo 500041=True, es. edificio Marquise con legno
+    # insufficiente, Law 6.5.3): Canis accetterebbe anche l'indice disabilitato generando mosse illegali!
+    enabled = [
+        (i, btn_attrs(b))
+        for i, b in enumerate(buttons)
+        if not btn_attrs(b).get(500041, False)
+    ]
+    if not enabled:
+        enabled = [(i, btn_attrs(b)) for i, b in enumerate(buttons)]
+
+    for act in plan[:PLAN_LOOKAHEAD]:
+        for i, attrs in enabled:
             # MarquiseBuildingSelection: 500008 = Sawmill/Workshop/Recruiter
             if act.startswith("piece:") and attrs.get(500008) == act.split(":", 1)[1]:
-                return i
+                return i, True
             # EyrieLeaderSelection: 10020 = Builder/Charismatic/Commander/Despot
             if act.startswith("leader:") and attrs.get(10020) == act.split(":", 1)[1]:
-                return i
+                return i, True
             # VagabondIdentitySelection: 10020 = Thief/Tinker/Ranger/...
             if act.startswith("character:") and str(attrs.get(10020, "")).lower() == act.split(":", 1)[1].lower():
-                return i
+                return i, True
             # CompleteQuestOptions: 500060 = ["QuestOption", "Draw2"|"GainVP"]
             tags = attrs.get(500060) or []
             if act == "button:QuestDraw" and "Draw2" in tags:
-                return i
+                return i, True
             if act == "button:QuestScore" and "GainVP" in tags:
-                return i
+                return i, True
 
     if not forced:
-        return None
-    return 0
+        return None, False
+    return enabled[0][0], (len(enabled) == 1)
 
 
 @dataclass
@@ -778,11 +855,21 @@ class OracleSession:
     consecutive_sync_errors: int = 0
     decisions: int = 0
     plan_hits: int = 0
+    policy_matches: int = 0
+    fallbacks: int = 0
     last_proj: dict[str, Any] | None = None
 
     @property
     def ready(self) -> bool:
         return self.state is not None and self.mirror is not None
+
+    @property
+    def law21_reconciles(self) -> int:
+        return int(self.mirror.deck_reconciles) if self.mirror is not None else 0
+
+    @property
+    def law842_vp_adjustments(self) -> int:
+        return int(self.mirror.vp_adjustments) if self.mirror is not None else 0
 
     def _on_map_sympathy(self, owner: str) -> int:
         assert self.state is not None
@@ -892,7 +979,7 @@ class OracleSession:
         st = self.mirror.state(None)
         if st is not None and st.winner is not None:
             return False
-        if self.consecutive_sync_errors >= 6:
+        if self.consecutive_sync_errors >= MAX_CONSECUTIVE_SYNC_ERRORS:
             return False
         proj = self._current_projection()
         if self.last_proj is not None and proj == self.last_proj and not self.pending_dice and not self.pending_refills:
@@ -937,10 +1024,7 @@ class OracleSession:
         # Prompt intermedi dove il gioco ha già applicato metà passo (es. danni Vagabondo Law 4.3.3
         # o oggetti esausti prima della scelta Draw2/GainVP nella Quest): riusiamo lo stato già
         # sincronizzato subito prima, il cui piano contiene già la micro-azione successiva.
-        if prompt not in (
-            "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
-            "tuber.canis.actions.VagabondActions.ChooseQuestOption",
-        ):
+        if prompt not in SKIP_SYNC_PROMPTS:
             self.sync_to_current()
         game = self.mirror.state(seat)
         plan: list[str] = []
@@ -949,7 +1033,12 @@ class OracleSession:
             plan = plan_rust_actions(aligned, seat, self.policy_fn)
             if plan:
                 self.plan_hits += 1
-        return translate_request(req, self.state, self.root, seat, plan)
+        kind, payload, matched = translate_request_with_meta(req, self.state, self.root, seat, plan)
+        if matched:
+            self.policy_matches += 1
+        else:
+            self.fallbacks += 1
+        return kind, payload
 
 
 def make_ppo_policy_fn(checkpoint_path: Path, threads: int = 1) -> PolicyFn:

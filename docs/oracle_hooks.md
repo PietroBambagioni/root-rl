@@ -160,4 +160,10 @@ Attivato in modalità headless impostando `ROOT_BRIDGE_PORT=<porta>` su `127.0.0
   `_match.Write(respObj, _humanAccount)`. I prompt solo-UI `tuber.canis.undo.*` non vengono
   registrati come `"request"` nel `.jsonl` di replay.
 - `VagabondDiscardPatch` (`DecreeMovePatch.cs`) completa la risposta dell'IA del Vagabondo su
-  `DiscardItems` fino a `minimumToSelect` (Law 9.6.4, stesso principio di `DecreeMovePatch`).
+  `DiscardItems` fino a `minimumToSelect` (Law 9.6.4, stesso principio di `DecreeMovePatch`), ma
+  viene installata **solo in modalità bridge** (`ROOT_BRIDGE_PORT > 0`) per lasciare intatta l'IA
+  ufficiale nella raccolta dataset BC (T4.8).
+- `BridgeClient` imposta timeout I/O espliciti (`DecisionTimeoutMs = 30 s` su `RequestDecision`,
+  `CommandTimeoutMs = 300 s` su `ReadCommand`, `SendTimeoutMs = 30 s`) e `HeadlessRunner` valida
+  che `agent_faction` corrisponda a un seggio del template (altrimenti segnala errore su `done`
+  senza lanciare 4 IA).

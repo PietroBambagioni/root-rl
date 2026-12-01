@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
+import fcntl
 import html
 import json
 import os
@@ -32,6 +33,8 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
+from rl.oracle_bridge import SKIP_SYNC_PROMPTS  # noqa: E402
+
 CX_WINE = Path.home() / "Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine"
 BOTTLES_DIR = Path.home() / "Library/Application Support/CrossOver/Bottles"
 
@@ -48,10 +51,18 @@ SHORT_NAME: dict[str, str] = {
     "WoodlandAlliance": "Alliance",
     "Vagabond": "Vagabond",
 }
-SKIP_SYNC_PROMPTS = {
-    "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
-    "tuber.canis.actions.VagabondActions.ChooseQuestOption",
-}
+
+
+def _append_metric(metrics_path: Path, row: dict[str, Any]) -> None:
+    """Appende in modo atomico (flock) il risultato di una partita a `metrics.jsonl`."""
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    with metrics_path.open("a", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.write(json.dumps(row) + "\n")
+            fh.flush()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _win_path(p: Path) -> str:
@@ -74,6 +85,7 @@ def _run_worker(
     jobs: list[dict[str, Any]],
     checkpoint: str,
     log_dir: str,
+    metrics_file: str,
     random_suits: bool,
     keep_logs: bool,
     timeout_s: int,
@@ -89,6 +101,7 @@ def _run_worker(
     bottle = "root-oracle" if bottle_idx == 1 else f"root-oracle-{bottle_idx}"
     out_dir = Path(log_dir) / f"bottle_{bottle_idx}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path = Path(metrics_file)
     map_json = (ROOT / "data/maps/fall.json").read_text()
     cards_json = (ROOT / "data/cards/base.json").read_text()
     policy_fn = make_ppo_policy_fn(Path(checkpoint), threads=1)
@@ -169,6 +182,7 @@ def _run_worker(
             game_id = str(done_msg.get("game_id", ""))
             winner = str(done_msg.get("winner", ""))
             stalled = bool(done_msg.get("stalled", False))
+            bridge_error = done_msg.get("error")
             seat = session.faction_to_seat.get(fac, -1)
 
             log_path = out_dir / f"{game_id}.jsonl"
@@ -187,13 +201,14 @@ def _run_worker(
                 except Exception as exc:
                     replay_error = str(exc)[:300]
             elif stalled:
-                replay_error = "stalled"
+                replay_error = str(bridge_error) if bridge_error else "stalled"
             else:
                 replay_error = "missing_log"
 
             if replay_ok and not keep_logs and log_path.exists():
                 log_path.unlink(missing_ok=True)
 
+            fidelity = round(session.policy_matches / session.decisions, 4) if session.decisions else 1.0
             row = {
                 "level": job["level"],
                 "ai_level": int(job["ai_level"]),
@@ -209,19 +224,29 @@ def _run_worker(
                 "seconds": round(dt, 2),
                 "decisions": session.decisions,
                 "plan_hits": session.plan_hits,
+                "policy_matches": session.policy_matches,
+                "fallbacks": session.fallbacks,
+                "policy_fidelity": fidelity,
                 "sync_ok": session.sync_ok,
                 "sync_errors": len(session.sync_errors),
+                "law21_reconciles": session.law21_reconciles,
+                "law842_vp_adjustments": session.law842_vp_adjustments,
                 "replay_ok": replay_ok,
                 "replay_truncated": replay_truncated,
                 "replay_trunc_reason": replay_trunc_reason,
                 "replay_error": replay_error,
             }
+            _append_metric(metrics_path, row)
             results.append(row)
-            status = "0-diff" if replay_ok else f"ERR({replay_error})"
+            if replay_ok:
+                status = "0-diff (tronc.)" if replay_truncated else "0-diff"
+            else:
+                status = f"ERR({replay_error})"
             print(
                 f"[b{bottle_idx}] {job['level']:6s} | {SHORT_NAME[fac]:8s} s{seat} | "
                 f"{'WIN ' if row['won'] else 'loss'} (vince {row['winner']:8s}) | "
-                f"{dt:4.1f}s dec={session.decisions:3d} plan={session.plan_hits:3d} | {status}",
+                f"{dt:4.1f}s fid={fidelity * 100:5.1f}% ({session.policy_matches}/{session.decisions}) "
+                f"syncErr={len(session.sync_errors)} l21={session.law21_reconciles} | {status}",
                 flush=True,
             )
 
@@ -237,52 +262,87 @@ def _run_worker(
 
 
 def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[str]) -> dict[str, Any]:
-    """Aggrega le partite per livello, fazione e seggio (ordine di turno 0..3)."""
+    """Aggrega le partite per livello, fazione e seggio (ordine di turno 0..3).
+    Gli stalli restano nel denominatore del win-rate (mai scartati silenziosamente)."""
     by_level: dict[str, Any] = {}
     factions = [SHORT_NAME[f] for f in ORACLE_FACTIONS]
     for lv in levels:
         sub = [r for r in rows if r["level"] == lv]
         completed = [r for r in sub if not r["stalled"]]
+        stalled_count = len(sub) - len(completed)
         fac_stats: dict[str, Any] = {}
         for fac in factions:
-            fs = [r for r in completed if r["faction"] == fac]
+            fs = [r for r in sub if r["faction"] == fac]
             wins = sum(1 for r in fs if r["won"])
             fac_stats[fac] = {
                 "games": len(fs),
+                "stalled": sum(1 for r in fs if r["stalled"]),
                 "wins": wins,
                 "win_rate": round(wins / len(fs), 4) if fs else 0.0,
             }
         seat_stats: dict[str, Any] = {}
         for s in range(4):
-            ss = [r for r in completed if r["seat"] == s]
+            ss = [r for r in sub if r["seat"] == s]
             wins = sum(1 for r in ss if r["won"])
             seat_stats[str(s)] = {
                 "games": len(ss),
                 "wins": wins,
                 "win_rate": round(wins / len(ss), 4) if ss else 0.0,
             }
-        total_wins = sum(1 for r in completed if r["won"])
+        total_wins = sum(1 for r in sub if r["won"])
+        replay_clean = sum(1 for r in completed if r["replay_ok"] and not r["replay_truncated"])
+        replay_truncated = sum(1 for r in completed if r["replay_ok"] and r["replay_truncated"])
         diffs = sum(1 for r in completed if not r["replay_ok"])
+        decs = sum(int(r.get("decisions", 0)) for r in sub)
+        matches = sum(int(r.get("policy_matches", r.get("plan_hits", 0))) for r in sub)
+        fallbacks = sum(int(r.get("fallbacks", max(0, int(r.get("decisions", 0)) - int(r.get("plan_hits", 0))))) for r in sub)
+        sync_errs = sum(int(r.get("sync_errors", 0)) for r in sub)
+        games_sync_err = sum(1 for r in sub if int(r.get("sync_errors", 0)) > 0)
+        l21 = sum(int(r.get("law21_reconciles", 0)) for r in sub)
+        l842 = sum(int(r.get("law842_vp_adjustments", 0)) for r in sub)
         by_level[lv] = {
-            "games": len(completed),
-            "stalled": len(sub) - len(completed),
+            "games": len(sub),
+            "completed": len(completed),
+            "stalled": stalled_count,
             "wins": total_wins,
-            "win_rate": round(total_wins / len(completed), 4) if completed else 0.0,
+            "win_rate": round(total_wins / len(sub), 4) if sub else 0.0,
             "mean_faction_win_rate": round(
                 sum(fac_stats[f]["win_rate"] for f in factions) / len(factions), 4
             ),
+            "decisions": decs,
+            "policy_matches": matches,
+            "fallbacks": fallbacks,
+            "policy_fidelity": round(matches / decs, 4) if decs else 1.0,
+            "sync_errors": sync_errs,
+            "games_with_sync_errors": games_sync_err,
+            "law21_reconciles": l21,
+            "law842_vp_adjustments": l842,
+            "replay_clean": replay_clean,
+            "replay_truncated": replay_truncated,
             "replay_diffs": diffs,
-            "replay_truncated": sum(1 for r in completed if r["replay_truncated"]),
             "by_faction": fac_stats,
             "by_seat": seat_stats,
         }
-    total_completed = sum(v["games"] for v in by_level.values())
-    total_diffs = sum(v["replay_diffs"] for v in by_level.values())
+    total_games = sum(v["games"] for v in by_level.values())
+    total_completed = sum(v["completed"] for v in by_level.values())
+    total_decs = sum(v["decisions"] for v in by_level.values())
+    total_matches = sum(v["policy_matches"] for v in by_level.values())
     return {
         "checkpoint": checkpoint,
-        "total_games": total_completed,
+        "total_games": total_games,
+        "total_completed": total_completed,
         "total_stalled": sum(v["stalled"] for v in by_level.values()),
-        "total_replay_diffs": total_diffs,
+        "total_replay_clean": sum(v["replay_clean"] for v in by_level.values()),
+        "total_replay_truncated": sum(v["replay_truncated"] for v in by_level.values()),
+        "total_replay_diffs": sum(v["replay_diffs"] for v in by_level.values()),
+        "total_decisions": total_decs,
+        "total_policy_matches": total_matches,
+        "total_fallbacks": sum(v["fallbacks"] for v in by_level.values()),
+        "policy_fidelity": round(total_matches / total_decs, 4) if total_decs else 1.0,
+        "total_sync_errors": sum(v["sync_errors"] for v in by_level.values()),
+        "total_games_with_sync_errors": sum(v["games_with_sync_errors"] for v in by_level.values()),
+        "total_law21_reconciles": sum(v["law21_reconciles"] for v in by_level.values()),
+        "total_law842_vp_adjustments": sum(v["law842_vp_adjustments"] for v in by_level.values()),
         "levels": by_level,
     }
 
@@ -290,15 +350,21 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
 def format_markdown_table(summary: dict[str, Any]) -> str:
     factions = [SHORT_NAME[f] for f in ORACLE_FACTIONS]
     lines = [
-        "| Livello IA | Partite | Marquise | Eyrie | Alliance | Vagabond | **Media** | 0-diff |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Livello IA | Partite | Marquise | Eyrie | Alliance | Vagabond | **Media** | Fedeltà | Sync err | 0-diff (pulite/tronc.) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for lv, info in summary["levels"].items():
         cols = [f"{info['by_faction'][f]['win_rate'] * 100:.1f}%" for f in factions]
-        ok = info["games"] - info["replay_diffs"]
+        games_col = f"{info['games']}" if info["stalled"] == 0 else f"{info['games']} ({info['stalled']} st.)"
+        diff_col = (
+            f"{info['replay_clean']}/{info['completed']}"
+            if info["replay_truncated"] == 0
+            else f"{info['replay_clean']}+{info['replay_truncated']}t/{info['completed']}"
+        )
         lines.append(
-            f"| {lv.capitalize()} | {info['games']} | {' | '.join(cols)} | "
-            f"**{info['win_rate'] * 100:.1f}%** | {ok}/{info['games']} |"
+            f"| {lv.capitalize()} | {games_col} | {' | '.join(cols)} | "
+            f"**{info['win_rate'] * 100:.1f}%** | {info['policy_fidelity'] * 100:.1f}% | "
+            f"{info['sync_errors']} ({info['games_with_sync_errors']}g) | {diff_col} |"
         )
     return "\n".join(lines)
 
@@ -316,47 +382,65 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
             f"S{s}: {info['by_seat'][str(s)]['win_rate'] * 100:.0f}%"
             for s in range(4)
         )
-        ok = info["games"] - info["replay_diffs"]
+        diff_td = (
+            f"{info['replay_clean']}/{info['completed']}"
+            if info["replay_truncated"] == 0
+            else f"{info['replay_clean']} + {info['replay_truncated']} tronc. / {info['completed']}"
+        )
+        games_td = str(info["games"]) if info["stalled"] == 0 else f"{info['games']} <small>({info['stalled']} st.)</small>"
         level_rows.append(
-            f"<tr><td><b>{html.escape(lv.capitalize())}</b></td><td>{info['games']}</td>{tds}"
+            f"<tr><td><b>{html.escape(lv.capitalize())}</b></td><td>{games_td}</td>{tds}"
             f"<td><b>{info['win_rate'] * 100:.1f}%</b></td><td>{seats_td}</td>"
-            f"<td>{ok}/{info['games']}</td></tr>"
+            f"<td>{info['policy_fidelity'] * 100:.1f}%</td>"
+            f"<td>{info['sync_errors']} <small>({info['games_with_sync_errors']}g)</small></td>"
+            f"<td>{diff_td}</td></tr>"
         )
     game_rows = []
     for r in rows[:200]:
         badge = "win" if r["won"] else "loss"
-        diff_txt = "0-diff" if r["replay_ok"] else html.escape(str(r["replay_error"]))
+        if r["replay_ok"]:
+            diff_txt = "0-diff (tronc.)" if r["replay_truncated"] else "0-diff"
+        else:
+            diff_txt = html.escape(str(r["replay_error"]))
+        pm = int(r.get("policy_matches", r.get("plan_hits", 0)))
+        decs = int(r.get("decisions", 0))
+        fid_txt = f"{pm}/{decs} ({pm / decs * 100:.0f}%)" if decs else "-"
+        se = int(r.get("sync_errors", 0))
+        rec_txt = f"L2.1:{r.get('law21_reconciles', 0)} · VP:{r.get('law842_vp_adjustments', 0)}"
         game_rows.append(
             f"<tr class='{badge}'><td>{html.escape(r['level'])}</td><td>{html.escape(r['faction'])}</td>"
             f"<td>S{r['seat']}</td><td>{r['seed']}</td><td>{html.escape(r['winner'])}</td>"
-            f"<td>{'WIN' if r['won'] else 'LOSS'}</td><td>{r['seconds']:.1f}s</td>"
-            f"<td>{r['plan_hits']}/{r['decisions']}</td><td>{diff_txt}</td></tr>"
+            f"<td>{'STALL' if r['stalled'] else ('WIN' if r['won'] else 'LOSS')}</td><td>{r['seconds']:.1f}s</td>"
+            f"<td>{fid_txt}</td><td>{se}</td><td>{rec_txt}</td><td>{diff_txt}</td></tr>"
         )
     return f"""<!doctype html>
 <html lang="it"><head><meta charset="utf-8">
 <title>Root T4.7 — Valutazione contro IA ufficiali</title>
 <style>
-body{{font-family:-apple-system,system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#1e293b}}
+body{{font-family:-apple-system,system-ui,sans-serif;max-width:1200px;margin:24px auto;padding:0 16px;color:#1e293b}}
 table{{border-collapse:collapse;width:100%;margin:16px 0;font-size:14px}}
 th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:right}}
 th:first-child,td:first-child{{text-align:left}}
 th{{background:#f1f5f9}}
 tr.win td:nth-child(6){{color:#15803d;font-weight:700}}
 tr.loss td:nth-child(6){{color:#b91c1c}}
-.meta{{color:#475569;font-size:13px}}
+.meta{{color:#475569;font-size:13px;line-height:1.6}}
 </style></head><body>
 <h1>Valutazione contro le IA del gioco digitale (T4.7)</h1>
 <p class="meta">Checkpoint: <code>{html.escape(summary['checkpoint'])}</code> ·
-Partite completate: <b>{summary['total_games']}</b> (stalli: {summary['total_stalled']}) ·
-Differenze motore/gioco: <b>{summary['total_replay_diffs']}</b></p>
+Partite: <b>{summary['total_games']}</b> (completate: {summary['total_completed']}, stalli nel denominatore: {summary['total_stalled']}) ·
+Fedeltà policy: <b>{summary['policy_fidelity'] * 100:.1f}%</b> ({summary['total_policy_matches']}/{summary['total_decisions']}, fallback: {summary['total_fallbacks']})<br>
+Errori sync specchio: <b>{summary['total_sync_errors']}</b> ({summary['total_games_with_sync_errors']} partite) ·
+Riconciliazioni live: <b>Law 2.1={summary['total_law21_reconciles']}</b>, <b>Law 8.4.2.III={summary['total_law842_vp_adjustments']}</b> ·
+Verifica offline: <b>{summary['total_replay_clean']}</b> pulite, <b>{summary['total_replay_truncated']}</b> troncate, <b>{summary['total_replay_diffs']}</b> differenze</p>
 <h2>Win-rate per livello, fazione e seggio (parità a 4 giocatori = 25,0%)</h2>
 <table>
-<thead><tr><th>Livello</th><th>Partite</th><th>Marquise</th><th>Eyrie</th><th>Alliance</th><th>Vagabond</th><th>Totale</th><th>Per seggio</th><th>0-diff</th></tr></thead>
+<thead><tr><th>Livello</th><th>Partite</th><th>Marquise</th><th>Eyrie</th><th>Alliance</th><th>Vagabond</th><th>Totale</th><th>Per seggio</th><th>Fedeltà</th><th>Sync err</th><th>0-diff</th></tr></thead>
 <tbody>{''.join(level_rows)}</tbody>
 </table>
 <h2>Ultime partite (fino a 200)</h2>
 <table>
-<thead><tr><th>Livello</th><th>Fazione</th><th>Seggio</th><th>Seed</th><th>Vincitore</th><th>Esito</th><th>Tempo</th><th>Piano PPO</th><th>Verifica</th></tr></thead>
+<thead><tr><th>Livello</th><th>Fazione</th><th>Seggio</th><th>Seed</th><th>Vincitore</th><th>Esito</th><th>Tempo</th><th>Fedeltà PPO</th><th>Sync err</th><th>Riconcil.</th><th>Verifica</th></tr></thead>
 <tbody>{''.join(game_rows)}</tbody>
 </table>
 </body></html>"""
@@ -391,6 +475,8 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     raw_dir = args.out / "raw_logs"
     raw_dir.mkdir(exist_ok=True)
+    metrics_path = args.out / "metrics.jsonl"
+    metrics_path.write_text("", encoding="utf-8")
 
     _sync_plugin(args.bottles)
 
@@ -425,32 +511,46 @@ def main() -> None:
         flush=True,
     )
 
-    all_rows: list[dict[str, Any]] = []
+    worker_errors: list[str] = []
     with ProcessPoolExecutor(max_workers=args.bottles) as pool:
-        futs = [
+        futs = {
             pool.submit(
                 _run_worker,
                 b + 1,
                 shards[b],
                 str(args.checkpoint),
                 str(raw_dir),
+                str(metrics_path),
                 random_suits,
                 args.keep_logs,
                 args.timeout,
-            )
+            ): b + 1
             for b in range(args.bottles)
             if shards[b]
-        ]
+        }
         for fut in as_completed(futs):
-            all_rows.extend(fut.result())
+            b_idx = futs[fut]
+            try:
+                fut.result()
+            except Exception as exc:
+                msg = f"bottle {b_idx}: {exc}"
+                worker_errors.append(msg)
+                print(f"[ERRORE WORKER] {msg}", file=sys.stderr, flush=True)
 
+    # Rilegge sempre le righe già salvate incrementalmente su disco (nulla va perso su errore)
+    all_rows = [
+        json.loads(line)
+        for line in metrics_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     all_rows.sort(key=lambda r: (levels.index(r["level"]), r["seed"]))
-    with (args.out / "metrics.jsonl").open("w", encoding="utf-8") as fh:
+    with metrics_path.open("w", encoding="utf-8") as fh:
         for r in all_rows:
             fh.write(json.dumps(r) + "\n")
 
     summary = summarize_results(all_rows, str(args.checkpoint), levels)
     summary["elapsed_seconds"] = round(time.perf_counter() - t0, 1)
+    summary["worker_errors"] = worker_errors
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     (args.out / "report.html").write_text(render_html(summary, all_rows), encoding="utf-8")
 
@@ -458,7 +558,11 @@ def main() -> None:
     print(format_markdown_table(summary))
     print(
         f"\nTempo totale: {summary['elapsed_seconds']}s | "
+        f"Fedeltà policy: {summary['policy_fidelity'] * 100:.1f}% | "
+        f"Riconciliazioni: Law 2.1={summary['total_law21_reconciles']}, "
+        f"Law 8.4.2.III={summary['total_law842_vp_adjustments']} | "
         f"Differenze motore/gioco: {summary['total_replay_diffs']} | "
+        f"Worker errori: {len(worker_errors)} | "
         f"Report: {args.out / 'report.html'}"
     )
 

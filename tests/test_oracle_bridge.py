@@ -10,9 +10,11 @@ import pytest
 import root_rs
 
 from rl.oracle_bridge import (
+    SKIP_SYNC_PROMPTS,
     OracleSession,
     plan_rust_actions,
     translate_request,
+    translate_request_with_meta,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -195,6 +197,26 @@ def test_translate_move_destination_and_number() -> None:
     assert kind_i == "SelectionWithTargets"
     assert msg_i["selection"]["targetResponses"][0]["entityList"] == ["item_boot"]
 
+    # AssignBattleDamange (Law 4.3.4) e DrawThenDiscard (Law 2.2): forced=False top-level non è mai pass
+    req_dmg = _swtr(
+        {"p0": [{"validTargets": ["saw_0", "wood_2"], "numberToSelect": 2, "minimumToSelect": 2, "forced": True}]},
+        forced=False,
+        kind="AssignBattleDamange",
+        prompt="tuber.canis.entities.PlayableClasses.ChoosePiecesToRemove",
+    )
+    kind_dmg, msg_dmg = translate_request(req_dmg, s, root, seat=0, plan=["pass"])
+    assert kind_dmg == "SelectionWithTargets"
+    assert msg_dmg["selection"]["targetResponses"][0]["entityList"] == ["saw_0", "wood_2"]
+
+    req_disc = _swtr(
+        {"p0": [{"validTargets": ["card_fox", "card_bird"], "numberToSelect": 1, "minimumToSelect": 1, "forced": True}]},
+        forced=False,
+        prompt="tuber.canis.actions.DrawThenDiscard",
+    )
+    kind_disc, msg_disc = translate_request(req_disc, s, root, seat=0, plan=["pass"])
+    assert kind_disc == "SelectionWithTargets"
+    assert len(msg_disc["selection"]["targetResponses"][0]["entityList"]) == 1
+
     req_num = {
         "name": "IntChoiceRequired",
         "value": {"gameID": "g1", "counter": 43, "min": 1, "amount": 5, "kind": "MoveNumber", "forced": True},
@@ -211,14 +233,31 @@ def test_translate_custom_choices_building_leader_quest_and_bool() -> None:
         "value": {
             "gameID": "g1", "counter": 10, "kind": "MarquiseBuildingSelection", "forced": False,
             "buttons": [
-                [{"name": 500008, "value": "Sawmill"}],
-                [{"name": 500008, "value": "Workshop"}],
-                [{"name": 500008, "value": "Recruiter"}],
+                [{"name": 500008, "value": "Sawmill"}, {"name": 500041, "value": False}],
+                [{"name": 500008, "value": "Workshop"}, {"name": 500041, "value": False}],
+                [{"name": 500008, "value": "Recruiter"}, {"name": 500041, "value": False}],
             ],
         },
     }
     kind, msg = translate_request(req_bld, s, root, seat=0, plan=["piece:Workshop"])
     assert kind == "GameCustomChoice" and msg["selection"] == 1
+
+    # Bottone disabilitato (attributo 500041=True, es. legno insufficiente per Workshop): mai scelto!
+    req_bld_dis = {
+        "name": "ArchetypeCustomChoiceRequired",
+        "value": {
+            "gameID": "g1", "counter": 10, "kind": "MarquiseBuildingSelection", "forced": True,
+            "buttons": [
+                [{"name": 500008, "value": "Workshop"}, {"name": 500041, "value": True}],
+                [{"name": 500008, "value": "Sawmill"}, {"name": 500041, "value": False}],
+                [{"name": 500008, "value": "Recruiter"}, {"name": 500041, "value": False}],
+            ],
+        },
+    }
+    kind_d, msg_d, matched_d = translate_request_with_meta(req_bld_dis, s, root, seat=0, plan=[])
+    assert kind_d == "GameCustomChoice" and msg_d["selection"] == 1 and matched_d is False
+    kind_d2, msg_d2, matched_d2 = translate_request_with_meta(req_bld_dis, s, root, seat=0, plan=["piece:Workshop"])
+    assert kind_d2 == "GameCustomChoice" and msg_d2["selection"] == 1 and matched_d2 is False
 
     req_lead = {
         "name": "ArchetypeCustomChoiceRequired",
@@ -380,10 +419,7 @@ def test_oracle_session_handles_initial_state_and_live_sync() -> None:
                 req = row["request"]
                 rval = req.get("value", {})
                 prompt = (rval.get("prompt") or {}).get("id", "")
-                if prompt not in (
-                    "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
-                    "tuber.canis.actions.VagabondActions.ChooseQuestOption",
-                ):
+                if prompt not in SKIP_SYNC_PROMPTS:
                     session.sync_to_current()
                 attrs = {a["name"]: a["value"] for a in rval.get("attributes", []) if isinstance(a, dict) and "name" in a}
                 fac = attrs.get(500011)
@@ -399,24 +435,129 @@ def test_oracle_session_handles_initial_state_and_live_sync() -> None:
         assert session.sync_ok >= 30
 
 
-def test_eval_oracle_summary_and_html_report() -> None:
+def test_translate_request_with_meta_distinguishes_policy_match_and_fallback() -> None:
+    s, root = _base_state()
+    req_menu = _swtr(
+        {
+            "ab_BattleAbility": [{"validTargets": ["w_eyr_3", "sym_3"], "numberToSelect": 1, "minimumToSelect": 1}],
+            "ab_BuildAbility": [{"validTargets": ["c0", "c2"], "numberToSelect": 1, "minimumToSelect": 1}],
+        },
+        forced=False,
+        kind="BasicEntityList",
+        prompt="tuber.canis.actions.MarquiseDeCatActions.MarquiseDeCatChoicePhase",
+    )
+    # Match esatto di abilità + bersaglio -> matched_policy = True
+    _, _, matched = translate_request_with_meta(
+        req_menu, s, root, seat=0, plan=["button:Battle", "clearing:3", "player:2"]
+    )
+    assert matched is True
+
+    # Pass esplicito della policy -> matched_policy = True
+    _, _, matched_pass = translate_request_with_meta(req_menu, s, root, seat=0, plan=["button:EndDaylight"])
+    assert matched_pass is True
+
+    # Piano vuoto su menu opzionale -> fallback pass (matched_policy = False)
+    _, _, matched_empty = translate_request_with_meta(req_menu, s, root, seat=0, plan=[])
+    assert matched_empty is False
+
+    # Piano vuoto su scelta forzata con 2 opzioni -> fallback euristico (matched_policy = False)
+    req_forced = _swtr(
+        {"c0": [], "c5": []},
+        forced=True,
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Recruit",
+    )
+    _, _, matched_fb = translate_request_with_meta(req_forced, s, root, seat=1, plan=[])
+    assert matched_fb is False
+
+    # Scelta forzata con 1 sola opzione legale -> nessuna scelta reale (matched_policy = True)
+    req_singleton = _swtr(
+        {"c0": []},
+        forced=True,
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Recruit",
+    )
+    _, _, matched_single = translate_request_with_meta(req_singleton, s, root, seat=1, plan=[])
+    assert matched_single is True
+
+    # Scelta booleana con piano vuoto -> fallback (matched_policy = False)
+    req_bool = {
+        "name": "CustomChoiceRequired",
+        "value": {
+            "gameID": "g1",
+            "counter": 14,
+            "kind": "InBattleBoolChoice",
+            "buttons": [{"id": "button.no"}, {"id": "button.yes"}],
+        },
+    }
+    _, _, matched_bool_fb = translate_request_with_meta(req_bool, s, root, seat=3, plan=[])
+    assert matched_bool_fb is False
+    _, _, matched_bool_ok = translate_request_with_meta(req_bool, s, root, seat=3, plan=["pass"])
+    assert matched_bool_ok is True
+
+
+def test_eval_oracle_summary_and_html_report(tmp_path: Path) -> None:
     import sys
 
     sys.path.insert(0, str(ROOT / "tools"))
-    from eval_oracle import format_markdown_table, render_html, summarize_results
+    from eval_oracle import _append_metric, format_markdown_table, render_html, summarize_results
 
     rows = [
-        {"level": "easy", "faction": "Marquise", "seat": 0, "seed": 1, "winner": "Marquise", "won": True, "stalled": False, "seconds": 5.0, "decisions": 40, "plan_hits": 39, "replay_ok": True, "replay_truncated": False, "replay_error": None},
-        {"level": "easy", "faction": "Eyrie", "seat": 1, "seed": 2, "winner": "Eyrie", "won": True, "stalled": False, "seconds": 6.0, "decisions": 50, "plan_hits": 48, "replay_ok": True, "replay_truncated": False, "replay_error": None},
-        {"level": "hard", "faction": "Alliance", "seat": 2, "seed": 3, "winner": "Alliance", "won": True, "stalled": False, "seconds": 7.0, "decisions": 35, "plan_hits": 35, "replay_ok": True, "replay_truncated": False, "replay_error": None},
-        {"level": "hard", "faction": "Vagabond", "seat": 3, "seed": 4, "winner": "Eyrie", "won": False, "stalled": False, "seconds": 8.0, "decisions": 60, "plan_hits": 58, "replay_ok": True, "replay_truncated": True, "replay_error": None},
+        {
+            "level": "easy", "faction": "Marquise", "seat": 0, "seed": 1, "winner": "Marquise",
+            "won": True, "stalled": False, "seconds": 5.0, "decisions": 40, "plan_hits": 39,
+            "policy_matches": 38, "fallbacks": 2, "sync_ok": 120, "sync_errors": 0,
+            "law21_reconciles": 1, "law842_vp_adjustments": 0,
+            "replay_ok": True, "replay_truncated": False, "replay_error": None,
+        },
+        {
+            "level": "easy", "faction": "Eyrie", "seat": 1, "seed": 2, "winner": "",
+            "won": False, "stalled": True, "seconds": 45.0, "decisions": 50, "plan_hits": 20,
+            "policy_matches": 18, "fallbacks": 32, "sync_ok": 40, "sync_errors": 6,
+            "law21_reconciles": 0, "law842_vp_adjustments": 0,
+            "replay_ok": False, "replay_truncated": False, "replay_error": "stalled",
+        },
+        {
+            "level": "hard", "faction": "Alliance", "seat": 2, "seed": 3, "winner": "Alliance",
+            "won": True, "stalled": False, "seconds": 7.0, "decisions": 35, "plan_hits": 35,
+            "policy_matches": 35, "fallbacks": 0, "sync_ok": 110, "sync_errors": 0,
+            "law21_reconciles": 0, "law842_vp_adjustments": 1,
+            "replay_ok": True, "replay_truncated": False, "replay_error": None,
+        },
+        {
+            "level": "hard", "faction": "Vagabond", "seat": 3, "seed": 4, "winner": "Eyrie",
+            "won": False, "stalled": False, "seconds": 8.0, "decisions": 60, "plan_hits": 58,
+            "policy_matches": 55, "fallbacks": 5, "sync_ok": 140, "sync_errors": 2,
+            "law21_reconciles": 2, "law842_vp_adjustments": 0,
+            "replay_ok": True, "replay_truncated": True, "replay_error": None,
+        },
     ]
+    # Persistenza incrementale su metrics.jsonl
+    metrics_path = tmp_path / "metrics.jsonl"
+    for r in rows:
+        _append_metric(metrics_path, r)
+    reloaded = [json.loads(line) for line in metrics_path.read_text().splitlines()]
+    assert len(reloaded) == len(rows)
+
     summary = summarize_results(rows, "checkpoints/test.pt", ["easy", "hard"])
+    # Gli stalli restano nel denominatore del win-rate: su easy 1 vittoria su 2 partite = 50%
     assert summary["total_games"] == 4
+    assert summary["total_completed"] == 3
+    assert summary["total_stalled"] == 1
     assert summary["total_replay_diffs"] == 0
-    assert summary["levels"]["easy"]["win_rate"] == 1.0
+    assert summary["total_replay_clean"] == 2
+    assert summary["total_replay_truncated"] == 1
+    assert summary["total_law21_reconciles"] == 3
+    assert summary["total_law842_vp_adjustments"] == 1
+    assert summary["levels"]["easy"]["games"] == 2
+    assert summary["levels"]["easy"]["stalled"] == 1
+    assert summary["levels"]["easy"]["win_rate"] == 0.5
     assert summary["levels"]["hard"]["win_rate"] == 0.5
+    assert summary["levels"]["hard"]["replay_clean"] == 1
+    assert summary["levels"]["hard"]["replay_truncated"] == 1
+    assert summary["levels"]["hard"]["policy_fidelity"] == round(90 / 95, 4)
+
     md = format_markdown_table(summary)
-    assert "| Easy |" in md and "| Hard |" in md
+    assert "| Easy |" in md and "| Hard |" in md and "Fedeltà" in md
     doc = render_html(summary, rows)
-    assert "Valutazione contro le IA" in doc and "0-diff" in doc
+    assert "Valutazione contro le IA" in doc and "0-diff (tronc.)" in doc and "Law 2.1" in doc

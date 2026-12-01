@@ -34,6 +34,9 @@ const MAX_NODES: usize = 200_000;
 const LIVE_MAX_NODES: usize = 6_000;
 /// Passi massimi di backtrack in `OracleMirror` su prompt intermedi.
 const LIVE_MAX_BACKTRACK: usize = 2;
+/// Indice `node.shuffle` dal primo rimescolamento Law 2.1 in poi: `0` prima del mazzo iniziale,
+/// `1` durante il primo passaggio sul mazzo noto, `>= 2` dopo almeno un rimescolamento.
+const FIRST_REFILL_SHUFFLE: usize = 2;
 /// Azioni al massimo tra due punti di controllo.
 const MAX_DEPTH: usize = 12;
 /// Di quanto un ramo può allontanarsi dal bersaglio prima di essere scartato.
@@ -790,14 +793,59 @@ fn data(path: &str) -> String {
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"))
 }
 
-fn faction(name: &str) -> Faction {
+fn parse_faction(name: &str) -> Result<Faction, String> {
     match name {
-        "Marquise" => Faction::Marquise,
-        "Eyrie" => Faction::Eyrie,
-        "Alliance" => Faction::Alliance,
-        "Vagabond" => Faction::Vagabond,
-        other => panic!("fazione {other} non ancora nel motore"),
+        "Marquise" | "marquise" => Ok(Faction::Marquise),
+        "Eyrie" | "eyrie" => Ok(Faction::Eyrie),
+        "Alliance" | "alliance" => Ok(Faction::Alliance),
+        "Vagabond" | "vagabond" => Ok(Faction::Vagabond),
+        other => Err(format!("fazione sconosciuta: {other}")),
     }
+}
+
+/// Costruisce lo stato iniziale della partita condiviso tra `replay_core` e `OracleMirror::new`,
+/// risolvendo gli eventuali segnalini seme casuali (Law A.1).
+fn setup_initial_game(
+    map: Map,
+    cards: CardDb,
+    factions: &[String],
+    suits: &[Suit],
+    label: &str,
+) -> Result<GameState, String> {
+    // Law A.1: usa i semi del log anche su mappe con semi stampati se RandomSuits li ha cambiati
+    let random_suits = !suits.is_empty()
+        && map
+            .clearings
+            .iter()
+            .zip(suits)
+            .any(|(c, &s)| c.suit != Some(s));
+    let parsed_factions = factions
+        .iter()
+        .map(|f| parse_faction(f))
+        .collect::<Result<Vec<_>, _>>()?;
+    let config = Config {
+        factions: parsed_factions,
+        seed: 0,
+        random_suits,
+    };
+    let mut game =
+        GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
+    if let Pending::Chance(Chance::SuitMarkers { .. }) = game.pending() {
+        // a ogni radura un segnalino ancora libero del seme del log
+        let mut used = [false; SUIT_MARKERS.len()];
+        let perm = suits
+            .iter()
+            .map(|&suit| {
+                let m = (0..used.len()).find(|&m| !used[m] && SUIT_MARKERS[m] == suit)?;
+                used[m] = true;
+                Some(m)
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("{label}: semi delle radure non validi"))?;
+        game.resolve_chance(ChanceOutcome::Permutation(perm))
+            .map_err(|e| format!("{label}: {e:?}"))?;
+    }
+    Ok(game)
 }
 
 /// Campioni `(osservazione, maschera, azione, fazione)` esportati lungo il percorso trovato dal
@@ -823,36 +871,7 @@ struct ReplayOutcome {
 
 /// Rigioca una partita; Ok con lo stato iniziale dopo SuitMarkers, la traccia e i seq saltati.
 fn replay_core(r: &Replay, map: Map, cards: CardDb) -> Result<ReplayOutcome, String> {
-    // Law A.1: usa i semi del log anche su mappe con semi stampati se RandomSuits li ha cambiati
-    let random_suits = !r.suits.is_empty()
-        && map
-            .clearings
-            .iter()
-            .zip(&r.suits)
-            .any(|(c, &s)| c.suit != Some(s));
-    let config = Config {
-        factions: r.factions.iter().map(|f| faction(f)).collect(),
-        seed: 0,
-        random_suits,
-    };
-    let mut game =
-        GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
-    if let Pending::Chance(Chance::SuitMarkers { .. }) = game.pending() {
-        // a ogni radura un segnalino ancora libero del seme del log
-        let mut used = [false; SUIT_MARKERS.len()];
-        let perm = r
-            .suits
-            .iter()
-            .map(|&suit| {
-                let m = (0..used.len()).find(|&m| !used[m] && SUIT_MARKERS[m] == suit)?;
-                used[m] = true;
-                Some(m)
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or(format!("{}: semi delle radure non validi", r.game))?;
-        game.resolve_chance(ChanceOutcome::Permutation(perm))
-            .map_err(|e| format!("{}: {e:?}", r.game))?;
-    }
+    let game = setup_initial_game(map, cards, &r.factions, &r.suits, &r.game)?;
     let initial = game.clone();
     let luck = Luck::new(r)?;
     let mut nodes = vec![Node {
@@ -1030,35 +1049,52 @@ fn align_deck_front(g: &mut GameState, drawn: &[String]) {
     }
 }
 
-/// Ripartiziona `deck` e `discard` di `g` secondo la proiezione del gioco digitale quando l'unione
-/// delle carte è identica ma il gioco ha rimescolato in ritardo rispetto alla Law 2.1.
-fn reconcile_deck_discard(
+/// Ripartiziona `deck` e `discard` di `g` prima di una pesca quando il gioco digitale ha
+/// rimescolato in ritardo rispetto alla Law 2.1 (solo per `OracleMirror`, mai nel replay offline):
+/// conserva esattamente lo stesso insieme di `CardId` in `deck ∪ discard`, mette in cima al mazzo
+/// le carte appena pescate `drawn_after_refill`, poi le carte attese in `target_deck`, e lascia le
+/// eventuali rimanenti negli scarti.
+fn reconcile_deck_for_delayed_refill(
     g: &mut GameState,
-    want_deck: &[String],
-    want_discard: &[String],
+    target_deck: &[String],
+    drawn_after_refill: &[String],
 ) -> bool {
+    // Se il gioco digitale ha ancora il mazzo vuoto, non ha ancora rimescolato (`distance` gestisce
+    // già questo caso con l'unione `deck ∪ discard`).
+    if target_deck.is_empty() {
+        return false;
+    }
     let mut pool: Vec<CardId> = Vec::with_capacity(g.deck.len() + g.discard.len());
     pool.extend_from_slice(&g.deck);
     pool.extend_from_slice(&g.discard);
-    if pool.len() != want_deck.len() + want_discard.len() {
+    if pool.is_empty() {
         return false;
     }
-    let mut new_deck = Vec::with_capacity(want_deck.len());
-    let mut new_discard = Vec::with_capacity(want_discard.len());
+    let mut new_deck = Vec::with_capacity(pool.len());
+    let mut new_discard = Vec::new();
     let mut used = vec![false; pool.len()];
-    for kind in want_deck {
-        let Some(pos) = (0..pool.len()).find(|&i| !used[i] && g.kind(pool[i]) == *kind) else {
-            return false;
-        };
-        used[pos] = true;
-        new_deck.push(pool[pos]);
+    // 1. Prima le carte pescate subito dopo il rimescolamento, nell'ordine osservato
+    for kind in drawn_after_refill {
+        if let Some(pos) = (0..pool.len()).find(|&i| !used[i] && g.kind(pool[i]) == *kind) {
+            used[pos] = true;
+            new_deck.push(pool[pos]);
+        }
     }
-    for kind in want_discard {
-        let Some(pos) = (0..pool.len()).find(|&i| !used[i] && g.kind(pool[i]) == *kind) else {
-            return false;
-        };
-        used[pos] = true;
-        new_discard.push(pool[pos]);
+    // 2. Poi tutte le carte che restano nel mazzo alla proiezione bersaglio
+    for kind in target_deck {
+        if let Some(pos) = (0..pool.len()).find(|&i| !used[i] && g.kind(pool[i]) == *kind) {
+            used[pos] = true;
+            new_deck.push(pool[pos]);
+        }
+    }
+    // 3. Ogni altra carta del pool resta negli scarti (conservazione al 100% dei CardId)
+    for (i, &card) in pool.iter().enumerate() {
+        if !used[i] {
+            new_discard.push(card);
+        }
+    }
+    if new_deck == g.deck && new_discard == g.discard {
+        return false;
     }
     g.deck = new_deck;
     g.discard = new_discard;
@@ -1094,6 +1130,10 @@ pub struct OracleMirror {
     nodes: Vec<Node>,
     history: Vec<Vec<Node>>,
     luck: Luck,
+    /// Numero di riconciliazioni live mazzo/scarti applicate per rimescolamenti ritardati (Law 2.1).
+    deck_reconciles: usize,
+    /// Numero di riallineamenti live dei VP (Law 8.4.2.III, punti Simpatia Alleanza).
+    vp_adjustments: usize,
 }
 
 impl OracleMirror {
@@ -1118,44 +1158,7 @@ impl OracleMirror {
                 other => Err(format!("seme sconosciuto: {other}")),
             })
             .collect::<Result<_, _>>()?;
-        // Law A.1: usa i semi del log anche su mappe con semi stampati se RandomSuits li ha cambiati
-        let random_suits = !parsed_suits.is_empty()
-            && map
-                .clearings
-                .iter()
-                .zip(&parsed_suits)
-                .any(|(c, &s)| c.suit != Some(s));
-        let parsed_factions: Vec<Faction> = factions
-            .iter()
-            .map(|f| match f.as_str() {
-                "Marquise" | "marquise" => Ok(Faction::Marquise),
-                "Eyrie" | "eyrie" => Ok(Faction::Eyrie),
-                "Alliance" | "alliance" => Ok(Faction::Alliance),
-                "Vagabond" | "vagabond" => Ok(Faction::Vagabond),
-                other => Err(format!("fazione sconosciuta: {other}")),
-            })
-            .collect::<Result<_, _>>()?;
-        let config = Config {
-            factions: parsed_factions,
-            seed: 0,
-            random_suits,
-        };
-        let mut game =
-            GameState::new(Arc::new(map), Arc::new(cards), config).map_err(|e| format!("{e:?}"))?;
-        if let Pending::Chance(Chance::SuitMarkers { .. }) = game.pending() {
-            let mut used = [false; SUIT_MARKERS.len()];
-            let perm = parsed_suits
-                .iter()
-                .map(|&suit| {
-                    let m = (0..used.len()).find(|&m| !used[m] && SUIT_MARKERS[m] == suit)?;
-                    used[m] = true;
-                    Some(m)
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| "semi delle radure non validi".to_string())?;
-            game.resolve_chance(ChanceOutcome::Permutation(perm))
-                .map_err(|e| format!("{e:?}"))?;
-        }
+        let game = setup_initial_game(map, cards, factions, &parsed_suits, "oracle_mirror")?;
         let quests = match quests {
             Some(q) => Some(parse_quests(&q)?),
             None => None,
@@ -1179,6 +1182,8 @@ impl OracleMirror {
                 quests,
                 ruins,
             },
+            deck_reconciles: 0,
+            vp_adjustments: 0,
         })
     }
 
@@ -1224,17 +1229,11 @@ impl OracleMirror {
             dice.extend(new_dice);
         }
         self.luck.shuffles.extend(new_refills);
+        // Riallinea solo i nodi correnti (non `self.history`, che precede le pescate correnti)
         if !drawn_after_refill.is_empty() {
             for n in &mut self.nodes {
-                if n.shuffle >= 2 {
+                if n.shuffle >= FIRST_REFILL_SHUFFLE {
                     align_deck_front(&mut n.game, drawn_after_refill);
-                }
-            }
-            for prev in &mut self.history {
-                for n in prev {
-                    if n.shuffle >= 2 {
-                        align_deck_front(&mut n.game, drawn_after_refill);
-                    }
                 }
             }
         }
@@ -1245,16 +1244,18 @@ impl OracleMirror {
                 Ok(self.nodes.len())
             }
             Err(first_miss) => {
-                // Se il gioco digitale ha rimescolato in ritardo (Law 2.1), riallinea la sola
-                // partizione mazzo/scarti (stessa unione di carte) e riprova la ricerca.
+                // Law 2.1: se il gioco digitale ha rimescolato in ritardo rispetto al motore,
+                // ripartiziona `deck ∪ discard` (solo dopo almeno un rimescolamento) e riprova.
                 let mut reconciled = self.nodes.clone();
                 let mut any_reconciled = false;
                 for n in &mut reconciled {
-                    if reconcile_deck_discard(&mut n.game, &target.deck, &target.discard) {
-                        if !drawn_after_refill.is_empty() {
-                            align_deck_front(&mut n.game, drawn_after_refill);
-                        }
-                        n.shuffle = n.shuffle.max(2);
+                    if n.shuffle >= FIRST_REFILL_SHUFFLE
+                        && reconcile_deck_for_delayed_refill(
+                            &mut n.game,
+                            &target.deck,
+                            drawn_after_refill,
+                        )
+                    {
                         any_reconciled = true;
                     }
                 }
@@ -1262,6 +1263,7 @@ impl OracleMirror {
                     if let Ok(found) =
                         search_with_budget(reconciled, target, &self.luck, LIVE_MAX_NODES)
                     {
+                        self.deck_reconciles += 1;
                         self.push_history(self.nodes.clone());
                         self.nodes = found;
                         return Ok(self.nodes.len());
@@ -1313,6 +1315,17 @@ impl OracleMirror {
         for prev in &mut self.history {
             apply(prev);
         }
+        self.vp_adjustments += 1;
+    }
+
+    /// Numero di riconciliazioni live mazzo/scarti eseguite (Law 2.1).
+    pub fn deck_reconciles(&self) -> usize {
+        self.deck_reconciles
+    }
+
+    /// Numero di riallineamenti live dei VP eseguiti (Law 8.4.2.III).
+    pub fn vp_adjustments(&self) -> usize {
+        self.vp_adjustments
     }
 
     /// Giocatori in attesa di decisione tra i candidati correnti (diagnostica).
@@ -1353,7 +1366,7 @@ mod tests {
         let map = Map::from_json(&data(&format!("maps/{name}.json"))).unwrap();
         let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
         let config = Config {
-            factions: factions.iter().map(|f| faction(f)).collect(),
+            factions: factions.iter().map(|f| parse_faction(f).unwrap()).collect(),
             seed,
             random_suits: false,
         };
@@ -1747,6 +1760,111 @@ mod tests {
             .sync(&r.checkpoints[2].state, d, Vec::new(), &[])
             .unwrap();
         assert!(n >= 1);
+    }
+
+    #[test]
+    fn align_deck_front_moves_drawn_cards_to_top_preserving_all_cards() {
+        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+        let mut g = setup_initial_game(
+            map,
+            cards,
+            &["Eyrie".into(), "Marquise".into()],
+            &[],
+            "test_align",
+        )
+        .unwrap();
+        g.sample_chance().unwrap();
+        let mut before = g.deck.clone();
+        before.sort();
+        let k1 = g.kind(g.deck[10]);
+        let k2 = g.kind(g.deck[25]);
+        align_deck_front(&mut g, &[k1.clone(), k2.clone()]);
+        assert_eq!(g.kind(g.deck[0]), k1);
+        assert_eq!(g.kind(g.deck[1]), k2);
+        let mut after = g.deck.clone();
+        after.sort();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn reconcile_deck_for_delayed_refill_handles_draw_during_refill() {
+        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+        let mut g = setup_initial_game(
+            map,
+            cards,
+            &["Eyrie".into(), "Marquise".into()],
+            &[],
+            "test_reconcile",
+        )
+        .unwrap();
+        g.sample_chance().unwrap();
+        // Simula Law 2.1: il motore ha già rimescolato, poi 4 carte sono finite negli scarti
+        g.deck.truncate(14);
+        let moved_to_discard: Vec<CardId> = g.deck.drain(10..).collect();
+        g.discard = moved_to_discard;
+        let mut pool_before: Vec<CardId> = g.deck.iter().chain(&g.discard).copied().collect();
+        pool_before.sort();
+
+        // Il gioco digitale rimescola tutte le 14 carte e ne pesca 2: una era negli scarti del
+        // motore (`g.discard[1]`) e una nel mazzo (`g.deck[5]`).
+        let drawn_ids = [g.discard[1], g.deck[5]];
+        let drawn_kinds: Vec<String> = drawn_ids.iter().map(|&c| g.kind(c)).collect();
+        let target_deck: Vec<String> = g
+            .deck
+            .iter()
+            .chain(&g.discard)
+            .copied()
+            .filter(|c| !drawn_ids.contains(c))
+            .map(|c| g.kind(c))
+            .collect();
+
+        // Con `target_deck` vuoto non deve toccare nulla (il gioco non ha ancora rimescolato)
+        assert!(!reconcile_deck_for_delayed_refill(
+            &mut g,
+            &[],
+            &drawn_kinds
+        ));
+        assert!(reconcile_deck_for_delayed_refill(
+            &mut g,
+            &target_deck,
+            &drawn_kinds
+        ));
+        assert_eq!(g.deck.len(), 14);
+        assert!(g.discard.is_empty());
+        assert_eq!(g.kind(g.deck[0]), drawn_kinds[0]);
+        assert_eq!(g.kind(g.deck[1]), drawn_kinds[1]);
+        let mut pool_after: Vec<CardId> = g.deck.iter().chain(&g.discard).copied().collect();
+        pool_after.sort();
+        assert_eq!(pool_before, pool_after);
+    }
+
+    #[test]
+    fn oracle_mirror_adjust_vp_tracks_counter_and_clamps_at_zero() {
+        let r = record_random_game(3);
+        let map_json = data(&format!("maps/{}.json", r.map));
+        let cards_json = data("cards/base.json");
+        let mut mirror = OracleMirror::new(
+            &map_json,
+            &cards_json,
+            &r.factions,
+            &[],
+            r.deck.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+        mirror
+            .sync(&r.checkpoints[0].state, Vec::new(), r.refills.clone(), &[])
+            .unwrap();
+        assert_eq!(mirror.deck_reconciles(), 0);
+        assert_eq!(mirror.vp_adjustments(), 0);
+        mirror.adjust_vp(0, 5);
+        assert_eq!(mirror.state(None).unwrap().players[0].vp, 5);
+        mirror.adjust_vp(0, -100);
+        assert_eq!(mirror.state(None).unwrap().players[0].vp, 0);
+        assert_eq!(mirror.vp_adjustments(), 2);
     }
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:

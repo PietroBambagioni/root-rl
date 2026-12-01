@@ -21,6 +21,13 @@ namespace RootOracle;
 //   C# -> Py: {"type":"done","winner":"...","stalled":false,"game_id":"...","decisions":N}
 internal static class BridgeClient
 {
+    // Timeout I/O socket (ms): evita che Unity resti bloccato per sempre sul main thread
+    // se il processo Python si blocca o termina in modo anomalo. Tra una partita e l'altra
+    // Python può impiegare decine di secondi per verificare il replay offline (ReadCommand).
+    private const int DecisionTimeoutMs = 30_000;
+    private const int CommandTimeoutMs = 300_000;
+    private const int SendTimeoutMs = 30_000;
+
     private static readonly object SendLock = new();
     private static TcpClient? _client;
     private static StreamReader? _reader;
@@ -32,6 +39,8 @@ internal static class BridgeClient
     {
         var client = new TcpClient();
         client.NoDelay = true;
+        client.ReceiveTimeout = CommandTimeoutMs;
+        client.SendTimeout = SendTimeoutMs;
         client.Connect("127.0.0.1", port);
         var stream = client.GetStream();
         _client = client;
@@ -79,7 +88,7 @@ internal static class BridgeClient
         lock (SendLock) WriteLineLocked($"{{\"type\":\"checkpoint\",\"prompt\":{esc}}}", flush: false);
     }
 
-    internal static void SendDone(string winner, bool stalled, string gameId, int decisions)
+    internal static void SendDone(string winner, bool stalled, string gameId, int decisions, string? error = null)
     {
         if (!Active) return;
         string line = JsonSerializer.Serialize(new
@@ -89,31 +98,50 @@ internal static class BridgeClient
             stalled,
             game_id = gameId,
             decisions,
+            error,
         });
         lock (SendLock) WriteLineLocked(line, flush: true);
     }
 
     internal static JsonDocument? ReadCommand()
     {
-        if (_reader == null) return null;
-        string? line = _reader.ReadLine();
-        if (string.IsNullOrWhiteSpace(line)) return null;
-        return JsonDocument.Parse(line);
+        if (_reader == null || _client == null) return null;
+        try
+        {
+            _client.ReceiveTimeout = CommandTimeoutMs;
+            string? line = _reader.ReadLine();
+            if (string.IsNullOrWhiteSpace(line)) return null;
+            return JsonDocument.Parse(line);
+        }
+        catch (IOException ex)
+        {
+            Plugin.Logger.LogWarning($"BridgeClient.ReadCommand I/O: {ex.Message}");
+            return null;
+        }
     }
 
     internal static (string kind, string msgJson)? RequestDecision(string selectionJson)
     {
-        if (_reader == null || _writer == null) return null;
-        lock (SendLock)
+        if (_reader == null || _writer == null || _client == null) return null;
+        try
         {
-            WriteLineLocked($"{{\"type\":\"request\",\"request\":{selectionJson}}}", flush: true);
+            _client.ReceiveTimeout = DecisionTimeoutMs;
+            lock (SendLock)
+            {
+                WriteLineLocked($"{{\"type\":\"request\",\"request\":{selectionJson}}}", flush: true);
+            }
+            string? reply = _reader.ReadLine();
+            if (string.IsNullOrWhiteSpace(reply)) return null;
+            using var doc = JsonDocument.Parse(reply);
+            string kind = doc.RootElement.GetProperty("kind").GetString() ?? "";
+            string msgJson = doc.RootElement.GetProperty("msg").GetRawText();
+            return (kind, msgJson);
         }
-        string? reply = _reader.ReadLine();
-        if (string.IsNullOrWhiteSpace(reply)) return null;
-        using var doc = JsonDocument.Parse(reply);
-        string kind = doc.RootElement.GetProperty("kind").GetString() ?? "";
-        string msgJson = doc.RootElement.GetProperty("msg").GetRawText();
-        return (kind, msgJson);
+        catch (IOException ex)
+        {
+            Plugin.Logger.LogWarning($"BridgeClient.RequestDecision I/O: {ex.Message}");
+            return null;
+        }
     }
 
     internal static Il2CppSystem.Object? DeserializeResponse(string kind, string msgJson)
