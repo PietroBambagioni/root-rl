@@ -661,6 +661,36 @@ def test_eval_oracle_restarts_hung_bottle_and_records_the_game_as_stalled() -> N
     assert (played, hung, restarts, calls["n"]) == ([0, 2, 4], [1, 3], 2, 3)
 
 
+def test_eval_oracle_survives_an_engine_panic() -> None:
+    """Un panic di Rust arriva come `PanicException`, che deriva da `BaseException` (non da
+    `Exception`): la partita va negli stalli e la bottle continua (v7: bottle 1 persa)."""
+    eo = _eval_oracle()
+
+    class PanicException(BaseException):
+        pass
+
+    jobs = [{"seed": s} for s in range(3)]
+    played: list[int] = []
+    hung: list[int] = []
+
+    def play(pending: list[dict[str, Any]], started: Any) -> None:
+        while pending:
+            started(pending[0])
+            if pending[0]["seed"] == 1 and 1 not in hung:
+                raise PanicException("index out of bounds")
+            played.append(pending.pop(0)["seed"])
+
+    eo.run_with_restarts(jobs, play, lambda job, exc: hung.append(job["seed"]))
+    assert (played, hung) == ([0, 2], [1])
+
+    def interrupted(pending: list[dict[str, Any]], started: Any) -> None:
+        started(pending[0])
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        eo.run_with_restarts(jobs, interrupted, lambda job, exc: None)
+
+
 def test_eval_oracle_gives_up_after_too_many_restarts() -> None:
     eo = _eval_oracle()
 

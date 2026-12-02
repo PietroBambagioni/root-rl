@@ -95,8 +95,9 @@ def run_with_restarts(
 ) -> int:
     """Esegue `jobs` con `play(pending, started)`, che avvia una bottle, chiama `started(job)` quando
     invia `start` e toglie ogni job dalla testa di `pending` a partita finita. Se la bottle si
-    blocca o cade (`OSError`, `RuntimeError`), la partita in corso va a `on_hang` (resta nel
-    denominatore come stallo, mai ripetuta) e la bottle riparte con i job rimasti.
+    blocca o cade (`OSError`, `RuntimeError`) o il motore va in panic, la partita in corso va a
+    `on_hang` (resta nel denominatore come stallo, mai ripetuta) e la bottle riparte con i job
+    rimasti.
     Restituisce il numero di riavvii."""
     pending = list(jobs)
     restarts = 0
@@ -104,7 +105,11 @@ def run_with_restarts(
         started: list[dict[str, Any]] = []
         try:
             play(pending, started.append)
-        except (OSError, RuntimeError) as exc:
+        except BaseException as exc:
+            # il panic di Rust (`pyo3_runtime.PanicException`) deriva da `BaseException` e il suo
+            # modulo non si importa: lo si riconosce dal nome
+            if not isinstance(exc, (OSError, RuntimeError)) and type(exc).__name__ != "PanicException":
+                raise
             if started and pending and pending[0] is started[-1]:
                 on_hang(pending.pop(0), exc)
             restarts += 1
