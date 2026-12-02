@@ -864,10 +864,6 @@ class OracleSession:
         return self.state is not None and self.mirror is not None
 
     @property
-    def law21_reconciles(self) -> int:
-        return int(self.mirror.deck_reconciles) if self.mirror is not None else 0
-
-    @property
     def law842_vp_adjustments(self) -> int:
         return int(self.mirror.vp_adjustments) if self.mirror is not None else 0
 

@@ -183,7 +183,6 @@ def _run_worker(
             "policy_fidelity": fidelity,
             "sync_ok": session.sync_ok,
             "sync_errors": len(session.sync_errors),
-            "law21_reconciles": session.law21_reconciles,
             "law842_vp_adjustments": session.law842_vp_adjustments,
             "replay_ok": replay_ok,
             "replay_truncated": replay_truncated,
@@ -200,7 +199,7 @@ def _run_worker(
             f"[b{bottle_idx}] {job['level']:6s} | {SHORT_NAME[fac]:8s} s{seat} | "
             f"{'WIN ' if row['won'] else 'loss'} (vince {row['winner']:8s}) | "
             f"{dt:4.1f}s fid={fidelity * 100:5.1f}% ({session.policy_matches}/{session.decisions}) "
-            f"syncErr={len(session.sync_errors)} l21={session.law21_reconciles} | {status}",
+            f"syncErr={len(session.sync_errors)} | {status}",
             flush=True,
         )
 
@@ -423,7 +422,6 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
         fallbacks = sum(int(r.get("fallbacks", max(0, int(r.get("decisions", 0)) - int(r.get("plan_hits", 0))))) for r in sub)
         sync_errs = sum(int(r.get("sync_errors", 0)) for r in sub)
         games_sync_err = sum(1 for r in sub if int(r.get("sync_errors", 0)) > 0)
-        l21 = sum(int(r.get("law21_reconciles", 0)) for r in sub)
         l842 = sum(int(r.get("law842_vp_adjustments", 0)) for r in sub)
         by_level[lv] = {
             "games": len(sub),
@@ -441,7 +439,6 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
             "policy_fidelity": round(matches / decs, 4) if decs else 1.0,
             "sync_errors": sync_errs,
             "games_with_sync_errors": games_sync_err,
-            "law21_reconciles": l21,
             "law842_vp_adjustments": l842,
             "replay_clean": replay_clean,
             "replay_truncated": replay_truncated,
@@ -467,7 +464,6 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
         "policy_fidelity": round(total_matches / total_decs, 4) if total_decs else 1.0,
         "total_sync_errors": sum(v["sync_errors"] for v in by_level.values()),
         "total_games_with_sync_errors": sum(v["games_with_sync_errors"] for v in by_level.values()),
-        "total_law21_reconciles": sum(v["law21_reconciles"] for v in by_level.values()),
         "total_law842_vp_adjustments": sum(v["law842_vp_adjustments"] for v in by_level.values()),
         "levels": by_level,
     }
@@ -534,7 +530,7 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         decs = int(r.get("decisions", 0))
         fid_txt = f"{pm}/{decs} ({pm / decs * 100:.0f}%)" if decs else "-"
         se = int(r.get("sync_errors", 0))
-        rec_txt = f"L2.1:{r.get('law21_reconciles', 0)} · VP:{r.get('law842_vp_adjustments', 0)}"
+        rec_txt = f"VP:{r.get('law842_vp_adjustments', 0)}"
         game_rows.append(
             f"<tr class='{badge}'><td>{html.escape(r['level'])}</td><td>{html.escape(r['faction'])}</td>"
             f"<td>S{r['seat']}</td><td>{r['seed']}</td><td>{html.escape(r['winner'])}</td>"
@@ -559,7 +555,7 @@ tr.loss td:nth-child(6){{color:#b91c1c}}
 Partite: <b>{summary['total_games']}</b> (completate: {summary['total_completed']}, stalli nel denominatore: {summary['total_stalled']}) ·
 Fedeltà policy: <b>{summary['policy_fidelity'] * 100:.1f}%</b> ({summary['total_policy_matches']}/{summary['total_decisions']}, fallback: {summary['total_fallbacks']})<br>
 Errori sync specchio: <b>{summary['total_sync_errors']}</b> ({summary['total_games_with_sync_errors']} partite) ·
-Riconciliazioni live: <b>Law 2.1={summary['total_law21_reconciles']}</b>, <b>Law 8.4.2.III={summary['total_law842_vp_adjustments']}</b> ·
+Riconciliazioni live: <b>Law 8.4.2.III={summary['total_law842_vp_adjustments']}</b> ·
 Verifica offline: <b>{summary['total_replay_clean']}</b> pulite, <b>{summary['total_replay_truncated']}</b> troncate, <b>{summary['total_replay_diffs']}</b> differenze</p>
 <h2>Win-rate per livello, fazione e seggio (parità a 4 giocatori = 25,0%; totale con IC95 di Wilson)</h2>
 <p class="meta">Il gioco digitale non è deterministico (ordine di turno, rovine e IA non dipendono dal seed):
@@ -672,8 +668,7 @@ def main() -> None:
     print(
         f"\nTempo totale: {summary['elapsed_seconds']}s | "
         f"Fedeltà policy: {summary['policy_fidelity'] * 100:.1f}% | "
-        f"Riconciliazioni: Law 2.1={summary['total_law21_reconciles']}, "
-        f"Law 8.4.2.III={summary['total_law842_vp_adjustments']} | "
+        f"Riconciliazioni: Law 8.4.2.III={summary['total_law842_vp_adjustments']} | "
         f"Differenze motore/gioco: {summary['total_replay_diffs']} | "
         f"Worker errori: {len(worker_errors)} | "
         f"Report: {args.out / 'report.html'}"

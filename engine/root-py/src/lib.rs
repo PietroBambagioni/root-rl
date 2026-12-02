@@ -326,11 +326,6 @@ impl OracleMirror {
     }
 
     #[getter]
-    fn deck_reconciles(&self) -> usize {
-        self.inner.deck_reconciles()
-    }
-
-    #[getter]
     fn vp_adjustments(&self) -> usize {
         self.inner.vp_adjustments()
     }
