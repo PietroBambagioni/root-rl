@@ -11,11 +11,11 @@ gioco non manda l'ordine vero (le carte entrano nel mazzo in posizioni 0, 1, ...
 un altro ordine), quindi lo si ricostruisce dalle carte che escono dal mazzo dopo, più le restanti
 in un ordine qualsiasi. I dadi di ogni battaglia vengono dal log (`Log.Roll`, Law 4.3.3), e ogni
 punto di controllo conta i tiri fatti fin lì: così il motore non può saltare una battaglia che non
-cambia nulla di visibile né inventarsi un tiro.
+cambia nulla di visibile né inventarsi un tiro. Il gioco rimescola gli scarti alla pescata dopo
+che il mazzo si è svuotato, non subito (Law 2.1): il motore del replay fa lo stesso
+(`delayed_refill`).
 
 Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tronca (`truncated`):
-- rimescolamento alla pesca successiva invece che appena il mazzo è vuoto (Law 2.1), quando nel
-  frattempo sono cambiati gli scarti: da lì le pescate non si possono più confrontare;
 - "Cancel" dell'Eyrie sul numero di guerrieri di una carta Muovi del Decreto: per il gioco la carta
   è risolta senza muovere, per la Law 7.5.2 no;
 - scarto degli oggetti oltre il limite del Vagabondo: il gioco chiede quanti ne servono (Law 9.6.4)
@@ -299,8 +299,7 @@ def convert(path: Path) -> dict[str, Any]:
     refills: list[list[str]] = []
     checkpoints: list[dict[str, Any]] = []
     out: dict[str, Any] = {"game": path.stem, "winner": None, "truncated": None, "dice": []}
-    deck = discard = ""
-    emptied: list[str] | None = None  # scarti quando il mazzo si è svuotato (Law 2.1)
+    deck = ""
     decree_move = cancel_counts = False
     discard_items = 0  # oggetti che il gioco chiede di scartare (Law 9.6.4)
     instigated = False  # battaglia istigata dal Vagrant fra altri due giocatori (Law V.4.2)
@@ -398,7 +397,7 @@ def convert(path: Path) -> dict[str, Any]:
                 out["factions"] = [FACTIONS[state[p].attrs[500011]] for p in seats(state, root)]
                 out["suits"] = suits(state, root)
                 out["deck"] = project(state, root)["deck"]
-                deck, discard = _child(state, root, "Deck"), _child(state, root, "Discard")
+                deck = _child(state, root, "Deck")
             continue
         if msg["name"] == "EffectPlayed":
             roll = battle_roll(msg)
@@ -456,11 +455,6 @@ def convert(path: Path) -> dict[str, Any]:
             won = [f for f in won if f not in VAGABONDS] or won
             raw = [state[p].attrs[500011] for p in seats(state, root)]
             out["winner"] = raw.index(won[0]) if won else None
-        if (emptied is not None and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == discard
-                and msg["value"]["destinationID"] != deck):
-            # Law 2.1: per il motore gli scarti sono già nel mazzo rimescolato (es. Lavoro a giornata)
-            out["truncated"] = {"seq": seq, "reason": "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"}
-            break
         if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
             drawn.append(_kind(state, msg["value"]["entityID"]))
         if msg["name"] == "EntityMoved":
@@ -472,14 +466,8 @@ def convert(path: Path) -> dict[str, Any]:
                     break
                 bonus += extra
         apply_in_place(state, [msg])
-        if deck and emptied is None and not state[deck].children:
-            emptied = sorted(_kind(state, c) for c in state[discard].children)
         if msg["name"] == "StopSequence" and msg["value"]["name"].startswith("Refill"):
             refill = project(state, root)["deck"]
-            if emptied is not None and sorted(refill) != emptied:
-                out["truncated"] = {"seq": seq, "reason": "rimescolamento con scarti diversi da quelli della Law 2.1"}
-                break
-            emptied = None
             close_refill()
             drawn = []
             refills.append(refill)

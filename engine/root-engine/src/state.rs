@@ -940,6 +940,9 @@ pub struct GameState {
     pub(crate) stack: Vec<Step>,
     /// Sempre valorizzato: ogni pila produce prima o poi un input richiesto.
     pub(crate) pending: Pending,
+    /// Solo per replay e specchio del gioco digitale (T4.7): a mazzo vuoto gli scarti si
+    /// rimescolano alla pescata successiva, non subito come vuole la Law 2.1.
+    pub(crate) delayed_refill: bool,
 }
 
 impl Player {
@@ -1024,6 +1027,7 @@ impl GameState {
             ],
             // segnaposto, sostituito subito da advance()
             pending: Pending::Chance(Chance::Shuffle { cards: 0 }),
+            delayed_refill: false,
         };
         if random_suits {
             state.stack.push(Step::SuitMarkers);
@@ -2938,7 +2942,8 @@ impl GameState {
                         self.draw_one(player);
                         self.stack.pop();
                         self.stack.push(Step::Draw { player, n: n - 1 });
-                        if self.deck.is_empty() && !self.discard.is_empty() {
+                        if self.deck.is_empty() && !self.discard.is_empty() && !self.delayed_refill
+                        {
                             // Law 2.1: il rimescolamento è immediato
                             self.reshuffle();
                         }
@@ -2954,7 +2959,8 @@ impl GameState {
                         self.stack.pop();
                         self.stack.push(Step::SupporterDraw { player, n: n - 1 });
                         self.gain_supporter(player, card);
-                        if self.deck.is_empty() && !self.discard.is_empty() {
+                        if self.deck.is_empty() && !self.discard.is_empty() && !self.delayed_refill
+                        {
                             // Law 2.1: il rimescolamento è immediato
                             self.reshuffle();
                         }
@@ -3425,6 +3431,35 @@ mod tests {
         assert_eq!(g.hand(0)[4], moved[0]);
         assert_eq!(g.deck(), &moved[1..]);
         assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn a_delayed_refill_shuffles_the_discard_pile_at_the_next_draw() {
+        // come il gioco digitale (T4.7), non come la Law 2.1: a mazzo vuoto si aspetta la
+        // pescata successiva, e nel nuovo mazzo entrano anche le carte scartate nel frattempo
+        let mut g = game(2);
+        g.delayed_refill = true;
+        let mut moved: Vec<CardId> = g.deck.drain(1..).collect();
+        g.discard.extend(&moved);
+        g.start(Step::Draw { player: 0, n: 1 });
+        assert!(g.deck.is_empty());
+        assert_eq!(g.discard, moved);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+        let late = g.hand(0)[0];
+        g.players[0].hand.retain(|&c| c != late);
+        g.discard.push(late);
+        moved.push(late);
+        g.start(Step::Draw { player: 0, n: 1 });
+        assert!(g.discard.is_empty());
+        assert_eq!(
+            g.pending(),
+            &Pending::Chance(Chance::Shuffle { cards: moved.len() })
+        );
+        let identity = (0..moved.len()).collect();
+        g.resolve_chance(ChanceOutcome::Permutation(identity))
+            .unwrap();
+        assert_eq!(*g.hand(0).last().unwrap(), moved[0]);
+        assert_eq!(g.deck(), &moved[1..]);
     }
 
     #[test]

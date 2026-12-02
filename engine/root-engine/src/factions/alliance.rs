@@ -538,6 +538,18 @@ pub(crate) mod tests {
         assert_eq!(g.supporters(2).len(), 6);
     }
 
+    #[test]
+    fn a_delayed_refill_also_waits_for_the_supporters_draw() {
+        // T4.7: come la pescata (`Step::Draw`), a mazzo vuoto si rimescola solo alla prossima
+        let mut g = set_up();
+        g.delayed_refill = true;
+        let moved: Vec<CardId> = g.deck.drain(1..).collect();
+        g.discard.extend(&moved);
+        g.start(Step::SupporterDraw { player: 2, n: 1 });
+        assert!(g.deck().is_empty());
+        assert_eq!(g.discard(), &moved[..]);
+    }
+
     /// Sposta una copia della carta `kind` nei Sostenitori del giocatore 2.
     pub(crate) fn support(g: &mut GameState, kind: &str) -> CardId {
         let id = give(g, 2, kind);

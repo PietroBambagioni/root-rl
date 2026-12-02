@@ -845,6 +845,8 @@ fn setup_initial_game(
         game.resolve_chance(ChanceOutcome::Permutation(perm))
             .map_err(|e| format!("{label}: {e:?}"))?;
     }
+    // il gioco digitale rimescola gli scarti alla pescata successiva, non subito (Law 2.1)
+    game.delayed_refill = true;
     Ok(game)
 }
 
@@ -1373,6 +1375,8 @@ mod tests {
             random_suits: false,
         };
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
+        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7)
+        g.delayed_refill = true;
         let mut pick = Rng::new(seed);
         let mut shuffles = Vec::new();
         let (mut quests, mut ruin_items) = (None, None);

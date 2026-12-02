@@ -197,10 +197,12 @@ def test_eyrie_cancel_on_a_decree_move_truncates():
 
 
 @pytest.mark.skipif(not (LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl").exists(), reason="log solo in locale")
-def test_late_refill_with_other_discards_truncates():
-    # Law 2.1: il motore rimescola appena il mazzo è vuoto, il gioco alla pesca successiva
+def test_late_refill_with_other_discards_is_kept():
+    # Law 2.1: il gioco rimescola alla pesca successiva, con gli scarti di quel momento; il
+    # motore del replay fa lo stesso (`delayed_refill`), quindi non si tronca più (T4.7)
     r = convert(LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl")
-    assert r["truncated"]["seq"] == 24816 and r["refills"] == []
+    assert r["truncated"] is None or "Law 2.1" not in r["truncated"]["reason"]
+    assert r["refills"] and any(c["seq"] > 24816 for c in r["checkpoints"])
 
 
 VAGABOND_LOG = LOG.parent.parent / "oracle_logs_vagabond/12aef9fc-73f0-44ed-b02b-57f31f305cb6.jsonl"
@@ -230,11 +232,11 @@ TINKER_LOG = VAGABOND_LOG.parent / "d24c6d8f-1e19-4510-a0e4-a48c5debbffe.jsonl"
 
 
 @pytest.mark.skipif(not TINKER_LOG.exists(), reason="log solo in locale")
-def test_card_taken_from_the_discard_with_an_empty_deck_truncates():
-    # Law 2.1: per il motore gli scarti sono già nel mazzo; il Tinker ne prende uno (Lavoro a
-    # giornata) prima che il gioco rimescoli
+def test_card_taken_from_the_discard_with_an_empty_deck_is_kept():
+    # Law 2.1: il Tinker prende una carta dagli scarti (Lavoro a giornata) prima che il gioco
+    # rimescoli; con `delayed_refill` anche per il motore è ancora negli scarti (T4.7)
     r = convert(TINKER_LOG)
-    assert r["truncated"]["reason"] == "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"
+    assert r["truncated"] is None or "Law 2.1" not in r["truncated"]["reason"]
 
 
 COALITION_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond4/7402b975-13f3-45a0-be06-726f5a941207.jsonl"
