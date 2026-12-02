@@ -48,6 +48,8 @@ public class HeadlessRunner : MonoBehaviour
     private static int _decBefore;
     private static int _msgBefore;
     private static volatile bool _finished;
+    // Secondi di partita in cui è comparso il vincitore (-1 = non ancora)
+    private static double _winnerSeenAt = -1;
     private static int _lastProgressCount = -1;
     private static double _lastProgressAt;
     private static readonly Dictionary<string, int> WinsByFaction = new();
@@ -62,6 +64,8 @@ public class HeadlessRunner : MonoBehaviour
     private const int MaxBridgeStepsPerFrame = 16;
     // Tetto di sicurezza anti-loop per singola partita in modalità bridge (~250-500 decisioni tipiche).
     private const int MaxBridgeDecisionsPerGame = 2000;
+    // Attesa massima di GameResults dopo il vincitore in modalità bridge (vedi Update)
+    private const double WinnerGraceSeconds = 5.0;
     private static int _bridgePort;
     private static AccountID? _humanAccount;
     private static string _humanAccountId = "";
@@ -196,7 +200,7 @@ public class HeadlessRunner : MonoBehaviour
                 }
                 Interlocked.Increment(ref _decisions);
                 _match.Write(respObj, _humanAccount);
-                if (_match.WinnerExists || _finished) break;
+                if (_finished) break;
             }
         }
 
@@ -208,7 +212,13 @@ public class HeadlessRunner : MonoBehaviour
             _lastProgressAt = elapsed;
         }
 
-        bool done = _match.WinnerExists || _finished;
+        // In modalità bridge, dopo aver fissato il vincitore e prima di GameResults, il gioco può
+        // chiedere ancora qualcosa al seggio dell'agente (es. pesca e scarto della Sera): chiudere
+        // subito lascerebbe il log senza vincitore e il replay non potrebbe applicare la Law 3.1.
+        // Si attende GameResults, con un margine se non arriva.
+        bool winnerExists = _match.WinnerExists;
+        if (winnerExists && _winnerSeenAt < 0) _winnerSeenAt = elapsed;
+        bool done = _finished || (winnerExists && (_bridgePort <= 0 || elapsed - _winnerSeenAt > WinnerGraceSeconds));
         int curDecs = _decisions - _decBefore;
         bool stalled = (elapsed - _lastProgressAt) > _stallTimeout || (_bridgePort > 0 && curDecs > MaxBridgeDecisionsPerGame);
         if (!done && !stalled) return;
@@ -331,6 +341,7 @@ public class HeadlessRunner : MonoBehaviour
         _decBefore = _decisions;
         _msgBefore = _messages;
         _finished = false;
+        _winnerSeenAt = -1;
         _lastProgressCount = -1;
         _lastProgressAt = 0;
         _gameSw = Stopwatch.StartNew();
@@ -438,6 +449,7 @@ public class HeadlessRunner : MonoBehaviour
         _decBefore = _decisions;
         _msgBefore = _messages;
         _finished = false;
+        _winnerSeenAt = -1;
         _lastProgressCount = -1;
         _lastProgressAt = 0;
         _gameSw = Stopwatch.StartNew();
