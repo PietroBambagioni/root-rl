@@ -46,9 +46,8 @@ alla volta**. Qualcuno muove i pezzi. Più livelli di forza (base, esperto…).
 ```
 
 **Decisioni prese**
-- Motore in **Rust**, scritto da noi a partire dalla Law. Il gioco ufficiale serve **come
-  oracolo**, come avversario esterno di benchmark e come riferimento per le regole ambigue. Non
-  traduciamo il codice decompilato.
+- Motore in **Rust**, a partire dalla Law. Il gioco ufficiale serve **come
+  oracolo**, come avversario esterno di benchmark e come riferimento per le regole ambigue.
 - Training **solo sul motore Rust**. Il gioco ufficiale è lento e serve a validare e valutare.
 - RL: **PPO in self-play con action masking e una league PFSP** di avversari; a tempo d'inferenza
   al tavolo il livello più alto può affiancare una ricerca leggera (**IS-MCTS** sui nodi di caso).
