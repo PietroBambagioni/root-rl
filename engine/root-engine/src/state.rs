@@ -1751,6 +1751,8 @@ impl GameState {
                 }
             }
             (Some(Step::VagabondGlide { player }), Action::Clearing(c)) => {
+                // Law V.8.2: la F si esaurisce qui, con la scelta della radura
+                self.vagabond_mut(player).exhaust(Item::Torch);
                 self.vagabond_mut(player).pawn = Some(c);
             }
             (

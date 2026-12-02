@@ -1121,6 +1121,12 @@ impl GameState {
 
     /// Law 9.5.9: esaurisce la F e prepara l'azione del personaggio.
     pub(crate) fn special_action(&mut self, player: usize) {
+        // Law V.8.2: il Falco esaurisce la F quando sceglie la radura (come nel gioco digitale),
+        // così a metà azione lo stato non coincide con quello di una Planata già fatta
+        if self.vagabond(player).character == Some(Character::Harrier) {
+            self.stack.push(Step::VagabondGlide { player });
+            return;
+        }
         let torch = self.vagabond_mut(player).exhaust(Item::Torch);
         match self.vagabond(player).character {
             Some(Character::Thief) => match self.steal_targets(player)[..] {
@@ -1132,7 +1138,6 @@ impl GameState {
                 _ => self.stack.push(Step::VagabondSteal { player }),
             },
             Some(Character::Tinker) => self.stack.push(Step::VagabondDayLabor { player }),
-            Some(Character::Harrier) => self.stack.push(Step::VagabondGlide { player }),
             Some(Character::Vagrant) => self.stack.push(Step::VagabondInstigate { player }),
             Some(Character::Scoundrel) => {
                 // Law V.6.2: la F esaurita resta nella radura per sempre
@@ -2917,6 +2922,9 @@ mod tests {
                 question: Question::Clearing(others)
             }
         );
+        // come nel gioco la F si esaurisce con la scelta della radura (T4.7): a metà azione lo
+        // stato non sembra già planato
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 0);
         g.apply(Action::Clearing(10)).unwrap();
         let v = g.vagabond(2);
         assert_eq!(v.pawn, Some(10));
