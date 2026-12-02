@@ -467,7 +467,7 @@ pub(crate) mod tests {
     use crate::factions::Faction;
     use crate::map::{Map, Suit};
     use crate::state::Button;
-    use crate::state::{Action, ChanceOutcome, Config, GameState, Pending, Step};
+    use crate::state::{Action, ChanceOutcome, Config, GameState, Pending, Question, Step};
     use crate::testutil::{clear_hand, give, place_buildings};
 
     /// Marquise, Eyrie e Alleanza su Autunno, mazzo mescolato, in attesa del setup.
@@ -1025,6 +1025,15 @@ pub(crate) mod tests {
         let favor = give(&mut g, 1, "fox_favorofthefoxes");
         assert!(g.favor(1, favor));
         g.refresh();
+        // Law 1.1.3: l'ordine delle radure non conta qui, si prende la prima
+        while let Pending::Decision {
+            question: Question::Clearing(options),
+            ..
+        } = g.pending()
+        {
+            let first = options[0];
+            g.apply(Action::Clearing(first)).unwrap();
+        }
         assert!(g.board()[7].buildings.is_empty() && g.board()[10].buildings.is_empty());
         assert_eq!(g.vp(1), vp + 2);
     }

@@ -120,36 +120,52 @@ impl GameState {
         if !FAVORS.contains(&self.card_kind(card)) {
             return false;
         }
-        self.stack.push(Step::Favor {
-            player,
-            card,
-            from: 0,
-        });
+        let suit: Suit = self.cards.cards[usize::from(card)].suit;
+        let left = (0..self.board.len())
+            .filter(|&c| self.map.clearings[c].suit == Some(suit))
+            .fold(0u32, |mask, c| mask | 1 << c);
+        self.stack.push(Step::Favor { player, left });
         true
     }
 
-    /// Prossima radura del seme del Favore, da `from` in poi. Come nel gioco, una radura alla
-    /// volta: le reazioni ai guerrieri tolti (es. Ospedali da campo, Law 6.2.3) si risolvono
-    /// prima della radura dopo. Un punto per edificio o segnalino tolto (Law 3.2.1), con le
-    /// reazioni alla rimozione (es. Oltraggio e Basi dell'Alleanza, Law 8.2.6 e 8.2.4).
-    pub(crate) fn favor_from(&mut self, player: usize, card: CardId, from: usize) {
-        let suit: Suit = self.cards.cards[usize::from(card)].suit;
-        let Some(c) = (from..self.board.len()).find(|&c| self.map.clearings[c].suit == Some(suit))
-        else {
-            return;
-        };
+    /// Radure del Favore ancora da svuotare in cui la rimozione ha effetto (pezzi nemici o la
+    /// pedina di un Vagabondo nemico, Law 9.2.3). L'ordine lo sceglie chi gioca il Favore, che è
+    /// di turno (Law 1.1.3).
+    pub(crate) fn favor_options(&self, player: usize, left: u32) -> Vec<usize> {
+        (0..self.board.len())
+            .filter(|&c| left & 1 << c != 0)
+            .filter(|&c| {
+                self.others(player).into_iter().any(|e| {
+                    self.board[c].warriors[e] > 0
+                        || !self.pieces_of(e, c).is_empty()
+                        || self.pawn_in(e, c)
+                })
+            })
+            .collect()
+    }
+
+    /// Svuota la radura `c` del Favore. Come nel gioco, una radura alla volta: le reazioni (es.
+    /// Ospedali da campo, Oltraggio, Basi dell'Alleanza; Law 6.2.3, 8.2.6, 8.2.4) si risolvono
+    /// prima della radura dopo. La Law 1.5.4 toglierebbe prima tutti i pezzi e poi farebbe
+    /// scattare gli effetti: qui si segue il gioco digitale (scelta di progetto, T4.7). Un punto
+    /// per edificio o segnalino tolto (Law 3.2.1). Il danno al Vagabondo (Law 9.2.3) invece
+    /// arriva a fine Favore, come nel gioco e come vuole la 1.5.4: va in pila sotto il Favore.
+    pub(crate) fn favor_clearing(&mut self, player: usize, left: u32, c: usize) {
+        for enemy in self.others(player) {
+            self.full_removal(enemy, c);
+        }
         self.stack.push(Step::Favor {
             player,
-            card,
-            from: c + 1,
+            left: left & !(1 << c),
         });
-        self.remove_enemy_pieces(player, c);
+        self.remove_enemy_pieces(player, c, false);
     }
 
     /// Toglie tutti i pezzi nemici dalla radura (Favori, Terra bruciata V.6.2). Un punto per
     /// edificio o segnalino (Law 3.2.1), le reazioni alla rimozione; il Vagabondo rende Ostili
-    /// le fazioni di cui toglie guerrieri (Law 9.2.9.III).
-    pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize) {
+    /// le fazioni di cui toglie guerrieri (Law 9.2.9.III). `pawn_damage`: danneggia subito il
+    /// Vagabondo nemico nella radura (Law 9.2.3).
+    pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize, pawn_damage: bool) {
         for enemy in self.others(player) {
             for piece in self.pieces_of(enemy, c) {
                 self.remove_piece(player, enemy, c, piece);
@@ -163,7 +179,9 @@ impl GameState {
                 }
                 self.warriors_removed(enemy, c, w);
             }
-            self.full_removal(enemy, c);
+            if pawn_damage {
+                self.full_removal(enemy, c);
+            }
         }
     }
 
@@ -568,5 +586,41 @@ pub(crate) mod tests {
         assert_eq!(g.board()[5].buildings.len(), 1);
         assert_eq!(g.board()[1].warriors[1], 4);
         assert_eq!(g.vp(0), 1);
+    }
+
+    #[test]
+    fn the_favor_player_chooses_which_clearing_to_empty_next() {
+        // Law 1.1.3: l'ordine lo sceglie chi è di turno, solo tra le radure del seme con pezzi
+        // nemici (Autunno, volpe: 0, 5, 7, 10); l'ultima si svuota senza chiedere
+        let mut g = game(2);
+        for c in [0, 5, 7, 10] {
+            g.board[c].warriors = [0; 5];
+            g.board[c].buildings.clear();
+            g.board[c].tokens.clear();
+        }
+        g.board[5].warriors[1] = 3;
+        g.board[7].warriors[0] = 2;
+        g.board[10].warriors[1] = 2;
+        let favor = give(&mut g, 0, "fox_favorofthefoxes");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Clearing(vec![5, 10])
+            }
+        );
+        g.apply(Action::Clearing(10)).unwrap();
+        assert_eq!(g.board()[10].warriors[1], 0);
+        assert_eq!(g.board()[5].warriors[1], 0);
+        assert_eq!(g.board()[7].warriors[0], 2);
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                question: Question::Clearing(_),
+                ..
+            }
+        ));
     }
 }

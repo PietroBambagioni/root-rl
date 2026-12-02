@@ -625,11 +625,10 @@ pub(crate) enum Step {
         player: usize,
         quest: QuestId,
     },
-    /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
+    /// Favore (Law 4.1.2): radure del seme ancora da svuotare (bit per radura).
     Favor {
         player: usize,
-        card: CardId,
-        from: usize,
+        left: u32,
     },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
@@ -1791,6 +1790,9 @@ impl GameState {
             (Some(Step::OpenPathFrom { player }), Action::Clearing(from)) => {
                 self.stack.push(Step::OpenPathTo { player, from });
             }
+            (Some(Step::Favor { player, left }), Action::Clearing(c)) => {
+                self.favor_clearing(player, left, c);
+            }
             (Some(Step::OpenPathTo { player, from }), Action::Clearing(to)) => {
                 self.stack.push(Step::OpenPathCard { player, from, to });
             }
@@ -2853,9 +2855,19 @@ impl GameState {
                         question: Question::Clearing(self.closed_path_ends(player, Some(from))),
                     };
                 }
-                Step::Favor { player, card, from } => {
-                    self.stack.pop();
-                    self.favor_from(player, card, from);
+                Step::Favor { player, left } => {
+                    let options = self.favor_options(player, left);
+                    if let [c] = options[..] {
+                        self.stack.pop();
+                        self.favor_clearing(player, left, c);
+                    } else if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(options),
+                        };
+                    }
                 }
                 Step::Codebreakers { player } => {
                     return Pending::Decision {

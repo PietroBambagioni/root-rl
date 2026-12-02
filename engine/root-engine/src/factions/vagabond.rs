@@ -1108,7 +1108,7 @@ impl GameState {
                 let c = self.pawn(player);
                 self.vagabond_mut(player).remove_item(Item::Torch, torch);
                 self.board[c].scorched = true;
-                self.remove_enemy_pieces(player, c);
+                self.remove_enemy_pieces(player, c, true);
             }
             Some(Character::Ranger) => {
                 // Law V.3.2: tre oggetti, o quanti sono danneggiati
@@ -2379,6 +2379,40 @@ mod tests {
         let favor = crate::testutil::card(&g, "bunny_favoroftherabbits");
         assert!(g.favor(0, favor));
         g.refresh();
+        damages_three_items(&mut g);
+    }
+
+    #[test]
+    fn a_favor_damages_the_vagabond_after_emptying_every_clearing() {
+        // Law 1.5.4: prima si tolgono i pezzi, poi gli effetti; come nel gioco, il danno al
+        // Vagabondo (9.2.3) arriva a fine Favore anche se la sua radura si svuota per prima
+        // (Autunno, coniglio: 1, 3, 8, 11)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).pawn = Some(3);
+        g.board[1].warriors[1] = 2;
+        g.board[8].warriors[1] = 2;
+        let favor = crate::testutil::card(&g, "bunny_favoroftherabbits");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        g.apply(Action::Clearing(3)).unwrap();
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision {
+                player: 0,
+                question: Question::Clearing(_)
+            }
+        ));
+        assert_eq!(g.vagabond(3).item_count(Item::Boot, READY), 1);
+        while let Pending::Decision {
+            player: 0,
+            question: Question::Clearing(options),
+        } = g.pending()
+        {
+            let first = options[0];
+            g.apply(Action::Clearing(first)).unwrap();
+        }
+        assert_eq!(g.board()[1].warriors[1], 0);
+        assert_eq!(g.board()[8].warriors[1], 0);
         damages_three_items(&mut g);
     }
 

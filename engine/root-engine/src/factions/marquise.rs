@@ -689,6 +689,13 @@ mod tests {
         assert!(pieces_in_5 > 0);
         assert!(g.favor(1, favor));
         g.refresh();
+        // Law 1.1.3: l'ordine delle radure lo sceglie chi gioca il Favore
+        let order = |options: Vec<usize>| Pending::Decision {
+            player: 1,
+            question: Question::Clearing(options),
+        };
+        assert_eq!(g.pending(), &order(vec![0, 5, 10]));
+        g.apply(Action::Clearing(0)).unwrap();
         let hospital = Pending::Decision {
             player: 0,
             question: Question::Card {
@@ -701,6 +708,8 @@ mod tests {
         assert_eq!(g.board()[5].warriors[0], 2);
         assert_eq!(g.vp(1), 0);
         g.apply(Action::Pass).unwrap();
+        assert_eq!(g.pending(), &order(vec![5, 10]));
+        g.apply(Action::Clearing(5)).unwrap();
         assert_eq!(g.pending(), &hospital);
         assert_eq!(g.board()[5].warriors[0], 0);
         assert!(g.board()[5].buildings.is_empty() && g.board()[5].tokens.is_empty());
