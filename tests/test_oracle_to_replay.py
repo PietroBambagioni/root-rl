@@ -350,12 +350,36 @@ def test_hideout_repairing_more_than_three_items_truncates():
 ARBITER_LOG = COALITION_LOG.parent / "2426b950-8b64-481b-8f6a-ce97bb64704e.jsonl"
 
 
+ARBITER_REASON = "Arbitro arruolato, il gioco non aggiunge le sue S ai colpi del difensore (Law V.5.2)"
+BRIDGE_LOGS = ARBITER_LOG.parent.parent / "oracle_logs_bridge"
+ARBITER_READY_LOG = BRIDGE_LOGS / "c4544384-45ec-416f-bbe6-8db45f13ca24.jsonl"
+ARBITER_TWICE_LOG = BRIDGE_LOGS / "e29f12f5-6686-494f-ace5-8514223f5e1d.jsonl"
+
+
 @pytest.mark.skipif(not ARBITER_LOG.exists(), reason="log solo in locale")
 def test_arbiter_with_exhausted_swords_truncates():
-    # Law V.5.2: l'Arbitro aggiunge tutte le S integre, il gioco solo quelle scoperte (qui 0 su 2)
+    # Law V.5.2: l'Arbitro aggiunge tutte le S integre (qui 2, esauste); il gioco limita il
+    # difensore (dado 2) ai suoi guerrieri (1 colpo)
     r = convert(ARBITER_LOG)
-    assert r["truncated"]["reason"] == "Arbitro con S esauste, che il gioco non conta (Law V.5.2)"
+    assert r["truncated"]["reason"] == ARBITER_REASON
     assert 8155 < r["truncated"]["seq"] < 8460
+
+
+@pytest.mark.skipif(not ARBITER_READY_LOG.exists(), reason="log solo in locale")
+def test_arbiter_with_ready_swords_truncates_too():
+    # Law V.5.2: due S scoperte, il gioco le ignora lo stesso (bonus 0): dadi 3-2, la Marchesa
+    # in difesa fa 1 colpo invece di 2 (seq 6710)
+    r = convert(ARBITER_READY_LOG)
+    assert r["truncated"] == {"seq": 6710, "reason": ARBITER_REASON}
+
+
+@pytest.mark.skipif(not ARBITER_TWICE_LOG.exists(), reason="log solo in locale")
+def test_arbiter_truncates_only_when_the_defender_roll_is_capped():
+    # dadi 1-0 alla seq 2367: il difensore fa 0 colpi anche per la Law, si prosegue; dadi 2-2
+    # alla seq 3397 con un guerriero in difesa: 1 colpo invece di 2
+    r = convert(ARBITER_TWICE_LOG)
+    assert r["truncated"]["reason"] == ARBITER_REASON
+    assert 3397 <= r["truncated"]["seq"] < 3456
 
 
 MID_BATTLE_LOGS = [VAGABOND_LOG.parent.parent / "oracle_logs_alliance" / f for f in (
