@@ -423,3 +423,22 @@ def test_used_crafting_pieces_are_projected_by_suit():
     assert sum(used[8095][alliance]) == 5 and used[8095][alliance][2] >= 1
     after = min(s for s in used if s > 8200)
     assert all(sum(p) == 0 for p in used[after])
+
+
+ROYAL_CLAIM_LOG = BRIDGE_LOGS / "59838bd0-3777-4e11-9ca3-07e9b8f8bfe7.jsonl"
+
+
+@pytest.mark.skipif(not ROYAL_CLAIM_LOG.exists(), reason="log solo in locale")
+def test_crafting_pieces_used_and_restored_within_a_turn_replay():
+    # Law 4.1.1: l'Alleanza paga Pretesa reale con quattro Simpatie (seq 3968-3986) e a fine
+    # turno tornano pronte (4009-4015) prima del punto di controllo successivo (4091): il motore
+    # deve arrivarci anche se a metà turno i pezzi usati si allontanano dal bersaglio
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(ROYAL_CLAIM_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

@@ -401,6 +401,17 @@ fn multiset_distance<T: Ord>(a: &[T], b: &[T]) -> u32 {
     d + (a.len() - i + b.len() - j) as u32
 }
 
+/// Differenza nei pezzi di crafting usati (Law 4.1.1). Fuori da `distance`: crescono durante il
+/// turno e tornano a zero alla fine, quindi non dicono se un ramo si avvicina al bersaglio; si
+/// controllano solo all'arrivo.
+fn crafters_distance(a: &Projection, b: &Projection) -> u32 {
+    a.crafters_used
+        .iter()
+        .zip(&b.crafters_used)
+        .flat_map(|(x, y)| x.iter().zip(y).map(|(p, q)| u32::from(p.abs_diff(*q))))
+        .sum()
+}
+
 /// Quanto dista una proiezione dall'altra: guida la ricerca (0 = uguali).
 fn distance(a: &Projection, b: &Projection) -> u32 {
     let lists = |x: &[Vec<String>], y: &[Vec<String>]| -> u32 {
@@ -439,13 +450,6 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
     d += multiset_distance(&a.available_dominance, &b.available_dominance);
     d += multiset_distance(&a.closed_paths, &b.closed_paths);
     d += u32::from(a.ferry != b.ferry);
-    for (x, y) in a.crafters_used.iter().zip(&b.crafters_used) {
-        d += x
-            .iter()
-            .zip(y)
-            .map(|(p, q)| u32::from(p.abs_diff(*q)))
-            .sum::<u32>();
-    }
     for (x, y) in a.eyrie.iter().zip(&b.eyrie) {
         if let (Some(x), Some(y)) = (x, y) {
             d += u32::from(x.leader != y.leader);
@@ -764,7 +768,11 @@ fn search_with_budget(
             if let Pending::GameOver { winners } = n.game.pending() {
                 ended.push((winners[0], n.trace.clone()));
             }
-            if *d == 0 && at_rest(n) && !found.iter().any(|f| f.game == n.game) {
+            if *d == 0
+                && at_rest(n)
+                && crafters_distance(&n.game.project(), target) == 0
+                && !found.iter().any(|f| f.game == n.game)
+            {
                 found.push(n.clone());
             }
         }
@@ -1492,7 +1500,33 @@ mod tests {
         assert_eq!(p.crafters_used, vec![[0, 0, 0], [1, 0, 1]]);
         let mut other = p.clone();
         other.crafters_used[1] = [0, 0, 2];
-        assert_ne!(distance(&p, &other), 0);
+        assert_ne!(crafters_distance(&p, &other), 0);
+    }
+
+    #[test]
+    fn used_crafting_pieces_do_not_steer_the_search() {
+        // 59838bd0 (v8): Pretesa reale si paga con quattro Simpatie una alla volta e a fine
+        // turno tornano pronte; contarle nella distanza scartava il ramo giusto oltre `SLACK`.
+        // Guidano la ricerca solo i dati stabili, i pezzi usati devono solo coincidere all'arrivo
+        use crate::board::BuildingKind;
+        use crate::testutil::{game, place_buildings};
+        let mut g = game(2);
+        place_buildings(&mut g, 0, 1, BuildingKind::Workshop, 3);
+        let target = g.project();
+        g.board[0].crafters_used[1] = 3;
+        let node = Node {
+            game: g,
+            shuffle: 0,
+            dice: 0,
+            trace: None,
+        };
+        assert_eq!(gap(&node, &target), 0);
+        let luck = Luck::new(&record_random_game(0)).unwrap();
+        if let Ok(found) = search(vec![node], &target, &luck) {
+            assert!(found
+                .iter()
+                .all(|n| crafters_distance(&n.game.project(), &target) == 0));
+        }
     }
 
     #[test]
