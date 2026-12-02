@@ -12,10 +12,13 @@ use crate::map::Suit;
 use crate::state::{GameState, Step};
 
 impl GameState {
-    /// Pezzi di crafting non ancora attivati in questo turno, per radura.
-    fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
+    /// Pezzi di crafting del giocatore nella radura (il Vagabondo non ne ha, Law 9.2.1).
+    pub(crate) fn crafters(&self, player: usize, clearing: usize) -> u8 {
+        if self.players[player].faction == Faction::Vagabond {
+            return 0;
+        }
         let c = &self.board[clearing];
-        let pieces = match self.players[player].faction.crafting_piece() {
+        (match self.players[player].faction.crafting_piece() {
             Piece::Building(kind) => c
                 .buildings
                 .iter()
@@ -26,8 +29,13 @@ impl GameState {
                 .iter()
                 .filter(|t| t.owner == player && t.kind == kind)
                 .count(),
-        } as u8;
-        pieces.saturating_sub(c.crafters_used[player])
+        }) as u8
+    }
+
+    /// Pezzi di crafting non ancora attivati in questo turno, per radura.
+    fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
+        self.crafters(player, clearing)
+            .saturating_sub(self.board[clearing].crafters_used[player])
     }
 
     pub(crate) fn spare_crafter_clearings(&self, player: usize) -> Vec<usize> {

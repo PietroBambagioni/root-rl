@@ -110,6 +110,10 @@ pub(crate) struct Projection {
     ferry: Option<usize>,
     #[serde(default)]
     vagabond: Vec<Option<VagabondProjection>>,
+    /// Law 4.1.1: pezzi di crafting già usati nel turno, per giocatore e seme
+    /// `[volpe, coniglio, topo]` (pagando, tra radure dello stesso seme la scelta non conta).
+    #[serde(default)]
+    crafters_used: Vec<[u8; 3]>,
     /// Law 4.3.3: tiri di dadi fatti fin qui (None: non si controlla). Senza, una battaglia che
     /// non cambia nulla di visibile si potrebbe saltare e i dadi del log scorrerebbero male.
     #[serde(default)]
@@ -237,8 +241,23 @@ impl GameState {
             .map(|&[a, b]| [a.min(b), a.max(b)])
             .collect();
         closed_paths.sort_unstable();
+        let crafters_used = (0..n)
+            .map(|p| {
+                let mut used = [0; 3];
+                for (c, clearing) in self.board.iter().enumerate() {
+                    let suit = [Suit::Fox, Suit::Rabbit, Suit::Mouse]
+                        .iter()
+                        .position(|&s| self.map.clearings[c].suit == Some(s));
+                    if let Some(s) = suit {
+                        used[s] += clearing.crafters_used[p].min(self.crafters(p, c));
+                    }
+                }
+                used
+            })
+            .collect();
         Projection {
             vagabond: (0..n).map(|p| self.project_vagabond(p)).collect(),
+            crafters_used,
             closed_paths,
             ferry: self.map.ferry,
             vp: self.players.iter().map(|p| p.vp).collect(),
@@ -420,6 +439,13 @@ fn distance(a: &Projection, b: &Projection) -> u32 {
     d += multiset_distance(&a.available_dominance, &b.available_dominance);
     d += multiset_distance(&a.closed_paths, &b.closed_paths);
     d += u32::from(a.ferry != b.ferry);
+    for (x, y) in a.crafters_used.iter().zip(&b.crafters_used) {
+        d += x
+            .iter()
+            .zip(y)
+            .map(|(p, q)| u32::from(p.abs_diff(*q)))
+            .sum::<u32>();
+    }
     for (x, y) in a.eyrie.iter().zip(&b.eyrie) {
         if let (Some(x), Some(y)) = (x, y) {
             d += u32::from(x.leader != y.leader);
@@ -485,6 +511,7 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
     field!(alliance);
     field!(closed_paths);
     field!(ferry);
+    field!(crafters_used);
     field!(vagabond);
     field!(rolls);
     out.join("\n  ")
@@ -1447,6 +1474,25 @@ mod tests {
         luck.dice = None;
         assert_eq!(successors(&node, &luck).len(), 10);
         replay(&r).unwrap();
+    }
+
+    #[test]
+    fn the_projection_counts_used_crafting_pieces_by_suit() {
+        // Law 4.1.1 (T4.7): il gioco segna i pezzi usati; per pagare conta solo il seme
+        use crate::board::BuildingKind;
+        use crate::testutil::{game, place_buildings};
+        let mut g = game(2);
+        place_buildings(&mut g, 0, 1, BuildingKind::Workshop, 2); // volpe
+        place_buildings(&mut g, 2, 1, BuildingKind::Workshop, 1); // topo
+        g.board[0].crafters_used[1] = 1;
+        g.board[2].crafters_used[1] = 1;
+        // pezzo usato e poi tolto: il gioco non lo vede più
+        g.board[1].crafters_used[1] = 1;
+        let p = g.project();
+        assert_eq!(p.crafters_used, vec![[0, 0, 0], [1, 0, 1]]);
+        let mut other = p.clone();
+        other.crafters_used[1] = [0, 0, 2];
+        assert_ne!(distance(&p, &other), 0);
     }
 
     #[test]

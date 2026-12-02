@@ -110,6 +110,9 @@ def seats(s: State, root: str) -> list[str]:
     return [c for c in s[root].children if s[c].attrs.get(500011) in FACTIONS]
 
 
+CRAFT_SUITS = ["fox", "rabbit", "mouse"]
+
+
 def suits(s: State, root: str) -> list[str]:
     """Seme di ogni radura (sull'Inverno lo assegna il gioco al setup)."""
     nodes = [c for c in _children(s, _child(s, root, "Board")) if s[c].attrs.get(500000) == "Clearing"]
@@ -130,11 +133,18 @@ def project(s: State, root: str) -> dict[str, Any]:
     closed = sorted(sorted(index[n] for n in m) for m in markers if m)
     # Law M.3.5: il Traghetto è un pezzo nella radura
     ferry = next((index[c] for c in nodes if _children(s, c, "Ferry")), None)
+    # Law 4.1.1: pezzi di crafting già usati nel turno, per giocatore e seme della radura
+    crafters_used = [[0, 0, 0] for _ in players]
     for node in sorted(nodes, key=lambda c: index[c]):
         warriors = [0] * len(players)
         buildings, tokens, ruin = [], [], False
         for piece in s[node].children:
             a = s[piece].attrs
+            # solo i pezzi di crafting (Officine, Posatoi, Simpatia): il gioco esaurisce anche
+            # il Traghetto e gli oggetti
+            crafter = a.get(500008) in ("Workshop", "Roost") or a.get(500010) == "Sympathy"
+            if crafter and "Exhausted" in (a.get(500013) or []):
+                crafters_used[seat[a[500011]]][CRAFT_SUITS.index(s[node].attrs[500001].lower())] += 1
             kind = a.get(500009)
             if kind == "Warrior":
                 warriors[seat[a[500011]]] += 1
@@ -193,6 +203,7 @@ def project(s: State, root: str) -> dict[str, Any]:
         "alliance": alliance,
         "closed_paths": closed,
         "ferry": ferry,
+        "crafters_used": crafters_used,
     }
 
 

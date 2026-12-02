@@ -406,3 +406,20 @@ def test_the_coalition_partner_is_the_winner():
     r = convert(COALITION_WIN_LOG)
     assert r["factions"] == ["Vagabond", "Vagabond", "Marquise", "Eyrie"]
     assert r["winner"] == 3
+
+
+CRAFT_LOG = BRIDGE_LOGS / "875e8e41-16cb-4bfa-bcbf-8aa749b80175.jsonl"
+
+
+@pytest.mark.skipif(not CRAFT_LOG.exists(), reason="log solo in locale")
+def test_used_crafting_pieces_are_projected_by_suit():
+    # Law 4.1.1: Pretesa reale esaurisce quattro Simpatie (seq 7993-7999), il Sentiero dei
+    # contrabbandieri una di topo (8059); a fine turno tornano pronte (8190-8200). Per pagare
+    # conta solo il seme, quindi si confronta [volpe, coniglio, topo] per giocatore
+    r = convert(CRAFT_LOG)
+    used = {c["seq"]: c["state"]["crafters_used"] for c in r["checkpoints"]}
+    alliance = r["factions"].index("Alliance")
+    assert sum(used[8050][alliance]) == 4
+    assert sum(used[8095][alliance]) == 5 and used[8095][alliance][2] >= 1
+    after = min(s for s in used if s > 8200)
+    assert all(sum(p) == 0 for p in used[after])
