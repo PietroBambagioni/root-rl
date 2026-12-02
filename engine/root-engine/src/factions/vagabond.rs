@@ -2810,6 +2810,30 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_refill_reconcile_refreshes_the_tinker_menu() {
+        // Law 2.1 (T4.7): lo specchio rimette gli scarti nel mazzo; senza carte negli scarti
+        // il Lavoro a giornata (Law V.2.2) sparisce anche dal menu già calcolato
+        use crate::map::Suit;
+        let mut g = set_up(Character::Tinker);
+        discard_one(&mut g, Suit::Fox);
+        let mut g = daylight(g, 5);
+        assert!(buttons(&g).contains(&Button::Special));
+        let target: Vec<String> = (g.deck.iter().chain(&g.discard))
+            .map(|&c| g.cards.cards[usize::from(c)].kind.clone())
+            .collect();
+        assert!(crate::replay::reconcile_deck_for_delayed_refill(
+            &mut g,
+            &target,
+            &[]
+        ));
+        assert!(g.discard.is_empty());
+        assert!(!buttons(&g).contains(&Button::Special));
+        for action in g.legal_actions() {
+            g.clone().apply(action).unwrap();
+        }
+    }
+
+    #[test]
     fn the_ranger_hideout_repairs_three_items_and_ends_daylight() {
         // Law V.3.2
         let mut g = set_up(Character::Ranger);

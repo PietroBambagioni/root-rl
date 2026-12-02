@@ -1054,7 +1054,7 @@ fn align_deck_front(g: &mut GameState, drawn: &[String]) {
 /// conserva esattamente lo stesso insieme di `CardId` in `deck ∪ discard`, mette in cima al mazzo
 /// le carte appena pescate `drawn_after_refill`, poi le carte attese in `target_deck`, e lascia le
 /// eventuali rimanenti negli scarti.
-fn reconcile_deck_for_delayed_refill(
+pub(crate) fn reconcile_deck_for_delayed_refill(
     g: &mut GameState,
     target_deck: &[String],
     drawn_after_refill: &[String],
@@ -1098,6 +1098,8 @@ fn reconcile_deck_for_delayed_refill(
     }
     g.deck = new_deck;
     g.discard = new_discard;
+    // La domanda in attesa può dipendere dagli scarti (es. Lavoro a giornata, Law V.2.2)
+    g.pending = g.advance();
     true
 }
 
