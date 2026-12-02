@@ -135,7 +135,7 @@ impl GameState {
         (0..self.board.len())
             .filter(|&c| left & 1 << c != 0)
             .filter(|&c| {
-                self.others(player).into_iter().any(|e| {
+                self.enemies(player).into_iter().any(|e| {
                     self.board[c].warriors[e] > 0
                         || !self.pieces_of(e, c).is_empty()
                         || self.pawn_in(e, c)
@@ -151,7 +151,7 @@ impl GameState {
     /// per edificio o segnalino tolto (Law 3.2.1). Il danno al Vagabondo (Law 9.2.3) invece
     /// arriva a fine Favore, come nel gioco e come vuole la 1.5.4: va in pila sotto il Favore.
     pub(crate) fn favor_clearing(&mut self, player: usize, left: u32, c: usize) {
-        for enemy in self.others(player) {
+        for enemy in self.enemies(player) {
             self.full_removal(enemy, c);
         }
         self.stack.push(Step::Favor {
@@ -166,12 +166,12 @@ impl GameState {
     /// le fazioni di cui toglie guerrieri (Law 9.2.9.III). `pawn_damage`: danneggia subito il
     /// Vagabondo nemico nella radura (Law 9.2.3).
     pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize, pawn_damage: bool) {
-        for enemy in self.others(player) {
+        for enemy in self.enemies(player) {
             for piece in self.pieces_of(enemy, c) {
                 self.remove_piece(player, enemy, c, piece);
             }
         }
-        for enemy in self.others(player) {
+        for enemy in self.enemies(player) {
             let w = std::mem::take(&mut self.board[c].warriors[enemy]);
             if w > 0 {
                 if self.players[player].faction == Faction::Vagabond {
@@ -187,6 +187,13 @@ impl GameState {
 
     pub(crate) fn others(&self, player: usize) -> Vec<usize> {
         (0..self.players.len()).filter(|&p| p != player).collect()
+    }
+
+    /// Law G.8: gli altri giocatori tranne il partner di coalizione (9.2.8).
+    pub(crate) fn enemies(&self, player: usize) -> Vec<usize> {
+        (0..self.players.len())
+            .filter(|&p| self.is_enemy(player, p))
+            .collect()
     }
 
     /// Banca della tana: a inizio Alba tu e un altro giocatore pescate una carta.

@@ -2450,6 +2450,31 @@ mod tests {
     }
 
     #[test]
+    fn a_favor_spares_the_coalition_partner() {
+        // Law G.8 e 9.2.8: il partner di coalizione non è un nemico, il Favore dell'Alleanza
+        // non danneggia il Vagabondo nella sua radura (Autunno, coniglio: 1, 3, 8, 11)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(2);
+        g.vagabond_mut(3).pawn = Some(3);
+        for c in [1, 3, 8, 11] {
+            g.board[c].warriors = [0; 5];
+            g.board[c].buildings.clear();
+            g.board[c].tokens.clear();
+        }
+        let favor = crate::testutil::card(&g, "bunny_favoroftherabbits");
+        assert!(g.favor(2, favor));
+        g.refresh();
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                player: 3,
+                question: Question::Item(_)
+            }
+        ));
+        assert_eq!(g.vagabond(3).item_count(Item::Boot, READY), 1);
+    }
+
+    #[test]
     fn a_favor_damages_the_vagabond_after_emptying_every_clearing() {
         // Law 1.5.4: prima si tolgono i pezzi, poi gli effetti; come nel gioco, il danno al
         // Vagabondo (9.2.3) arriva a fine Favore anche se la sua radura si svuota per prima
