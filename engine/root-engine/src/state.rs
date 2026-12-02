@@ -486,9 +486,11 @@ pub(crate) enum Step {
     /// Law 9.3.4: oggetti sotto le rovine (evento casuale).
     RuinItems,
     /// Law 9.4.1: oggetti ancora da scoprire nel Refresh.
+    /// `from`: posizione dell'ultimo oggetto scelto (`vagabond::slot_index`).
     VagabondRefresh {
         player: usize,
         left: u8,
+        from: usize,
     },
     /// Law 9.4.2: lo Slip, facoltativo.
     VagabondSlip {
@@ -1505,11 +1507,12 @@ impl GameState {
                 self.choose_character(player, c);
                 self.stack.push(Step::VagabondForest { player });
             }
-            (Some(Step::VagabondRefresh { player, left }), Action::Item(item, state)) => {
+            (Some(Step::VagabondRefresh { player, left, .. }), Action::Item(item, state)) => {
                 self.vagabond_mut(player).flip_up(item, state);
                 self.stack.push(Step::VagabondRefresh {
                     player,
                     left: left - 1,
+                    from: vagabond::slot_index(item, state),
                 });
             }
             (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
@@ -2389,8 +2392,8 @@ impl GameState {
                         question: Question::Character(self.free_characters()),
                     };
                 }
-                Step::VagabondRefresh { player, left } => {
-                    let options = self.vagabond(player).exhausted_slots();
+                Step::VagabondRefresh { player, left, from } => {
+                    let options = self.vagabond(player).refresh_slots(from);
                     let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
                     if left == 0 || total <= left || options.len() == 1 {
                         // Law 9.4.1: nessuna scelta, si scoprono fino a `left` oggetti
@@ -2406,9 +2409,9 @@ impl GameState {
                     } else {
                         return Pending::Decision {
                             player,
-                            question: Question::Item(
-                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
-                            ),
+                            question: Question::Item(vagabond::VagabondState::refresh_choices(
+                                &options, left,
+                            )),
                         };
                     }
                 }
@@ -3195,7 +3198,11 @@ impl GameState {
                         let left = self.vagabond(player).refresh_budget();
                         self.stack.extend([
                             Step::VagabondSlip { player },
-                            Step::VagabondRefresh { player, left },
+                            Step::VagabondRefresh {
+                                player,
+                                left,
+                                from: 0,
+                            },
                         ]);
                     }
                     if self.players[player].faction == Faction::Eyrie {

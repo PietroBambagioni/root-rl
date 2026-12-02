@@ -144,6 +144,11 @@ impl ItemState {
     }
 }
 
+/// Posizione di un oggetto nell'elenco ordinato per tipo e stato (`slots`).
+pub(crate) fn slot_index(item: Item, state: ItemState) -> usize {
+    item as usize * STATE_COUNT + state.index()
+}
+
 /// Missione (Law 9.5.5): seme e i due oggetti da esaurire (`data/cards/quests.json`).
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Quest {
@@ -233,6 +238,32 @@ impl VagabondState {
                 0
             }
         })
+    }
+
+    /// Law 9.4.1: oggetti esausti dalla posizione `from` dell'elenco in poi. Nel Refresh l'ordine
+    /// non conta: si sceglie solo in avanti, così ogni insieme ha una sola sequenza.
+    pub(crate) fn refresh_slots(&self, from: usize) -> Vec<(Item, ItemState, u8)> {
+        self.exhausted_slots()
+            .into_iter()
+            .filter(|&(i, s, _)| slot_index(i, s) >= from)
+            .collect()
+    }
+
+    /// Fra `slots`, quelli da cui restano almeno `left` oggetti (compreso il primo scelto): si
+    /// scoprono sempre tanti oggetti quanti ne chiede il budget (Law 9.4.1).
+    pub(crate) fn refresh_choices(
+        slots: &[(Item, ItemState, u8)],
+        left: u8,
+    ) -> Vec<(Item, ItemState)> {
+        let mut after: u8 = slots.iter().map(|&(_, _, n)| n).sum();
+        let mut options = Vec::new();
+        for &(i, s, n) in slots {
+            if after >= left {
+                options.push((i, s));
+            }
+            after -= n;
+        }
+        options
     }
 
     /// Law 9.6.4: oggetti nella Satchel e nel Damaged box (non sui tracciati).
@@ -1520,13 +1551,11 @@ mod tests {
             g.pending(),
             &Pending::Decision {
                 player: 2,
+                // Law 9.4.1: 5 da scoprire su 7, si parte da dove ne restano almeno 5
                 question: Question::Item(vec![
                     (Item::Boot, EXHAUSTED),
                     (Item::Crossbow, EXHAUSTED),
                     (Item::Hammer, EXHAUSTED),
-                    (Item::Sword, EXHAUSTED),
-                    (Item::Sword, DAMAGED_EXHAUSTED),
-                    (Item::Torch, EXHAUSTED),
                 ])
             }
         );
@@ -1535,11 +1564,11 @@ mod tests {
             Err(crate::state::EngineError::IllegalAction)
         );
         for (item, state) in [
-            (Item::Sword, DAMAGED_EXHAUSTED),
-            (Item::Hammer, EXHAUSTED),
-            (Item::Hammer, EXHAUSTED),
             (Item::Boot, EXHAUSTED),
             (Item::Crossbow, EXHAUSTED),
+            (Item::Hammer, EXHAUSTED),
+            (Item::Hammer, EXHAUSTED),
+            (Item::Sword, DAMAGED_EXHAUSTED),
         ] {
             g.apply(Action::Item(item, state)).unwrap();
         }
@@ -1560,18 +1589,56 @@ mod tests {
     }
 
     #[test]
+    fn refresh_asks_items_in_a_fixed_order() {
+        // Law 9.4.1: conta solo quali oggetti si scoprono; si chiedono nell'ordine dell'elenco
+        // (dopo la balestra non si torna allo stivale), così ogni scelta ha una sola sequenza.
+        // Un T scoperto: budget 5 su 6 esausti; dal martello ne resterebbero solo 4
+        let mut g = set_up(Character::Thief);
+        for item in [Item::Boot, Item::Torch, Item::Sword] {
+            set(&mut g, item, READY, 0);
+            set(&mut g, item, EXHAUSTED, 1);
+        }
+        set(&mut g, Item::Hammer, EXHAUSTED, 2);
+        set(&mut g, Item::Crossbow, EXHAUSTED, 1);
+        g.current = 2;
+        g.start(Step::Birdsong);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Item(vec![
+                    (Item::Boot, EXHAUSTED),
+                    (Item::Crossbow, EXHAUSTED)
+                ])
+            }
+        );
+        assert_eq!(
+            g.apply(Action::Item(Item::Hammer, EXHAUSTED)),
+            Err(crate::state::EngineError::IllegalAction)
+        );
+        // saltato lo stivale, restano esattamente 4 oggetti per il budget: si scoprono tutti
+        g.apply(Action::Item(Item::Crossbow, EXHAUSTED)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Boot, EXHAUSTED), 1);
+        for item in [Item::Crossbow, Item::Sword, Item::Torch] {
+            assert_eq!(v.item_count(item, EXHAUSTED), 0);
+        }
+        assert_eq!(v.item_count(Item::Hammer, READY), 2);
+    }
+
+    #[test]
     fn teapots_flipped_while_refreshing_do_not_count() {
         // Law 9.4.1: nessun T scoperto all'inizio, quindi solo 3 oggetti anche se il primo è un T
         let mut g = set_up(Character::Thief);
         for item in [Item::Boot, Item::Torch, Item::Teapot, Item::Sword] {
             set(&mut g, item, READY, 0);
-            set(&mut g, item, EXHAUSTED, 1);
         }
+        set(&mut g, Item::Teapot, EXHAUSTED, 1);
+        set(&mut g, Item::Torch, EXHAUSTED, 3);
         g.current = 2;
         g.start(Step::Birdsong);
-        for item in [Item::Teapot, Item::Boot, Item::Sword] {
-            g.apply(Action::Item(item, EXHAUSTED)).unwrap();
-        }
+        g.apply(Action::Item(Item::Teapot, EXHAUSTED)).unwrap();
+        // poi due sole torce (budget 3), senza chiedere
         assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
         assert!(matches!(
             g.pending(),
@@ -2421,11 +2488,38 @@ mod tests {
         // Law 9.2.3 con 8.4.1.III (Autunno: 4 è topo)
         let mut g = with_the_alliance();
         g.vagabond_mut(3).pawn = Some(4);
+        // senza guerrieri della Marquise niente Ospedali da campo prima del danno
+        g.board[4].warriors[0] = 0;
         g.revolt(2, 4);
         g.refresh();
         damages_three_items(&mut g);
         // la pedina resta (9.2.2)
         assert_eq!(g.vagabond(3).pawn, Some(4));
+    }
+
+    #[test]
+    fn a_revolt_asks_field_hospitals_before_damaging_the_vagabond() {
+        // Law 1.1.3 e 1.5.4: effetti dopo la rimozione, nell'ordine del gioco: prima gli Ospedali
+        // da campo (6.2.3), poi il danno al Vagabondo (9.2.3), qualunque sia il seggio
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).pawn = Some(4);
+        g.board[4].warriors[0] = 2;
+        clear_hand(&mut g, 0);
+        let mouse = give(&mut g, 0, "mouse_sword");
+        g.revolt(2, 4);
+        g.refresh();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Card {
+                    cards: vec![mouse],
+                    optional: true,
+                },
+            }
+        );
+        g.apply(Action::Pass).unwrap();
+        damages_three_items(&mut g);
     }
 
     #[test]

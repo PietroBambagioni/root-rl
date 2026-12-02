@@ -179,6 +179,11 @@ impl GameState {
         let Some(base) = self.base_in_supply(player, clearing) else {
             unreachable!("Rivolta offerta senza la Base del seme");
         };
+        // Law 1.1.3 e 1.5.4: il danno al Vagabondo (9.2.3) in pila per primo, così arriva dopo
+        // le altre reazioni (es. Ospedali da campo) qualunque sia il seggio, come nel gioco
+        for enemy in (0..self.players.len()).filter(|&p| p != player) {
+            self.full_removal(enemy, clearing);
+        }
         for enemy in (0..self.players.len()).filter(|&p| p != player) {
             let warriors = std::mem::take(&mut self.board[clearing].warriors[enemy]);
             if warriors > 0 {
@@ -194,7 +199,6 @@ impl GameState {
             for piece in pieces {
                 self.remove_piece(player, enemy, clearing, piece);
             }
-            self.full_removal(enemy, clearing);
         }
         self.place_building(player, base, clearing);
         let suit = self.map.clearings[clearing].suit;
