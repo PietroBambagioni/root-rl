@@ -360,6 +360,20 @@ def test_translate_eyrie_add_to_decree_and_resolve_decree() -> None:
     assert msg_b2["selection"]["entityID"] == "w_mar_3"
 
 
+def test_translate_new_roost_never_passes() -> None:
+    # Law 7.4.3: il Nuovo posatoio è obbligatorio; la richiesta non è `forced`, il bersaglio sì.
+    # Il `pass` in testa al piano chiude il Decreto, già chiuso nel gioco (599a8605, v7: il gioco
+    # rifaceva la domanda all'infinito)
+    s, root = _base_state()
+    req = _swtr(
+        {"p1": [{"validTargets": ["c0", "c5"], "numberToSelect": 1, "minimumToSelect": -1, "forced": True}]},
+        prompt="tuber.canis.actions.EyrieDynastiesActions.RestoreEyrieChoice",
+    )
+    kind, msg = translate_request(req, s, root, seat=1, plan=["pass", "clearing:5", "button:ResolveDecree"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["c5"]
+
+
 def test_translate_vagabond_slip_forest_and_multi_item_refresh() -> None:
     s, root = _base_state()
     req_slip = _swtr(

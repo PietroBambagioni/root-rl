@@ -138,6 +138,8 @@ NEVER_CANCEL_PROMPTS = {
     "tuber.canis.actions.MarquiseDeCatActions.MarquiseDeCatSetup.ChooseStarting",
     "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Sawmill",
     "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Workshop",
+    # Nuovo posatoio dell'Eyrie senza posatoi sulla mappa (Law 7.4.3)
+    "tuber.canis.actions.EyrieDynastiesActions.RestoreEyrieChoice",
     "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Recruiter",
     "tuber.canis.actions.VagabondActions.VagabondSetup.ChooseStartingLocation",
 }
