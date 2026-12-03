@@ -74,7 +74,36 @@ public class HeadlessRunner : MonoBehaviour
     private static string? _pendingSelectionJson;
     private static int _lastHumanCounter = -1;
 
+    // Watchdog (T4.7): negli stalli rari (~0,3% delle partite col ponte) il thread principale del
+    // gioco si blocca, Update non gira più (niente rilevatore di stallo) e la coda del log resta nel
+    // buffer da 64 KB, persa quando Python uccide la bottle. Un thread a parte svuota il log dopo
+    // WatchdogIdleSeconds senza messaggi, così su disco c'è l'ultimo messaggio prima del blocco.
+    private const int WatchdogIdleSeconds = 15;
+    private static System.Threading.Timer? _watchdog;
+    private static int _watchdogLastCount = -1;
+    private static DateTime _watchdogLastAt = DateTime.UtcNow;
+    private static bool _watchdogFired;
+
     public HeadlessRunner(IntPtr ptr) : base(ptr) { }
+
+    private static void WatchdogTick(object? _)
+    {
+        int count = Volatile.Read(ref _messages) + Volatile.Read(ref _decisions);
+        if (count != _watchdogLastCount)
+        {
+            _watchdogLastCount = count;
+            _watchdogLastAt = DateTime.UtcNow;
+            _watchdogFired = false;
+            return;
+        }
+        if (_watchdogFired || _match == null || (DateTime.UtcNow - _watchdogLastAt).TotalSeconds < WatchdogIdleSeconds)
+            return;
+        _watchdogFired = true;
+        MessageLogger.FlushCurrent();
+        Plugin.Logger.LogWarning(
+            $"HeadlessRunner watchdog: nessun messaggio da {WatchdogIdleSeconds}s nella partita {_currentGameId} " +
+            $"(messaggi={_messages}, decisioni={_decisions}): log della partita svuotato su disco");
+    }
 
     internal static void Install(Harmony harmony, bool logMessages)
     {
@@ -92,6 +121,7 @@ public class HeadlessRunner : MonoBehaviour
                 MessageLogger.Open(Paths.BepInExRootPath);
             harmony.PatchAll(typeof(MessageLogger));
             harmony.PatchAll(typeof(DecisionLogger));
+            _watchdog = new System.Threading.Timer(WatchdogTick, null, 5000, 5000);
         }
         harmony.PatchAll(typeof(DecreeMovePatch));
         // Law 9.6.4: installa la patch di sicurezza sugli scarti del Vagabondo solo in modalità

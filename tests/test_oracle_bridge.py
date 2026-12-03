@@ -810,3 +810,16 @@ def test_a_mirror_sync_drops_the_remaining_plan() -> None:
     # una sincronizzazione che avanza lo specchio rende vecchio il piano residuo
     session._synced()
     assert session.plan_rest is None
+
+
+def test_eval_oracle_saves_the_bepinex_log_of_a_hung_bottle(tmp_path: Path) -> None:
+    # il riavvio della bottle sovrascrive LogOutput.log (AppendLog = false): lo si copia prima
+    import tools.eval_oracle as eo
+
+    bepinex = tmp_path / "Bottles/root-oracle-3/drive_c/Root/BepInEx"
+    bepinex.mkdir(parents=True)
+    (bepinex / "LogOutput.log").write_text("watchdog: nessun messaggio da 15s")
+    saved = eo.save_hang_log(tmp_path / "Bottles", "root-oracle-3", tmp_path / "stalls", "seed7")
+    assert saved is not None and saved.read_text() == "watchdog: nessun messaggio da 15s"
+    assert saved.parent == tmp_path / "stalls"
+    assert eo.save_hang_log(tmp_path / "Bottles", "root-oracle-9", tmp_path / "stalls", "seed8") is None

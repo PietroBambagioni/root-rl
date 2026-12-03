@@ -118,6 +118,18 @@ def run_with_restarts(
     return restarts
 
 
+def save_hang_log(bottles_dir: Path, bottle: str, dest_dir: Path, tag: str) -> Path | None:
+    """Copia il `LogOutput.log` di BepInEx di una bottle bloccata, che il riavvio sovrascrive
+    (con l'avviso del watchdog della mod, vedi `HeadlessRunner.WatchdogTick`)."""
+    src = bottles_dir / bottle / "drive_c/Root/BepInEx/LogOutput.log"
+    if not src.exists():
+        return None
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{bottle}_{tag}.log"
+    shutil.copyfile(src, dest)
+    return dest
+
+
 def _stop_bottle(proc: subprocess.Popen[bytes], bottle: str) -> None:
     """Attende l'uscita del gioco (chiude da solo quando Python chiude il socket), altrimenti
     termina tutti i processi Wine della bottle."""
@@ -323,6 +335,7 @@ def _run_worker(
 
     def on_hang(job: dict[str, Any], exc: BaseException) -> None:
         print(f"[b{bottle_idx}] bottle bloccata ({exc}): partita registrata come stallo, riavvio", flush=True)
+        save_hang_log(BOTTLES_DIR, bottle, out_dir / "stalls", f"seed{job['seed']}")
         record(job, live["session"], time.perf_counter() - live["t0"], "", "", True,
                (False, False, None, f"bottle bloccata: {exc}"[:300]))
 
