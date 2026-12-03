@@ -461,3 +461,20 @@ def test_vagabond_discarding_many_items_in_one_response_replays():
     root_rs.replay_samples(
         json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
     )
+
+
+BIRDSONG_CARD_LOG = BRIDGE_LOGS / "6e0999a1-73b1-4f66-8f88-cc632de58362.jsonl"
+
+
+@pytest.mark.skipif(not BIRDSONG_CARD_LOG.exists(), reason="log solo in locale")
+def test_birdsong_card_between_alliance_steps_replays():
+    # Law 1.4.1: l'Alleanza usa Pretesa reale dopo la Rivolta e prima di Diffondere la Simpatia
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(BIRDSONG_CARD_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

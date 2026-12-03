@@ -642,7 +642,7 @@ pub(crate) enum Step {
     BirdsongStart,
     DaylightStart,
     EveningStart,
-    /// Abilità attivabili nell'Alba (dopo i passi di fazione, come nel gioco).
+    /// Abilità attivabili nell'Alba (prima, fra e dopo i passi di fazione, come nel gioco).
     BirdsongCards {
         player: usize,
     },
@@ -3202,6 +3202,7 @@ impl GameState {
                         // Law 8.4: prima le Rivolte, poi Diffondere la Simpatia
                         self.stack.extend([
                             Step::AllianceSpread { player },
+                            Step::BirdsongCards { player },
                             Step::AllianceRevolt { player },
                         ]);
                     }
@@ -3210,6 +3211,7 @@ impl GameState {
                         let left = self.vagabond(player).refresh_budget();
                         self.stack.extend([
                             Step::VagabondSlip { player },
+                            Step::BirdsongCards { player },
                             Step::VagabondRefresh {
                                 player,
                                 left,
@@ -3221,6 +3223,7 @@ impl GameState {
                         // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)
                         self.stack.extend([
                             Step::EyrieNewRoost { player },
+                            Step::BirdsongCards { player },
                             Step::DecreeAdd {
                                 player,
                                 first: true,
@@ -3228,11 +3231,16 @@ impl GameState {
                             },
                         ]);
                         if self.players[player].hand.is_empty() {
-                            self.stack.push(Step::Draw { player, n: 1 });
+                            self.stack.extend([
+                                Step::BirdsongCards { player },
+                                Step::Draw { player, n: 1 },
+                            ]);
                         }
                     }
                     // le carte "in Alba" si usano quando si vuole (Law 1.1.3: sceglie chi è di
-                    // turno): anche prima dei passi di fazione, come nel gioco
+                    // turno; Law 1.4.1 fissa solo "all'inizio di"): prima, fra e dopo i passi di
+                    // fazione, come nel gioco (oracolo 6e0999a1). Fra i passi non si interrompe
+                    // un'azione (Law 1.4.2)
                     self.stack.push(Step::BirdsongCards { player });
                 }
                 Step::Evening => {

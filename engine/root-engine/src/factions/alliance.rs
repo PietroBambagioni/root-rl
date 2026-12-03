@@ -720,6 +720,36 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn birdsong_cards_are_offered_between_revolt_and_spread() {
+        // "In Alba" vale per tutta l'Alba (Law 1.4.1 fissa solo "all'inizio di"): il gioco usa
+        // Pretesa reale fra la Rivolta e Diffondere la Simpatia (oracolo 6e0999a1)
+        let mut g = bare();
+        sympathy(&mut g, 4);
+        support(&mut g, "mouse_sword");
+        support(&mut g, "mouse_crossbow");
+        support(&mut g, "fox_anvil");
+        let claim = give(&mut g, 2, "bird_royalclaim");
+        g.players[2].hand.retain(|&c| c != claim);
+        g.players[2].crafted.push(claim);
+        g.current = 2;
+        g.start(Step::Birdsong);
+        assert_eq!(g.stack.last(), Some(&Step::BirdsongCards { player: 2 }));
+        g.apply(Action::Button(0)).unwrap();
+        assert_eq!(g.stack.last(), Some(&Step::AllianceRevolt { player: 2 }));
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.stack.last(), Some(&Step::BirdsongCards { player: 2 }));
+        g.board[4].warriors[2] = 5;
+        let ruled = (0..g.board.len())
+            .filter(|&c| g.ruler(c) == Some(2))
+            .count();
+        assert!(ruled > 0);
+        let vp = g.vp(2);
+        g.apply(Action::Button(1)).unwrap();
+        assert_eq!(g.vp(2), vp + ruled as u32);
+        assert_eq!(g.stack.last(), Some(&Step::AllianceSpread { player: 2 }));
+    }
+
     fn base(g: &mut GameState, clearing: usize, suit: Suit) {
         place_buildings(g, clearing, 2, BuildingKind::Base(suit), 1);
     }
