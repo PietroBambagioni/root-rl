@@ -26,7 +26,9 @@ Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tro
   gioco a volte non lo chiede (dopo gli Ospedali da campo della Marquise);
 - Nascondiglio del Ranger: il gioco ripara più dei tre oggetti della Law V.3.2;
 - Arbitro arruolato: il gioco aggiunge ai colpi del difensore solo le S scoperte, la Law V.5.2 tutte
-  quelle integre.
+  quelle integre;
+- Carismatico rieletto dopo che i leader sono finiti: il gioco a volte recluta un solo guerriero
+  senza Tumulto, la Law 7.8.2 ne vuole due.
 
 Punti dell'Alleanza: il gioco digitale dà per la n-esima simpatia i punti della casella n-1 della
 plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Il
@@ -73,6 +75,10 @@ HIDEOUT_REPAIRS = 3
 # Law 6.2.3: il gioco li chiede prima del danno al Vagabondo per la rivolta (Law 9.2.3.I)
 FIELD_HOSPITAL = "FieldHospitalSelection"
 HOSTILE_LOG = "Log.Relationship.Hostile"
+# Law 7.8.2: reclutamento dell'Eyrie di un solo guerriero; con il Carismatico il gioco scrive invece
+# "Log.Charasmatic.Power" (o il Tumulto se nella riserva ne resta uno)
+EYRIE_RECRUIT_SINGLE = ("Log.Recruit.single", "eyrieWithColor")
+CHARISMATIC_TRUNCATION = "il Carismatico recluta un solo guerriero (Law 7.8.2)"
 # Law 8.4.2.III: punti delle caselle Simpatia (plancia) e quelli che dà il gioco digitale (dai
 # log; la decima casella non si è mai vista)
 SYMPATHY_VP_LAW = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]
@@ -426,6 +432,11 @@ def convert(path: Path) -> dict[str, Any]:
                 break
             elif ARBITER_LOG in text:
                 arbiter = True
+            elif all(k in text for k in EYRIE_RECRUIT_SINGLE) and any(
+                e and e["leader"] == "Charismatic" for e in project(state, root)["eyrie"]
+            ):
+                out["truncated"] = {"seq": seq, "reason": CHARISMATIC_TRUNCATION}
+                break
             elif "Log.Hideout" in text:
                 hideout = None
         if msg["name"] == "StartSequence" and msg["value"].get("name") == "Hideout":

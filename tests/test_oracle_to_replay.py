@@ -496,3 +496,15 @@ def test_marquise_choosing_which_workshops_to_craft_with_replays():
     root_rs.replay_samples(
         json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
     )
+
+
+CHARISMATIC_LOG = BRIDGE_LOGS / "ea8ae021-badc-4190-bf01-6923ca1845c5.jsonl"
+
+
+@pytest.mark.skipif(not CHARISMATIC_LOG.exists(), reason="log solo in locale")
+def test_charismatic_recruiting_a_single_warrior_truncates():
+    # Law 7.8.2: il Carismatico piazza due guerrieri; rieletto dopo che i leader sono finiti, il
+    # gioco ne piazza uno (Log.Recruit.single, seq 10530) con quattro nella riserva e senza Tumulto
+    r = convert(CHARISMATIC_LOG)
+    assert r["truncated"]["reason"] == "il Carismatico recluta un solo guerriero (Law 7.8.2)"
+    assert 10477 < r["truncated"]["seq"] <= 10539
