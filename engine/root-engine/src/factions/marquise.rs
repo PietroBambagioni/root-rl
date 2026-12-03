@@ -871,6 +871,8 @@ mod tests {
         g.refresh();
         press(&mut g, Button::Craft);
         g.apply(Action::Card(anvil)).unwrap();
+        // Law 4.1.1: due radure volpe, l'officina la sceglie la Marquise
+        g.apply(Action::Clearing(0)).unwrap();
         assert!(!buttons(&g).contains(&Button::Craft));
         give(&mut g, 0, "mouse_crossbow");
         g.refresh();

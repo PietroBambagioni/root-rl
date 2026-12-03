@@ -478,3 +478,21 @@ def test_birdsong_card_between_alliance_steps_replays():
     root_rs.replay_samples(
         json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
     )
+
+
+WORKSHOP_CHOICE_LOG = BRIDGE_LOGS / "9f986956-8815-449f-83db-7fadb078095d.jsonl"
+
+
+@pytest.mark.skipif(not WORKSHOP_CHOICE_LOG.exists(), reason="log solo in locale")
+def test_marquise_choosing_which_workshops_to_craft_with_replays():
+    # Law 4.1.1: la Marquise paga Arms Trader (volpe+volpe) con i due laboratori di una radura
+    # volpe a sua scelta; poi una battaglia ne distrugge uno
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(WORKSHOP_CHOICE_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

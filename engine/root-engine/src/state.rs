@@ -338,8 +338,9 @@ pub(crate) enum Step {
         /// per l'agente).
         first: bool,
     },
-    /// Law 4.1.1: paga `left` pezzi di seme qualsiasi per `card`, uno per domanda.
-    CraftPayAny {
+    /// Law 4.1.1: restano `left` icone del costo di `card` da pagare, prima i semi precisi poi
+    /// quelli di seme qualsiasi, un pezzo per domanda.
+    CraftPay {
         player: usize,
         card: CardId,
         left: u8,
@@ -761,7 +762,7 @@ impl Step {
             Step::BattleEffects { clearing, .. } => (8, [Some(*clearing), None]),
             Step::RemovePieces { clearing, .. } => (9, [Some(*clearing), None]),
             Step::Craft { .. } => (10, [None, None]),
-            Step::CraftPayAny { .. } => (11, [None, None]),
+            Step::CraftPay { .. } => (11, [None, None]),
             Step::Draw { .. } => (12, [None, None]),
             Step::DiscardDown { .. } => (13, [None, None]),
             Step::ActivateDominance { .. } => (14, [None, None]),
@@ -1972,17 +1973,8 @@ impl GameState {
                 self.play_card(player, card);
                 self.stack.push(Step::DiscardDown { player });
             }
-            (Some(Step::CraftPayAny { player, card, left }), Action::Clearing(c)) => {
-                self.board[c].crafters_used[player] += 1;
-                if left > 1 {
-                    self.stack.push(Step::CraftPayAny {
-                        player,
-                        card,
-                        left: left - 1,
-                    });
-                } else {
-                    self.finish_craft(player, card);
-                }
+            (Some(Step::CraftPay { player, card, left }), Action::Clearing(c)) => {
+                self.pay_crafter(player, card, left, c);
             }
             _ => unreachable!("decisione in attesa senza il passo che l'ha chiesta"),
         }
@@ -2369,11 +2361,19 @@ impl GameState {
                         };
                     }
                 }
-                Step::CraftPayAny { player, .. } => {
-                    return Pending::Decision {
-                        player,
-                        question: Question::Clearing(self.spare_crafter_clearings(player)),
-                    };
+                Step::CraftPay { player, card, left } => {
+                    let suit = self.craft_icon(card, left);
+                    let options = self.crafter_clearings(player, suit);
+                    // un seme preciso pagabile in una sola radura non si chiede
+                    if suit != Suit::Bird && options.len() == 1 {
+                        self.stack.pop();
+                        self.pay_crafter(player, card, left, options[0]);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(options),
+                        };
+                    }
                 }
                 Step::SuitMarkers => {
                     return Pending::Chance(Chance::SuitMarkers {

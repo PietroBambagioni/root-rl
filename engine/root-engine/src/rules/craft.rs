@@ -1,6 +1,6 @@
 //! Crafting (Law 4.1). La sequenza di domande è in `state.rs` (passi `Craft*`): carta da
-//! fabbricare, poi una radura per ogni pezzo di seme qualsiasi del costo. I pezzi di un seme
-//! preciso si pagano da soli: tra pezzi dello stesso seme la scelta non cambia nulla.
+//! fabbricare, poi una radura per ogni pezzo del costo. Un seme preciso pagabile in una sola
+//! radura si paga da solo; altrimenti si sceglie, perché conta se poi un pezzo viene distrutto.
 //! Gli effetti delle singole carte (Favori, permanenti) arrivano con le fazioni (T3.3+).
 
 use crate::board::Piece;
@@ -38,10 +38,39 @@ impl GameState {
             .saturating_sub(self.board[clearing].crafters_used[player])
     }
 
-    pub(crate) fn spare_crafter_clearings(&self, player: usize) -> Vec<usize> {
+    /// Law 4.1.1: radure con pezzi liberi che pagano un'icona `suit` (uccello: seme qualsiasi).
+    pub(crate) fn crafter_clearings(&self, player: usize, suit: Suit) -> Vec<usize> {
         (0..self.board.len())
-            .filter(|&c| self.spare_crafters(player, c) > 0)
+            .filter(|&c| {
+                self.spare_crafters(player, c) > 0
+                    && (suit == Suit::Bird || self.map.clearings[c].suit == Some(suit))
+            })
             .collect()
+    }
+
+    /// L'icona da pagare quando ne restano `left`: prima i semi precisi, poi quelli qualsiasi
+    /// (così i pezzi scelti per i qualsiasi non tolgono quelli che servono a un seme preciso).
+    pub(crate) fn craft_icon(&self, card: CardId, left: u8) -> Suit {
+        let Some(craft) = &self.card(card).craft else {
+            unreachable!("carta pagata senza costo di crafting");
+        };
+        let mut cost = craft.cost.clone();
+        cost.sort_by_key(|&s| s == Suit::Bird);
+        cost[cost.len() - usize::from(left)]
+    }
+
+    /// Attiva un pezzo in `clearing` per l'icona corrente; con l'ultima la carta è fabbricata.
+    pub(crate) fn pay_crafter(&mut self, player: usize, card: CardId, left: u8, clearing: usize) {
+        self.board[clearing].crafters_used[player] += 1;
+        if left > 1 {
+            self.stack.push(Step::CraftPay {
+                player,
+                card,
+                left: left - 1,
+            });
+        } else {
+            self.finish_craft(player, card);
+        }
     }
 
     /// Law 4.1.1: il seme di un pezzo di crafting è quello della sua radura.
@@ -99,7 +128,7 @@ impl GameState {
             .collect()
     }
 
-    /// Attiva i pezzi dei semi precisi; per quelli di seme qualsiasi chiede le radure.
+    /// Law 4.1.1: un pezzo per icona del costo, una domanda per icona (vedi `CraftPay`).
     pub(crate) fn start_craft(&mut self, player: usize, card: CardId) {
         let Some(craft) = self.card(card).craft.clone() else {
             unreachable!("carta offerta senza costo di crafting");
@@ -112,23 +141,14 @@ impl GameState {
             self.finish_craft(player, card);
             return;
         }
-        for &suit in craft.cost.iter().filter(|&&s| s != Suit::Bird) {
-            let Some(c) = (0..self.board.len()).find(|&c| {
-                self.map.clearings[c].suit == Some(suit) && self.spare_crafters(player, c) > 0
-            }) else {
-                unreachable!("costo pagabile verificato in craftable");
-            };
-            self.board[c].crafters_used[player] += 1;
-        }
-        let any = craft.cost.iter().filter(|&&s| s == Suit::Bird).count() as u8;
-        if any > 0 {
-            self.stack.push(Step::CraftPayAny {
+        if craft.cost.is_empty() {
+            self.finish_craft(player, card);
+        } else {
+            self.stack.push(Step::CraftPay {
                 player,
                 card,
-                left: any,
+                left: craft.cost.len() as u8,
             });
-        } else {
-            self.finish_craft(player, card);
         }
     }
 
@@ -290,5 +310,33 @@ mod tests {
         g.apply(Action::Clearing(0)).unwrap();
         assert_eq!(g.crafted(0), &[claim]);
         assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn suit_cost_asks_which_clearing_when_more_than_one_can_pay() {
+        // Law 4.1.1: i pezzi li sceglie chi fabbrica; conta se poi uno viene distrutto
+        // (oracolo 9f986956). Volpe: radure 0 e 5
+        let mut g = empty_hand();
+        place_workshops(&mut g, 0, 1);
+        place_workshops(&mut g, 5, 2);
+        let steel = give(&mut g, 0, "fox_foxfolksteel");
+        g.start(Step::Craft {
+            player: 0,
+            first: false,
+        });
+        g.apply(Action::Card(steel)).unwrap();
+        assert_eq!(
+            g.legal_actions(),
+            vec![Action::Clearing(0), Action::Clearing(5)]
+        );
+        g.apply(Action::Clearing(5)).unwrap();
+        assert_eq!(
+            g.legal_actions(),
+            vec![Action::Clearing(0), Action::Clearing(5)]
+        );
+        g.apply(Action::Clearing(5)).unwrap();
+        assert_eq!(g.items(0), &[Item::Sword]);
+        assert_eq!(g.board()[5].crafters_used[0], 2);
+        assert_eq!(g.board()[0].crafters_used[0], 0);
     }
 }
