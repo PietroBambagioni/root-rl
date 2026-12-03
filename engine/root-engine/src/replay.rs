@@ -6,6 +6,7 @@
 //! Il caso viene dal log: ordine del mazzo all'inizio e dopo ogni rimescolamento. I dadi si
 //! provano tutti: sono pochi e la proiezione distingue quelli che contano.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -44,7 +45,7 @@ const SLACK: u32 = 2;
 /// Stati candidati tenuti per ogni punto di controllo.
 const MAX_CANDIDATES: usize = 32;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) struct ClearingProjection {
     warriors: Vec<u8>,
     buildings: Vec<(String, usize)>,
@@ -52,7 +53,7 @@ pub(crate) struct ClearingProjection {
     ruin: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) struct EyrieProjection {
     leader: Option<String>,
     available: Vec<String>,
@@ -60,7 +61,7 @@ pub(crate) struct EyrieProjection {
 }
 
 /// Law 8.2.3: sostenitori (ordinati) e ufficiali.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) struct AllianceProjection {
     supporters: Vec<String>,
     officers: u8,
@@ -69,7 +70,7 @@ pub(crate) struct AllianceProjection {
 /// Law 9.2: personaggio, pedina (radura, o radure + i per la foresta i), oggetti come
 /// `tipo[:damaged][:exhausted]`, relazioni per seggio (-1 = Ostile, None per sé), missioni
 /// scoperte e completate; liste ordinate.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) struct VagabondProjection {
     character: Option<String>,
     pawn: Option<usize>,
@@ -83,7 +84,7 @@ pub(crate) struct VagabondProjection {
 
 /// Stato visibile, uguale campo per campo a `project` in `tools/oracle_to_replay.py`.
 /// Le liste senza ordine sono ordinate; il mazzo è nell'ordine di pesca.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) struct Projection {
     vp: Vec<u32>,
     hands: Vec<Vec<String>>,
@@ -784,19 +785,33 @@ fn search_with_budget(
         if explored > max_nodes {
             break;
         }
-        let mut next_level = Vec::new();
+        let mut next_level: Vec<(u32, Node)> = Vec::new();
+        // stessi stati raggiunti in ordini diversi (es. sei scarti della Law 9.6.4): se ne tiene
+        // uno, sennò le permutazioni esauriscono il budget. Raggruppati per proiezione, poi
+        // confrontati per intero
+        let mut seen: HashMap<Projection, Vec<usize>> = HashMap::new();
         for (_, n) in &level {
             for next in successors(n, luck) {
-                let d = gap(&next, target);
+                let projection = next.game.project();
+                let d = gap_of(&projection, &next, target);
                 if let Pending::GameOver { winners } = next.game.pending() {
                     ended.push((winners[0], next.trace.clone()));
                 }
                 if d < best.0 {
                     best = (d, next.clone());
                 }
-                if d <= limit {
-                    next_level.push((d, next));
+                if d > limit {
+                    continue;
                 }
+                let same = seen.entry(projection).or_default();
+                if same.iter().any(|&i| {
+                    let m = &next_level[i].1;
+                    m.dice == next.dice && m.shuffle == next.shuffle && m.game == next.game
+                }) {
+                    continue;
+                }
+                same.push(next_level.len());
+                next_level.push((d, next));
             }
         }
         explored += next_level.len();
@@ -812,8 +827,13 @@ fn search_with_budget(
 
 /// Distanza dal bersaglio contando anche i tiri di dadi del log già usati.
 fn gap(n: &Node, target: &Projection) -> u32 {
+    gap_of(&n.game.project(), n, target)
+}
+
+/// Come `gap`, con la proiezione di `n` già calcolata.
+fn gap_of(projection: &Projection, n: &Node, target: &Projection) -> u32 {
     let rolls = target.rolls.map_or(0, |r| r.abs_diff(n.dice));
-    distance(&n.game.project(), target).saturating_add(u32::try_from(rolls).unwrap_or(u32::MAX))
+    distance(projection, target).saturating_add(u32::try_from(rolls).unwrap_or(u32::MAX))
 }
 
 fn data(path: &str) -> String {

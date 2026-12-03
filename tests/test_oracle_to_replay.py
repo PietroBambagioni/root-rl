@@ -442,3 +442,22 @@ def test_crafting_pieces_used_and_restored_within_a_turn_replay():
     root_rs.replay_samples(
         json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
     )
+
+
+DISCARD_LOG = BRIDGE_LOGS / "3644a4e9-c9ca-4883-8bb0-a5913160b18e.jsonl"
+
+
+@pytest.mark.skipif(not DISCARD_LOG.exists(), reason="log solo in locale")
+def test_vagabond_discarding_many_items_in_one_response_replays():
+    # Law 9.6.4: il Vagabondo ha 12 oggetti e limite 6; il gioco ne toglie sei in una sola
+    # risposta (seq 10374), il motore uno alla volta: gli ordini diversi dello stesso scarto
+    # non devono esaurire il budget della ricerca
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(DISCARD_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
