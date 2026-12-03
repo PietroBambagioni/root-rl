@@ -128,13 +128,20 @@ impl GameState {
     }
 
     /// Un pezzo per segheria o reclutatore. Se la riserva basta si piazzano tutti; altrimenti
-    /// il giocatore sceglie dove mettere quelli che ci sono.
+    /// il giocatore sceglie dove mettere quelli che ci sono. Law V.6.2: niente nella Terra
+    /// bruciata, dove possono restare gli edifici del partner di coalizione.
     pub(crate) fn start_placement(&mut self, player: usize, what: Placement) {
         let kind = Self::source_kind(what);
-        let needed = self.buildings_on_map(player, kind);
+        let placeable: Vec<usize> = (0..self.board.len())
+            .filter(|&c| self.can_place(player, c))
+            .collect();
+        let needed: usize = placeable
+            .iter()
+            .map(|&c| usize::from(self.buildings_in(player, kind, c)))
+            .sum();
         let supply = self.supply(player, what);
         if supply >= needed {
-            for c in 0..self.board.len() {
+            for c in placeable {
                 for _ in 0..self.buildings_in(player, kind, c) {
                     self.place_one(player, what, c);
                 }
@@ -159,6 +166,7 @@ impl GameState {
         let kind = Self::source_kind(what);
         (0..self.board.len())
             .filter(|&c| self.buildings_in(player, kind, c) > placed[c])
+            .filter(|&c| self.can_place(player, c))
             .collect()
     }
 
@@ -259,6 +267,8 @@ impl GameState {
     pub(crate) fn build_clearings(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
             .filter(|&c| self.ruler(c) == Some(player) && self.free_slots(c) > 0)
+            // Law V.6.2: niente edifici nella Terra bruciata
+            .filter(|&c| self.can_place(player, c))
             .filter(|&c| !self.buildable_kinds(player, c).is_empty())
             .collect()
     }
@@ -355,6 +365,8 @@ impl GameState {
         (0..self.board.len())
             .filter(|&c| self.buildings_in(player, BuildingKind::Sawmill, c) > 0)
             .filter(|&c| suit == Suit::Bird || self.map.clearings[c].suit == Some(suit))
+            // Law V.6.2: niente legno nella Terra bruciata
+            .filter(|&c| self.can_place(player, c))
             .collect()
     }
 

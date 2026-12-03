@@ -160,9 +160,10 @@ impl GameState {
 
     /// Law 8.4.1.I: radure simpatetiche senza Base, del seme di una Base sulla plancia, con due
     /// sostenitori del seme. La Base va in uno spazio libero dopo aver tolto gli edifici nemici.
+    /// Law V.6.2: non nella Terra bruciata, dove resta la Simpatia del partner di coalizione.
     pub(crate) fn revolt_options(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
-            .filter(|&c| self.sympathetic(player, c))
+            .filter(|&c| self.sympathetic(player, c) && !self.board[c].scorched)
             .filter(|&c| self.board[c].buildings_of(player) == 0)
             .filter(|&c| self.base_in_supply(player, c).is_some())
             .filter(|&c| {
@@ -180,11 +181,12 @@ impl GameState {
             unreachable!("Rivolta offerta senza la Base del seme");
         };
         // Law 1.1.3 e 1.5.4: il danno al Vagabondo (9.2.3) in pila per primo, così arriva dopo
-        // le altre reazioni (es. Ospedali da campo) qualunque sia il seggio, come nel gioco
-        for enemy in (0..self.players.len()).filter(|&p| p != player) {
+        // le altre reazioni (es. Ospedali da campo) qualunque sia il seggio, come nel gioco.
+        // Glossario "Enemy": il partner di coalizione (9.2.8) non è nemico e resta intatto.
+        for enemy in self.enemies(player) {
             self.full_removal(enemy, clearing);
         }
-        for enemy in (0..self.players.len()).filter(|&p| p != player) {
+        for enemy in self.enemies(player) {
             let warriors = std::mem::take(&mut self.board[clearing].warriors[enemy]);
             if warriors > 0 {
                 self.warriors_removed(enemy, clearing, warriors);

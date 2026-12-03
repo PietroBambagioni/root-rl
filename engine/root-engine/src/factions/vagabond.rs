@@ -2553,6 +2553,100 @@ mod tests {
     }
 
     #[test]
+    fn a_revolt_spares_the_coalition_partner() {
+        // Law 8.4.1.III toglie i pezzi *nemici*; glossario "Enemy": non il partner di coalizione
+        // (9.2.8), quindi niente danno da Full Removal (9.2.2.I)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(2);
+        g.vagabond_mut(3).pawn = Some(4);
+        g.board[4].warriors[0] = 0;
+        g.revolt(2, 4);
+        assert!(!g
+            .stack
+            .iter()
+            .any(|s| matches!(s, Step::VagabondDamage { player: 3, .. })));
+    }
+
+    #[test]
+    fn the_partner_alliance_cannot_revolt_in_the_scorched_clearing() {
+        // Law V.6.2: la Terra bruciata lascia la Simpatia del partner, ma la Base non si piazza
+        // (Autunno: 4 è topo)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(2);
+        g.board[4].tokens.push(Token {
+            owner: 2,
+            kind: TokenKind::Sympathy,
+        });
+        for kind in ["mouse_sword", "mouse_crossbow"] {
+            let card = give(&mut g, 2, kind);
+            g.players[2].hand.retain(|&c| c != card);
+            g.alliance_mut(2).supporters.push(card);
+        }
+        assert!(g.revolt_options(2).contains(&4));
+        g.board[4].scorched = true;
+        assert!(!g.revolt_options(2).contains(&4));
+    }
+
+    #[test]
+    fn the_partner_marquise_places_nothing_in_the_scorched_clearing() {
+        // Law V.6.2: la Terra bruciata lascia i pezzi del partner (9.2.8), ma nella radura non si
+        // piazza più nulla: né legno, né guerrieri, né edifici (Autunno: 1 è coniglio, 2 spazi)
+        use crate::factions::marquise::Placement;
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(0);
+        g.board[1] = Default::default();
+        g.board[1].warriors[0] = 2;
+        g.board[1].tokens.push(Token {
+            owner: 0,
+            kind: TokenKind::Wood,
+        });
+        place_buildings(&mut g, 1, 0, BuildingKind::Sawmill, 1);
+        let rabbit = give(&mut g, 0, "bunny_roottea");
+        assert!(g.build_clearings(0).contains(&1));
+        assert!(g.overwork_clearings(0, rabbit).contains(&1));
+        place_buildings(&mut g, 1, 0, BuildingKind::Recruiter, 1);
+        g.board[1].scorched = true;
+        assert!(!g.build_clearings(0).contains(&1));
+        assert!(!g.overwork_clearings(0, rabbit).contains(&1));
+        for what in [Placement::Wood, Placement::Warrior] {
+            assert!(!g
+                .placement_options(0, what, &[0; MAX_CLEARINGS])
+                .contains(&1));
+            g.start_placement(0, what);
+        }
+        let c = &g.board()[1];
+        assert_eq!((c.tokens.len(), c.warriors[0]), (1, 2));
+    }
+
+    #[test]
+    fn no_field_hospitals_to_a_scorched_keep() {
+        // Law 6.2.3 e V.6.2: i guerrieri non si piazzano nel Mastio bruciato del partner
+        // (Autunno: Mastio in 11, 0 è volpe)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(0);
+        clear_hand(&mut g, 0);
+        let fox = give(&mut g, 0, "fox_anvil");
+        let hospital = Step::FieldHospital {
+            player: 0,
+            clearing: 0,
+            warriors: 1,
+        };
+        let asked = Pending::Decision {
+            player: 0,
+            question: Question::Card {
+                cards: vec![fox],
+                optional: true,
+            },
+        };
+        let mut open = g.clone();
+        open.start(hospital);
+        assert_eq!(open.pending(), &asked);
+        g.board[11].scorched = true;
+        g.start(hospital);
+        assert_ne!(g.pending(), &asked);
+    }
+
+    #[test]
     fn allied_warriors_may_follow_a_move_if_their_faction_could_move() {
         // Law 9.2.9.IIb (Autunno: in 5 e 4 edificio e guerriero della Marquise, che governa)
         let mut g = set_up(Character::Thief);

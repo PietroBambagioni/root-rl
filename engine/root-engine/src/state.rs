@@ -2187,8 +2187,12 @@ impl GameState {
                     player, clearing, ..
                 } => {
                     let cards = self.matching_cards(player, clearing);
-                    // Law 6.2.3: serve il Mastio sulla mappa (può essere caduto nella battaglia)
-                    if cards.is_empty() || self.keep_clearing(player).is_none() {
+                    // Law 6.2.3: serve il Mastio sulla mappa (può essere caduto nella battaglia);
+                    // Law V.6.2: e non nella Terra bruciata (Mastio del partner di coalizione)
+                    let keep_open = self
+                        .keep_clearing(player)
+                        .is_some_and(|k| self.can_place(player, k));
+                    if cards.is_empty() || !keep_open {
                         self.stack.pop();
                     } else {
                         return Pending::Decision {
