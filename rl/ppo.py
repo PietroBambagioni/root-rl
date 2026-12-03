@@ -108,9 +108,9 @@ def faction_of(player: int, order: Sequence[int]) -> int:
 
 
 def outcome(player: int, winners: Sequence[int], players: int) -> float:
-    """Ricompensa finale a somma zero: +1 diviso fra i vincitori (Law 9.2.8: il Vagabondo in
-    coalizione vince col partner), -1/(N-1) a ogni sconfitto."""
-    return 1.0 / len(winners) if player in winners else -1.0 / (players - 1)
+    """Ricompensa finale a somma zero: +1 diviso fra i k vincitori (Law 9.2.8: il Vagabondo in
+    coalizione vince col partner), -1 diviso fra gli N-k sconfitti."""
+    return 1.0 / len(winners) if player in winners else -1.0 / (players - len(winners))
 
 
 def viewer_faction(global_: torch.Tensor) -> torch.Tensor:

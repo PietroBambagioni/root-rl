@@ -293,8 +293,10 @@ def test_final_reward_is_zero_sum_and_split_in_coalition():
     assert [outcome(p, [2], 4) for p in range(4)] == [-1 / 3, -1 / 3, 1.0, -1 / 3]
     assert np.isclose(sum(outcome(p, [2], 4) for p in range(4)), 0)
     assert [outcome(p, [1], 2) for p in range(2)] == [-1.0, 1.0]
-    # Law 9.2.8: il Vagabondo in coalizione vince col partner, il +1 si divide
-    assert [outcome(p, [0, 3], 4) for p in range(4)] == [0.5, -1 / 3, -1 / 3, 0.5]
+    # Law 9.2.8: il Vagabondo in coalizione vince col partner, il +1 si divide fra i vincitori
+    # e il -1 fra gli sconfitti
+    assert [outcome(p, [0, 3], 4) for p in range(4)] == [0.5, -0.5, -0.5, 0.5]
+    assert np.isclose(sum(outcome(p, [0, 3], 4) for p in range(4)), 0)
 
 
 def test_two_faction_games_still_work():
