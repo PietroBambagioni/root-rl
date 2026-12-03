@@ -50,7 +50,9 @@ SKIP_SYNC_PROMPTS: frozenset[str] = frozenset(
 # Massimo di micro-azioni pianificate in avanti sul clone Rust prima del prossimo nodo di caso.
 MAX_PLAN_STEPS: int = 16
 # Finestra di micro-azioni esaminate in `plan` per abbinare chiavi/bottoni/numeri del prompt.
-PLAN_LOOKAHEAD: int = 4
+# 6: nel Decreto dell'Eyrie il piano parte ancora da `ResolveDecree` + seme, passi del motore che
+# nel gioco non sono richieste, e la quantità da muovere è la quinta voce
+PLAN_LOOKAHEAD: int = 6
 # Dopo 6 errori consecutivi di sincronizzazione su una partita già divergente, evita BFS costose.
 MAX_CONSECUTIVE_SYNC_ERRORS: int = 6
 
@@ -512,10 +514,13 @@ def translate_request_with_meta(
     root: str,
     seat: int,
     plan: list[str],
+    continued: bool = False,
 ) -> tuple[str, dict[str, Any], bool]:
     """Come `translate_request`, ma restituisce `(response_type, payload_dict, matched_policy)`.
     `matched_policy` è True se la mossa corrisponde al piano della policy (o a una scelta forzata
-    banale con una sola opzione), False se si è usato un fallback euristico o un pass da disallineamento."""
+    banale con una sola opzione), False se si è usato un fallback euristico o un pass da disallineamento.
+    `continued`: `plan` è il residuo della decisione precedente, quindi è già avanzato e le
+    correzioni per lo specchio rimasto indietro non vanno applicate."""
     rname = req["name"]
     rval = req["value"]
     game_id = rval.get("gameID", "")
@@ -526,13 +531,19 @@ def translate_request_with_meta(
     fac_to_seat = _faction_to_seat(state, root)
     # Su SelectDestination, se `plan` parte ancora da [origin, dest, ...] (lo specchio non è
     # avanzato perché il movimento non è ancora stato applicato), preferiamo la destinazione!
-    if kind == "ChooseClearingToMoveTo" or prompt == "tuber.canis.actions.MovePieces.SelectDestination":
+    if not continued and (kind == "ChooseClearingToMoveTo" or prompt == "tuber.canis.actions.MovePieces.SelectDestination"):
         clearings_in_plan = [a for a in plan[: PLAN_LOOKAHEAD + 1] if a.startswith("clearing:")]
         if len(clearings_in_plan) >= 2:
             plan = [clearings_in_plan[1], *plan]
     # Su SympathyAction: se lo specchio era ancora fermo su Revolt (passa Revolt senza cambio
     # visibile), `plan` inizia con `["pass", "clearing:X", ...]`: salta quel `pass` di Revolt.
-    if prompt.endswith("SympathyAction") and len(plan) >= 2 and plan[0] == "pass" and plan[1].startswith("clearing:"):
+    if (
+        not continued
+        and prompt.endswith("SympathyAction")
+        and len(plan) >= 2
+        and plan[0] == "pass"
+        and plan[1].startswith("clearing:")
+    ):
         plan = plan[1:]
     first = plan[0] if plan else ""
 
@@ -764,6 +775,24 @@ def translate_request_with_meta(
     return (*_make_swtr(game_id, counter, k0, tlists0), False)
 
 
+def used_plan_prefix(
+    req: dict[str, Any],
+    state: dict[str, Any],
+    root: str,
+    seat: int,
+    plan: list[str],
+    response: dict[str, Any],
+    continued: bool = False,
+) -> int:
+    """Voci di `plan` consumate da `response`: il prefisso più corto che, tradotto, dà la stessa
+    risposta presa dal piano (non da un ripiego che per caso coincide)."""
+    for j in range(len(plan) + 1):
+        _, payload, matched = translate_request_with_meta(req, state, root, seat, plan[:j], continued)
+        if matched and payload == response:
+            return j
+    return len(plan)
+
+
 def _match_custom_button(
     buttons: list[Any],
     kind: str,
@@ -860,6 +889,10 @@ class OracleSession:
     policy_matches: int = 0
     fallbacks: int = 0
     last_proj: dict[str, Any] | None = None
+    # Piano della policy non ancora usato: dentro una sequenza di micro-scelte senza cambi
+    # visibili (es. origine, destinazione e quantità di un movimento) lo specchio resta fermo e la
+    # decisione successiva prosegue da qui; si azzera quando lo specchio si sincronizza
+    plan_rest: list[str] | None = None
 
     @property
     def ready(self) -> bool:
@@ -968,6 +1001,10 @@ class OracleSession:
                     self.vagabond_ruins_set = True
         return proj
 
+    def _synced(self) -> None:
+        """Lo stato visibile è cambiato: lo specchio riparte da lì e il piano residuo è vecchio."""
+        self.plan_rest = None
+
     def sync_to_current(self) -> bool:
         """Sincronizza `OracleMirror` allo stato corrente; True se agganciato."""
         if not self.ready or self.rolled_in_battle:
@@ -998,6 +1035,7 @@ class OracleSession:
                     rest.remove(c)
                     front.append(c)
             refills[-1] = front + rest
+        self._synced()
         try:
             self.mirror.sync(json.dumps(proj), dice, refills, drawn)
             self.last_proj = proj
@@ -1031,7 +1069,20 @@ class OracleSession:
             plan = plan_rust_actions(aligned, seat, self.policy_fn)
             if plan:
                 self.plan_hits += 1
-        kind, payload, matched = translate_request_with_meta(req, self.state, self.root, seat, plan)
+        # Prima il piano residuo della decisione precedente (lo specchio non è avanzato), poi
+        # quello nuovo
+        continued = False
+        if self.plan_rest:
+            kind, payload, continued = translate_request_with_meta(
+                req, self.state, self.root, seat, self.plan_rest, continued=True
+            )
+            if continued:
+                plan, matched = self.plan_rest, True
+        if not continued:
+            kind, payload, matched = translate_request_with_meta(req, self.state, self.root, seat, plan)
+        self.plan_rest = (
+            plan[used_plan_prefix(req, self.state, self.root, seat, plan, payload, continued):] if matched else None
+        )
         if matched:
             self.policy_matches += 1
         else:

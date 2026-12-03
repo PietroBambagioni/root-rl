@@ -719,3 +719,94 @@ def test_eval_oracle_restart_before_any_start_keeps_all_jobs() -> None:
 
     assert eo.run_with_restarts([{"seed": s} for s in range(3)], play, lambda j, e: None) == 1
     assert played == [0, 1, 2]
+
+
+DECREE_MOVE_PLAN = ["button:ResolveDecree", "suit:Bird", "clearing:3", "clearing:0", "number:2"]
+DECREE_MOVE_PROMPT = "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Move"
+
+
+def _move_number_request() -> dict[str, Any]:
+    return {
+        "name": "IntChoiceRequired",
+        "value": {"gameID": "g1", "counter": 44, "min": 1, "amount": 3, "kind": "MoveNumber", "forced": True},
+    }
+
+
+def test_translate_finds_the_decree_move_number_past_the_engine_only_steps() -> None:
+    # v8: lo specchio è fermo prima di `ResolveDecree` + seme (passi che nel gioco non sono
+    # richieste), quindi la quantità è la quinta voce del piano: va trovata, non ripiegare su 1
+    s, root = _base_state()
+    kind, msg, matched = translate_request_with_meta(_move_number_request(), s, root, seat=1, plan=DECREE_MOVE_PLAN)
+    assert (kind, msg["selection"], matched) == ("GameCustomChoice", 2, True)
+
+
+@dataclass
+class ScriptedGame:
+    """Specchio finto: il giocatore `seat` decide finché ci sono azioni nel copione."""
+
+    names: list[str]
+    script: list[int]
+    seat: int
+    pos: int = 0
+    winner: Any = None
+    is_chance: bool = False
+
+    @property
+    def action_names(self) -> list[str]:
+        return self.names
+
+    @property
+    def decider(self) -> int | None:
+        return self.seat if self.pos < len(self.script) else None
+
+    def clone(self) -> ScriptedGame:
+        return ScriptedGame(self.names, self.script, self.seat, self.pos)
+
+    def step(self, idx: int) -> None:
+        assert idx == self.script[self.pos]
+        self.pos += 1
+
+
+@dataclass
+class ScriptedMirror:
+    game: ScriptedGame | None
+
+    def state(self, decider: int | None = None) -> ScriptedGame | None:
+        return self.game
+
+
+def test_session_continues_the_plan_while_the_mirror_stands_still() -> None:
+    # Dentro una sequenza di micro-scelte senza cambi visibili lo specchio non avanza: la
+    # decisione successiva prosegue sul piano residuo, anche se lo specchio non dà più un piano
+    s, root = _base_state()
+    game = ScriptedGame(DECREE_MOVE_PLAN, list(range(len(DECREE_MOVE_PLAN))), seat=1)
+    session = OracleSession(policy_fn=lambda g: g.script[g.pos])
+    session.state, session.root, session.mirror = s, root, ScriptedMirror(game)
+    session.sync_to_current = lambda: True  # type: ignore[method-assign]
+    req_src = _swtr({"c3": [], "c5": []}, forced=True, kind="EyrieResolveDecree", prompt=DECREE_MOVE_PROMPT)
+    _, msg = session.decide(req_src, seat=1)
+    assert msg["selection"]["entityID"] == "c3"
+    req_dst = _swtr(
+        {"p1": [{"validTargets": ["c0", "c7"], "numberToSelect": 1, "minimumToSelect": 1}]},
+        kind="ChooseClearingToMoveTo",
+        prompt="tuber.canis.actions.MovePieces.SelectDestination",
+    )
+    _, msg = session.decide(req_dst, seat=1)
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["c0"]
+    # lo specchio resta indietro e non tocca a noi: senza piano residuo sarebbe un ripiego
+    session.mirror = ScriptedMirror(None)
+    _, msg = session.decide(_move_number_request(), seat=1)
+    assert msg["selection"] == 2
+    assert (session.decisions, session.policy_matches, session.fallbacks) == (3, 3, 0)
+
+
+def test_a_mirror_sync_drops_the_remaining_plan() -> None:
+    s, root = _base_state()
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root = s, root
+    session.plan_rest = ["number:2"]
+    session.mirror = ScriptedMirror(None)
+    session.last_proj = None
+    # una sincronizzazione che avanza lo specchio rende vecchio il piano residuo
+    session._synced()
+    assert session.plan_rest is None
