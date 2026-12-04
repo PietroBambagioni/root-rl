@@ -625,6 +625,8 @@ def main() -> None:
     raw_dir.mkdir(exist_ok=True)
     metrics_path = args.out / "metrics.jsonl"
     metrics_path.write_text("", encoding="utf-8")
+    # totale atteso per tools/progress.py (avanzamento ed ETA)
+    (args.out / "progress.json").write_text(json.dumps({"total": len(all_jobs), "unit": "partite"}))
 
     _sync_plugin(args.bottles)
 

@@ -526,6 +526,8 @@ def train(cfg: Config, out: Path) -> Policy:
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
     out.mkdir(parents=True, exist_ok=True)
     (out / "games").mkdir(exist_ok=True)
+    # totale atteso per tools/progress.py (avanzamento ed ETA)
+    (out / "progress.json").write_text(json.dumps({"total": cfg.iterations, "unit": "iterazioni"}))
     metrics = (out / "metrics.jsonl").open("w")
     best = -1.0  # miglior seggio peggiore contro Greedy
     for it in range(1, cfg.iterations + 1):

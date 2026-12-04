@@ -177,6 +177,8 @@ def test_metrics_and_recorded_games_replay_exactly(tmp_path):
     train(cfg, tmp_path)
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert [r["iteration"] for r in rows] == [1, 2] and "vs_greedy" in rows[1] and "vs_greedy" not in rows[0]
+    # tools/progress.py: totale atteso scritto all'avvio
+    assert json.loads((tmp_path / "progress.json").read_text()) == {"total": 2, "unit": "iterazioni"}
     files = sorted((tmp_path / "games").iterdir())
     assert [f.name for f in files] == [f"it00002_{k}.json" for k in range(len(FACTIONS))]
     assert (tmp_path / "best.pt").is_file() and len(rows[1]["league_by_seat"]) == len(FACTIONS)
