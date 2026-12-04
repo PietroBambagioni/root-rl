@@ -508,3 +508,21 @@ def test_charismatic_recruiting_a_single_warrior_truncates():
     r = convert(CHARISMATIC_LOG)
     assert r["truncated"]["reason"] == "il Carismatico recluta un solo guerriero (Law 7.8.2)"
     assert 10477 < r["truncated"]["seq"] <= 10539
+
+
+INSTIGATED_DESPOT_LOG = BRIDGE_LOGS / "80904c14-dc48-4f44-b92a-c08d94480db1.jsonl"
+
+
+@pytest.mark.skipif(not INSTIGATED_DESPOT_LOG.exists(), reason="log solo in locale")
+def test_despot_attacking_for_the_vagrant_scores_nothing_extra():
+    # Law V.4.2 e 7.8.4: in una battaglia istigata i segnalini li toglie il Vagrant, quindi il
+    # Despota dell'Eyrie attaccante non segna il punto in più (seq 7393)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(INSTIGATED_DESPOT_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

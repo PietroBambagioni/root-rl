@@ -3003,8 +3003,9 @@ mod tests {
 
     #[test]
     fn the_vagrant_instigates_and_scores_the_removed_pieces() {
-        // Law V.4.2: i punti per edifici e segnalini vanno al Vagrant, con l'Infamia; il Despota
-        // dell'attaccante segna lo stesso (7.8.4); nessuna nuova Ostilità
+        // Law V.4.2: i punti per edifici e segnalini vanno al Vagrant, con l'Infamia; li ha tolti
+        // lui, quindi il Despota dell'attaccante non segna il punto in più (7.8.4, deciso il
+        // 05/12/2026, come il gioco digitale in 80904c14); nessuna nuova Ostilità
         let mut g = set_up(Character::Vagrant);
         clear_hand(&mut g, 0);
         clear_hand(&mut g, 1);
@@ -3038,7 +3039,7 @@ mod tests {
         assert!(g.board()[3].buildings.is_empty());
         // segheria + Infamia per segheria e guerriero
         assert_eq!(g.players[2].vp, vp[2] + 3);
-        assert_eq!(g.players[1].vp, vp[1] + 1);
+        assert_eq!(g.players[1].vp, vp[1]);
         assert_eq!(g.players[0].vp, vp[0]);
         assert_eq!(g.vagabond(2).relationships[1], Relationship::Track(0));
         assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
