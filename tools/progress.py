@@ -36,10 +36,16 @@ def start_progress(out: Path, total: int, unit: str) -> None:
 
 
 def _extra(rows: list[dict]) -> str:
-    """Ultimo risultato utile: valutazione contro Greedy per i training, vittorie per i benchmark."""
+    """Ultimo risultato utile: valutazioni contro Greedy (e TuberAi) per i training, vittorie per i
+    benchmark."""
     greedy = [r["vs_greedy"] for r in rows if "vs_greedy" in r]
     if greedy:
-        return "vs greedy " + " ".join(f"{x:.2f}" for x in greedy[-1])
+        text = "vs greedy " + " ".join(f"{x:.2f}" for x in greedy[-1])
+        tuber = [r["vs_tuber"] for r in rows if "vs_tuber" in r]
+        if tuber:
+            mean = sum(tuber[-1]) / len(tuber[-1])
+            text += " | vs tuber " + " ".join(f"{x:.2f}" for x in tuber[-1]) + f" (media {mean:.2f})"
+        return text
     won = [r["won"] for r in rows if "won" in r]
     if won:
         return f"vittorie {100 * sum(won) / len(won):.1f}%"

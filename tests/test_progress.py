@@ -60,3 +60,9 @@ def test_no_metrics_yet(tmp_path):
     start_progress(tmp_path / "new", 10, "partite")
     s = status(tmp_path / "new", now=1e12)
     assert s.done == 0 and s.eta_seconds is None
+
+
+def test_training_against_the_tuber_ai_shows_both_evaluations(tmp_path):
+    rows = [{"iteration": 1, "vs_greedy": [0.9, 0.9, 0.9, 0.9], "vs_tuber": [0.4, 0.5, 0.6, 0.7]}]
+    write_run(tmp_path / "ppo", rows, 10, "iterazioni", started=0.0, last=10.0)
+    assert status(tmp_path / "ppo", now=10.0).extra == "vs greedy 0.90 0.90 0.90 0.90 | vs tuber 0.40 0.50 0.60 0.70 (media 0.55)"

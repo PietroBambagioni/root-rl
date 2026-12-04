@@ -82,6 +82,10 @@ class Config:
     critic_warmup: int = 0  # iterazioni iniziali in cui si aggiorna solo la testa di valore
     kl_coef: float = 0.0  # penalità KL verso la policy iniziale `init_from` (decade linearmente a 0)
     bc_opponent: bool = False  # aggiunge la policy `init_from` congelata agli avversari fissi della league
+    # euristica `tuber-canis` (root-ai) come avversario: livello ("hard"...) o "" per non usarla; con
+    # un livello, `best.pt` si sceglie sulla media delle fazioni contro di lei invece che su Greedy
+    tuber_opponent: str = ""
+    tuber_share: float = 0.5  # quota delle partite di league contro la TuberAi
     threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
 
 
@@ -251,6 +255,8 @@ class SelfPlay:
         # win-rate del learner contro ogni avversario (media mobile), per fazione del learner
         # (indice in FACTIONS)
         self.rate: dict[str, list[float]] = {name: [0.5] * len(FACTIONS) for name in self.fixed}
+        if cfg.tuber_opponent:
+            self.rate["tuber"] = [0.5] * len(FACTIONS)
         self.taken = 0
         started = [self._new() for _ in range(cfg.envs)]
         self.games = [g for g, _ in started]
@@ -282,6 +288,10 @@ class SelfPlay:
         # ogni fazione fra 0,4/N e 1,6/N delle partite (con 2 fazioni: fra il 20% e l'80%)
         share = np.clip(behind / max(behind.sum(), 1e-9), 0.4 / n, 1.6 / n)
         seat = self.factions[int(self.rng.choice(n, p=share / share.sum()))]
+        if self.cfg.tuber_opponent and self.rng.random() < self.cfg.tuber_share:
+            # la TuberAi ricorda il piano di turno: un'istanza nuova per ogni partita
+            ai = root_rs.TuberAi(self.cfg.tuber_opponent, seed=int(self.rng.integers(2**63)))
+            return seat, "tuber", ai
         if not self.snapshots or self.rng.random() < self.cfg.fixed_share:
             name = list(self.fixed)[int(self.rng.integers(len(self.fixed)))]
             return seat, name, self.fixed[name]
@@ -480,6 +490,8 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
             seat = n % len(factions)
             order = others[:seat] + [faction] + others[seat:]
             g = new_game(map_json, cards_json, seed + n, cfg.random_suits, order)
+            if isinstance(opponent, root_rs.TuberAi):  # memoria di turno della partita precedente
+                opponent.reset()
             steps: list[dict] | None = [] if record is not None and n < cfg.record_games else None
             for _ in range(cfg.max_decisions):
                 if g.winner is not None:
@@ -529,7 +541,7 @@ def train(cfg: Config, out: Path) -> Policy:
     # totale atteso per tools/progress.py (avanzamento ed ETA)
     (out / "progress.json").write_text(json.dumps({"total": cfg.iterations, "unit": "iterazioni"}))
     metrics = (out / "metrics.jsonl").open("w")
-    best = -1.0  # miglior seggio peggiore contro Greedy
+    best = -1.0  # miglior seggio peggiore contro Greedy, o media contro la TuberAi
     for it in range(1, cfg.iterations + 1):
         start = time.perf_counter()
         for group in opt.param_groups:  # learning rate che scende linearmente a 0
@@ -572,12 +584,18 @@ def train(cfg: Config, out: Path) -> Policy:
             rates = evaluate(model, cfg, greedy_bot, seed=2 * 10**9, record=recorded)
             line += " | vs greedy: " + ", ".join(f"{n} {r:.2f}" for n, r in zip(names, rates))
             row["vs_greedy"] = rates
+            score = min(rates)
+            if cfg.tuber_opponent:
+                tuber = evaluate(model, cfg, root_rs.TuberAi(cfg.tuber_opponent, seed=cfg.seed), seed=2 * 10**9)
+                line += " | vs tuber: " + ", ".join(f"{n} {r:.2f}" for n, r in zip(names, tuber))
+                row["vs_tuber"] = tuber
+                score = float(np.mean(tuber))
             for k, game in enumerate(recorded):
                 (out / "games" / f"it{it:05d}_{k}.json").write_text(json.dumps(game))
             ckpt = {"model": model.state_dict(), "config": asdict(cfg), "iteration": it}
             torch.save(ckpt, out / "latest.pt")
-            if min(rates) > best:
-                best = min(rates)
+            if score > best:
+                best = score
                 torch.save(ckpt, out / "best.pt")
         if it % cfg.save_every == 0:
             torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / f"it{it:05d}.pt")
