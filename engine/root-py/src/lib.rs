@@ -6,7 +6,7 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use root_ai::{AiDifficulty, TuberAi as RustTuberAi};
+use root_ai::{agreement::replay_agreement, AiDifficulty, TuberAi as RustTuberAi};
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
     OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS,
@@ -324,6 +324,29 @@ fn replay_samples<'py>(
     ))
 }
 
+/// Concordanza di `TuberAi` con le mosse del gioco lungo un replay (T4.8): una riga
+/// `(giocatore, fazione, passo, scelte legali, stessa mossa)` per decisione non forzata.
+#[pyfunction]
+#[pyo3(signature = (replay_json, map_json, cards_json, level = "hard", seed = 0))]
+#[allow(clippy::type_complexity)]
+fn replay_ai_agreement(
+    py: Python<'_>,
+    replay_json: &str,
+    map_json: &str,
+    cards_json: &str,
+    level: &str,
+    seed: u64,
+) -> PyResult<Vec<(usize, String, String, usize, bool)>> {
+    let diff = parse_difficulty(level)?;
+    let rows = py
+        .allow_threads(|| replay_agreement(replay_json, map_json, cards_json, diff, seed))
+        .map_err(PyValueError::new_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.player, r.faction, r.step, r.legal, r.agree))
+        .collect())
+}
+
 /// Specchio incrementale del motore contro una partita live del gioco digitale (T4.7).
 #[pyclass(module = "root_rs")]
 struct OracleMirror {
@@ -402,5 +425,6 @@ fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OracleMirror>()?;
     m.add_class::<TuberAi>()?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
+    m.add_function(wrap_pyfunction!(replay_ai_agreement, m)?)?;
     Ok(())
 }

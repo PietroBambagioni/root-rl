@@ -1021,14 +1021,15 @@ pub(crate) fn replay(r: &Replay) -> Result<Vec<u64>, String> {
     replay_core(r, map, cards).map(|o| o.skipped)
 }
 
-/// Esporta tutte le coppie `(osservazione, maschera, azione, fazione)` del percorso trovato dal
-/// replay (T4.8). Con `skip_forced = true` salta le decisioni con una sola azione legale.
-pub fn export_replay_samples(
+/// Rigioca un replay e chiama `visit(stato, azione)` prima di ogni decisione del percorso
+/// trovato, con l'azione che il gioco ha scelto; restituisce se il replay è troncato e lo stato
+/// finale.
+pub fn visit_replay_decisions(
     replay_json: &str,
     map_json: &str,
     cards_json: &str,
-    skip_forced: bool,
-) -> Result<ReplaySamples, String> {
+    mut visit: impl FnMut(&GameState, Action) -> Result<(), String>,
+) -> Result<(bool, GameState), String> {
     let r: Replay = serde_json::from_str(replay_json).map_err(|e| e.to_string())?;
     let map = Map::from_json(map_json).map_err(|e| e.to_string())?;
     let cards = CardDb::from_json(cards_json).map_err(|e| e.to_string())?;
@@ -1037,33 +1038,13 @@ pub fn export_replay_samples(
         trace,
         ..
     } = replay_core(&r, map, cards)?;
-    let steps = Trace::to_vec(trace);
-    let global_features = game.global_features();
-    let action_space_size = game.action_space_size();
-    let mut clearings = Vec::new();
-    let mut global = Vec::new();
-    let mut mask_all = Vec::new();
-    let mut action_all = Vec::new();
-    let mut faction_all = Vec::new();
-    for step in steps {
+    for step in Trace::to_vec(trace) {
         match step {
             TraceStep::Action(action) => {
-                let Pending::Decision { player, .. } = *game.pending() else {
+                if !matches!(game.pending(), Pending::Decision { .. }) {
                     return Err(format!("{}: traccia incoerente (attesa decisione)", r.game));
-                };
-                let mask = game.action_mask();
-                let legal = mask.iter().filter(|&&b| b != 0).count();
-                let idx = game
-                    .encode_action(action)
-                    .ok_or_else(|| format!("{}: azione non codificabile {action:?}", r.game))?;
-                if !skip_forced || legal > 1 {
-                    let obs = game.observe(player);
-                    clearings.extend_from_slice(&obs.clearings);
-                    global.extend_from_slice(&obs.global);
-                    mask_all.extend_from_slice(&mask);
-                    action_all.push(idx as i64);
-                    faction_all.push(game.players[player].faction as u8);
                 }
+                visit(&game, action).map_err(|e| format!("{}: {e}", r.game))?;
                 game.apply(action)
                     .map_err(|e| format!("{}: errore replay azione {e:?}", r.game))?;
             }
@@ -1073,6 +1054,43 @@ pub fn export_replay_samples(
             }
         }
     }
+    Ok((r.truncated.is_some(), game))
+}
+
+/// Esporta tutte le coppie `(osservazione, maschera, azione, fazione)` del percorso trovato dal
+/// replay (T4.8). Con `skip_forced = true` salta le decisioni con una sola azione legale.
+pub fn export_replay_samples(
+    replay_json: &str,
+    map_json: &str,
+    cards_json: &str,
+    skip_forced: bool,
+) -> Result<ReplaySamples, String> {
+    let mut clearings = Vec::new();
+    let mut global = Vec::new();
+    let mut mask_all = Vec::new();
+    let mut action_all = Vec::new();
+    let mut faction_all = Vec::new();
+    let (truncated, game) =
+        visit_replay_decisions(replay_json, map_json, cards_json, |game, action| {
+            let Pending::Decision { player, .. } = *game.pending() else {
+                unreachable!("visit_replay_decisions visita solo decisioni");
+            };
+            let mask = game.action_mask();
+            let legal = mask.iter().filter(|&&b| b != 0).count();
+            let idx = game
+                .encode_action(action)
+                .ok_or_else(|| format!("azione non codificabile {action:?}"))?;
+            if !skip_forced || legal > 1 {
+                let obs = game.observe(player);
+                clearings.extend_from_slice(&obs.clearings);
+                global.extend_from_slice(&obs.global);
+                mask_all.extend_from_slice(&mask);
+                action_all.push(idx as i64);
+                faction_all.push(game.players[player].faction as u8);
+            }
+            Ok(())
+        })?;
+    let (global_features, action_space_size) = (game.global_features(), game.action_space_size());
     let count = action_all.len();
     Ok(ReplaySamples {
         clearings,
@@ -1083,7 +1101,7 @@ pub fn export_replay_samples(
         count,
         global_features,
         action_space_size,
-        truncated: r.truncated.is_some(),
+        truncated,
     })
 }
 

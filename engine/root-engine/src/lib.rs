@@ -27,7 +27,7 @@ pub use factions::marquise::Placement;
 pub use factions::vagabond::{Character, ItemState, QuestId, Relationship, CHARACTERS};
 pub use factions::Faction;
 pub use map::{Clearing, Forest, Map, Suit};
-pub use replay::{export_replay_samples, OracleMirror, ReplaySamples};
+pub use replay::{export_replay_samples, visit_replay_decisions, OracleMirror, ReplaySamples};
 pub use rng::Rng;
 pub use rules::effects::BattleMods;
 pub use state::{

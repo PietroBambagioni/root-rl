@@ -5,6 +5,7 @@
 //! Marchesa de Cat, Dinastie dell'Eyrie, Alleanza dei Boschi e Vagabondo.
 //! Deterministica rispetto al seed fornito a [`TuberAi::new`].
 
+pub mod agreement;
 pub mod alliance;
 pub mod anti_leader;
 pub mod cards;
