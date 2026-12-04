@@ -27,17 +27,17 @@ const FAVORS: [&str; 3] = [
 
 /// Effetti scelti nel passo 4.3.4 di una battaglia.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BattleMods {
+pub struct BattleMods {
     /// Tattiche brutali: un colpo in più per l'attaccante.
-    pub(crate) brutal: bool,
+    pub brutal: bool,
     /// Genieri: colpi in più per il difensore.
-    pub(crate) sappers: u8,
+    pub sappers: u8,
     /// Armerie dell'attaccante: ignora i colpi tirati che subisce.
-    pub(crate) attacker_armorers: bool,
+    pub attacker_armorers: bool,
     /// Armerie del difensore.
-    pub(crate) defender_armorers: bool,
+    pub defender_armorers: bool,
     /// Law V.9.2: Colpo rapido del Ronin, attaccante e difensore.
-    pub(crate) swift_strike: [bool; 2],
+    pub swift_strike: [bool; 2],
 }
 
 impl GameState {

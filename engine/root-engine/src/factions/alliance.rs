@@ -10,15 +10,15 @@ use crate::state::{Button, GameState, Step};
 /// Law 8.3.1: guerrieri dell'Alleanza (ufficiali compresi).
 const WARRIORS: usize = 10;
 /// Law 8.2.5: segnalini Simpatia.
-const SYMPATHY: usize = 10;
+pub(crate) const SYMPATHY: usize = 10;
 /// Law 8.4.2.II, 8.4.2.III: costo in sostenitori e punti di ogni spazio del tracciato Simpatia,
 /// dal primo segnalino piazzato all'ultimo (plancia della fazione).
 const SYMPATHY_COST: [u8; SYMPATHY] = [1, 1, 1, 2, 2, 2, 3, 3, 3, 3];
-const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
+pub(crate) const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
 /// Law 8.4.1.II: sostenitori spesi per una Rivolta.
 pub(crate) const REVOLT_COST: u8 = 2;
 /// Law 8.4.2.II.a: guerrieri di un altro giocatore che fanno scattare la Legge Marziale.
-const MARTIAL_LAW_WARRIORS: u8 = 3;
+pub(crate) const MARTIAL_LAW_WARRIORS: u8 = 3;
 /// Law 8.3.4: sostenitori iniziali.
 pub(crate) const STARTING_SUPPORTERS: u8 = 3;
 /// Law 8.2.3.I: sostenitori al massimo senza Basi sulla mappa.

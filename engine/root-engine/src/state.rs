@@ -272,7 +272,7 @@ pub enum ChanceOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     // Law 4.2: un movimento = radura di partenza, radura di arrivo, numero di guerrieri.
     // `optional`: il giocatore può rinunciare (es. il secondo movimento della Marcia).
     MoveOrigin {

@@ -1,3 +1,3 @@
 [workspace]
-members = ["root-engine", "root-py"]
+members = ["root-engine", "root-ai", "root-py"]
 resolver = "2"

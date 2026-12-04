@@ -11,19 +11,19 @@ const WARRIORS: usize = 25;
 const WOOD: usize = 8;
 /// Bonus di pesca del tracciato dei reclutatori (scheda della fazione, dati del gioco):
 /// lo spazio i si scopre quando ci sono più di i reclutatori sulla mappa.
-const RECRUITER_DRAW: [u8; 6] = [0, 0, 1, 0, 1, 0];
+pub(crate) const RECRUITER_DRAW: [u8; 6] = [0, 0, 1, 0, 1, 0];
 /// Tracciati degli edifici (Law 6.5.4.II–III, scheda della fazione; valori dai dati del gioco).
 /// L'indice è il numero di edifici di quel tipo già sulla mappa.
-const BUILD_COST: [u8; 6] = [0, 1, 2, 3, 3, 4];
-const SAWMILL_VP: [u8; 6] = [0, 1, 2, 3, 4, 5];
-const WORKSHOP_VP: [u8; 6] = [0, 2, 2, 3, 4, 5];
-const RECRUITER_VP: [u8; 6] = [0, 1, 2, 3, 3, 4];
+pub(crate) const BUILD_COST: [u8; 6] = [0, 1, 2, 3, 3, 4];
+pub(crate) const SAWMILL_VP: [u8; 6] = [0, 1, 2, 3, 4, 5];
+pub(crate) const WORKSHOP_VP: [u8; 6] = [0, 2, 2, 3, 4, 5];
+pub(crate) const RECRUITER_VP: [u8; 6] = [0, 1, 2, 3, 3, 4];
 /// Edifici iniziali, nell'ordine dei bottoni del gioco.
 const BUILDING_KINDS: [BuildingKind; 3] = STARTING_BUILDINGS;
 
 /// Cosa piazza `Step::MarquisePlace`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Placement {
+pub enum Placement {
     /// Law 6.4: un legno per segheria.
     Wood,
     /// Law 6.5.3: un guerriero per reclutatore.
@@ -89,7 +89,7 @@ impl GameState {
     }
 
     /// Law 1.5.3: i pezzi sono limitati; la riserva è quello che non è sulla mappa.
-    fn supply(&self, player: usize, what: Placement) -> usize {
+    pub(crate) fn supply(&self, player: usize, what: Placement) -> usize {
         let on_map: usize = match what {
             Placement::Wood => self
                 .board
@@ -214,7 +214,7 @@ impl GameState {
         buttons
     }
 
-    fn wood_in(&self, player: usize, clearing: usize) -> u8 {
+    pub(crate) fn wood_in(&self, player: usize, clearing: usize) -> u8 {
         self.board[clearing]
             .tokens
             .iter()
@@ -223,7 +223,7 @@ impl GameState {
     }
 
     /// Law 6.5.4.II: la radura scelta e quelle collegate attraverso radure governate.
-    fn ruled_component(&self, player: usize, start: usize) -> Vec<usize> {
+    pub(crate) fn ruled_component(&self, player: usize, start: usize) -> Vec<usize> {
         let mut seen = vec![false; self.board.len()];
         let mut todo = vec![start];
         seen[start] = true;

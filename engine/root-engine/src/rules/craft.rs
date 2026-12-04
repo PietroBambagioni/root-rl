@@ -33,7 +33,7 @@ impl GameState {
     }
 
     /// Pezzi di crafting non ancora attivati in questo turno, per radura.
-    fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
+    pub(crate) fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
         self.crafters(player, clearing)
             .saturating_sub(self.board[clearing].crafters_used[player])
     }
@@ -74,14 +74,14 @@ impl GameState {
     }
 
     /// Law 4.1.1: il seme di un pezzo di crafting è quello della sua radura.
-    fn spare_of_suit(&self, player: usize, suit: Suit) -> u32 {
+    pub(crate) fn spare_of_suit(&self, player: usize, suit: Suit) -> u32 {
         (0..self.board.len())
             .filter(|&c| self.map.clearings[c].suit == Some(suit))
             .map(|c| u32::from(self.spare_crafters(player, c)))
             .sum()
     }
 
-    fn can_pay(&self, player: usize, cost: &[Suit]) -> bool {
+    pub(crate) fn can_pay(&self, player: usize, cost: &[Suit]) -> bool {
         if self.players[player].faction == Faction::Vagabond {
             return self.vagabond_can_pay(player, cost);
         }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use root_ai::{AiDifficulty, TuberAi as RustTuberAi};
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
     OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS,
@@ -14,6 +15,14 @@ use root_engine::{
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
     PyValueError::new_err(format!("{e:?}"))
+}
+
+fn parse_difficulty(level: &str) -> PyResult<AiDifficulty> {
+    AiDifficulty::parse(level).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "livello IA sconosciuto: {level} (attesi: easy, medium, hard)"
+        ))
+    })
 }
 
 #[pyclass(module = "root_rs")]
@@ -206,6 +215,62 @@ impl Game {
     fn __copy__(&self) -> Self {
         Clone::clone(self)
     }
+
+    /// Indice d'azione scelto dall'euristica `tuber-canis` (stateless; per mantenere il piano di
+    /// turno usa `root_rs.TuberAi`).
+    #[pyo3(signature = (level = "hard", seed = 0))]
+    fn ai_action(&self, level: &str, seed: u64) -> PyResult<Option<usize>> {
+        let diff = parse_difficulty(level)?;
+        let mut ai = RustTuberAi::new(diff, seed);
+        Ok(ai.choose_action_index(&self.g))
+    }
+}
+
+/// Agente euristico `tuber-canis` (Easy / Medium / Hard) con stato per-turno e RNG deterministico.
+/// Chiamabile anche come `bot(game, rng) -> int`, compatibile con `rl/arena.py` e `rl/ppo.py`.
+#[pyclass(module = "root_rs")]
+#[derive(Clone)]
+struct TuberAi {
+    inner: RustTuberAi,
+}
+
+#[pymethods]
+impl TuberAi {
+    #[new]
+    #[pyo3(signature = (level = "hard", seed = 0))]
+    fn new(level: &str, seed: u64) -> PyResult<Self> {
+        let diff = parse_difficulty(level)?;
+        Ok(Self {
+            inner: RustTuberAi::new(diff, seed),
+        })
+    }
+
+    #[getter]
+    fn level(&self) -> &'static str {
+        match self.inner.difficulty() {
+            AiDifficulty::Easy => "easy",
+            AiDifficulty::Medium => "medium",
+            AiDifficulty::Hard => "hard",
+        }
+    }
+
+    /// Azzera la cache di turno (da chiamare se si riusa la stessa istanza su una nuova partita).
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    /// Restituisce l'indice d'azione legale per la decisione pendente, o None se chance/fine partita.
+    fn choose_action(&mut self, game: &Game) -> Option<usize> {
+        self.inner.choose_action_index(&game.g)
+    }
+
+    /// Interfaccia `Bot = (game, rng?) -> int` per `rl/arena.py` e `rl/ppo.py`.
+    #[pyo3(signature = (game, _rng = None))]
+    fn __call__(&mut self, game: &Game, _rng: Option<&Bound<'_, PyAny>>) -> PyResult<usize> {
+        self.inner
+            .choose_action_index(&game.g)
+            .ok_or_else(|| PyValueError::new_err("nessuna decisione pendente per TuberAi"))
+    }
 }
 
 impl Game {
@@ -335,6 +400,7 @@ impl OracleMirror {
 fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
     m.add_class::<OracleMirror>()?;
+    m.add_class::<TuberAi>()?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
     Ok(())
 }

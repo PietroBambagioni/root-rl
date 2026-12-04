@@ -10,7 +10,7 @@ use crate::state::{GameState, Step};
 const STARTING_WARRIORS: u8 = 6;
 /// Law 7.3.1: guerrieri e posatoi dell'Eyrie.
 const WARRIORS: usize = 20;
-const ROOSTS: usize = 7;
+pub(crate) const ROOSTS: usize = 7;
 /// Law 7.6: tracciato dei posatoi, punti e carte bonus per spazio scoperto.
 const ROOST_VP: [u32; ROOSTS] = [0, 1, 2, 3, 4, 4, 5];
 const ROOST_DRAW: [u8; ROOSTS] = [0, 0, 1, 0, 0, 1, 0];

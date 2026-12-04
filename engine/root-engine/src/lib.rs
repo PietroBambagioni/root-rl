@@ -5,6 +5,7 @@ mod board;
 mod cards;
 mod encoding;
 mod factions;
+mod inspect;
 mod map;
 pub mod replay;
 mod rng;
@@ -21,11 +22,14 @@ pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
 pub use encoding::{
     clearing_feature_names, Observation, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_NUMBER,
 };
-pub use factions::eyrie::{DecreeAction, DecreeCard, Leader, LEADERS};
+pub use factions::eyrie::{DecreeAction, DecreeCard, Leader, DECREE_COLUMNS, LEADERS};
+pub use factions::marquise::Placement;
+pub use factions::vagabond::{Character, ItemState, QuestId, Relationship, CHARACTERS};
 pub use factions::Faction;
 pub use map::{Clearing, Forest, Map, Suit};
 pub use replay::{export_replay_samples, OracleMirror, ReplaySamples};
 pub use rng::Rng;
+pub use rules::effects::BattleMods;
 pub use state::{
-    Action, Button, Chance, ChanceOutcome, Config, EngineError, GameState, Pending, Question,
+    Action, Button, Chance, ChanceOutcome, Config, EngineError, GameState, Pending, Question, Step,
 };
