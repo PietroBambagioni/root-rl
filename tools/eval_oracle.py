@@ -613,10 +613,12 @@ def main() -> None:
     parser.add_argument("--search-top-k", type=int, default=4, help="candidate della rete valutate dai rollout")
     parser.add_argument("--search-level", type=str, default="hard", help="livello di tuber-canis nei rollout")
     parser.add_argument("--search-threads", type=int, default=2, help="thread dei rollout per bottle")
+    parser.add_argument("--search-margin", type=float, default=0.1,
+                        help="scarto minimo dei rollout per cambiare la mossa della rete")
     args = parser.parse_args()
     search = (
         {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
-         "threads": args.search_threads}
+         "threads": args.search_threads, "margin": args.search_margin}
         if args.search_rollouts > 0 else None
     )
 

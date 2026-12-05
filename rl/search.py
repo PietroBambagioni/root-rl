@@ -21,18 +21,23 @@ class SearchConfig:
     level: str = "hard"
     threads: int = 2
     seed: int = 0
+    # scarto minimo di quota di vittoria perché i rollout cambino la mossa preferita dalla rete:
+    # con 32 rollout scarti più piccoli sono soprattutto rumore (contro 3 TuberAi Hard, 400
+    # partite: 66,2% senza soglia, 78,1% con 0,1, 60,8% la rete da sola)
+    margin: float = 0.1
 
 
 def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int) -> int:
     """Fra le `top_k` azioni legali con i logit più alti, quella con la quota di vittoria media
-    più alta nei rollout; a parità vince l'ordine della rete. Con una sola candidata niente
-    rollout."""
+    più alta nei rollout, se supera quella della mossa preferita dalla rete di più di `margin`;
+    altrimenti (e a parità) la mossa della rete. Con una sola candidata niente rollout."""
     legal = np.flatnonzero(np.asarray(game.action_mask(), dtype=bool))
     order = legal[np.argsort(-logits[legal], kind="stable")][: cfg.top_k]
     if len(order) == 1:
         return int(order[0])
     values = game.rollout_values([int(i) for i in order], cfg.rollouts, cfg.level, seed, cfg.threads)
-    return int(order[int(np.argmax(values))])
+    best = int(np.argmax(values))
+    return int(order[best] if values[best] - values[0] > cfg.margin else order[0])
 
 
 CACHE_SIZE = 4096

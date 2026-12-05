@@ -49,6 +49,16 @@ def test_search_ties_follow_the_network_and_a_single_move_needs_no_rollouts() ->
     assert top1.calls == []
 
 
+def test_search_overrides_the_network_only_beyond_the_margin() -> None:
+    # con 32 rollout uno scarto di un paio di mondi è rumore: la mossa della rete resta
+    logits = np.array([3.0, 2.0, 1.0])
+    close = FakeGame([1, 1, 1], {0: 0.50, 1: 0.58, 2: 0.40})
+    assert search_action(close, logits, SearchConfig(top_k=3), seed=0) == 0
+    clear = FakeGame([1, 1, 1], {0: 0.50, 1: 0.65, 2: 0.40})
+    assert search_action(clear, logits, SearchConfig(top_k=3), seed=0) == 1
+    assert search_action(close, logits, SearchConfig(top_k=3, margin=0.0), seed=0) == 1
+
+
 def _midgame(decisions: int) -> root_rs.Game:
     map_json = (DATA / "maps/fall.json").read_text()
     cards_json = (DATA / "cards/base.json").read_text()
