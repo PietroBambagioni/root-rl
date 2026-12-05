@@ -153,9 +153,11 @@ def _run_worker(
     random_suits: bool,
     keep_logs: bool,
     timeout_s: int,
+    search: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Esegue un lotto di partite in una bottle Wine persistente (startup pagato 1 volta),
-    riavviandola se si blocca (`run_with_restarts`)."""
+    riavviandola se si blocca (`run_with_restarts`). Con `search` la rete gioca con la ricerca
+    al tavolo di T4.5 (`rl/search.py`)."""
     import root_rs
     from oracle_to_replay import convert
     from rl.oracle_bridge import OracleSession, make_ppo_policy_fn
@@ -169,7 +171,12 @@ def _run_worker(
     metrics_path = Path(metrics_file)
     map_json = (ROOT / "data/maps/fall.json").read_text()
     cards_json = (ROOT / "data/cards/base.json").read_text()
-    policy_fn = make_ppo_policy_fn(Path(checkpoint), threads=1)
+    if search:
+        from rl.search import SearchConfig, make_search_policy_fn
+
+        policy_fn = make_search_policy_fn(Path(checkpoint), SearchConfig(**search, seed=bottle_idx), threads=1)
+    else:
+        policy_fn = make_ppo_policy_fn(Path(checkpoint), threads=1)
     results: list[dict[str, Any]] = []
     # sessione e inizio della partita in corso, per registrare come stallo quella di una bottle bloccata
     live: dict[str, Any] = {}
@@ -601,7 +608,17 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=45)
     parser.add_argument("--keep-logs", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--search-rollouts", type=int, default=0,
+                        help="T4.5: rollout per candidata della ricerca al tavolo (0 = solo la rete)")
+    parser.add_argument("--search-top-k", type=int, default=4, help="candidate della rete valutate dai rollout")
+    parser.add_argument("--search-level", type=str, default="hard", help="livello di tuber-canis nei rollout")
+    parser.add_argument("--search-threads", type=int, default=2, help="thread dei rollout per bottle")
     args = parser.parse_args()
+    search = (
+        {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
+         "threads": args.search_threads}
+        if args.search_rollouts > 0 else None
+    )
 
     import torch
 
@@ -636,7 +653,7 @@ def main() -> None:
     print(
         f"Avvio benchmark T4.7: checkpoint={args.checkpoint}, levels={levels}, "
         f"games_per_level={args.games_per_level} (tot={len(all_jobs)}), "
-        f"bottles={args.bottles}, random_suits={random_suits}",
+        f"bottles={args.bottles}, random_suits={random_suits}, search={search}",
         flush=True,
     )
 
@@ -653,6 +670,7 @@ def main() -> None:
                 random_suits,
                 args.keep_logs,
                 args.timeout,
+                search,
             ): b + 1
             for b in range(args.bottles)
             if shards[b]
@@ -680,6 +698,7 @@ def main() -> None:
     summary = summarize_results(all_rows, str(args.checkpoint), levels)
     summary["elapsed_seconds"] = round(time.perf_counter() - t0, 1)
     summary["worker_errors"] = worker_errors
+    summary["search"] = search
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     (args.out / "report.html").write_text(render_html(summary, all_rows), encoding="utf-8")
 

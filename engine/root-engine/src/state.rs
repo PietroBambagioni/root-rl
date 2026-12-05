@@ -1066,6 +1066,11 @@ impl GameState {
         &self.players[player].hand
     }
 
+    /// Riparte il generatore della partita da `seed` (mondi diversi nella ricerca, T4.5).
+    pub(crate) fn reseed(&mut self, seed: u64) {
+        self.rng = Rng::new(seed);
+    }
+
     pub fn discard(&self) -> &[CardId] {
         &self.discard
     }

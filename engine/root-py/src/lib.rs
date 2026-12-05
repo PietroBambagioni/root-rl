@@ -6,6 +6,7 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use root_ai::search::{rollout_values, RolloutConfig};
 use root_ai::{agreement::replay_agreement, AiDifficulty, TuberAi as RustTuberAi};
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
@@ -223,6 +224,32 @@ impl Game {
         let diff = parse_difficulty(level)?;
         let mut ai = RustTuberAi::new(diff, seed);
         Ok(ai.choose_action_index(&self.g))
+    }
+
+    /// Ricerca al tavolo (T4.5): quota di vittoria media di chi decide per ogni indice in
+    /// `candidates`, su `rollouts` mondi compatibili con quello che sa, giocati fino in fondo da
+    /// `tuber-canis` di livello `level`. Senza GIL: i thread girano in parallelo.
+    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000))]
+    #[allow(clippy::too_many_arguments)]
+    fn rollout_values(
+        &self,
+        py: Python<'_>,
+        candidates: Vec<usize>,
+        rollouts: usize,
+        level: &str,
+        seed: u64,
+        threads: usize,
+        max_steps: usize,
+    ) -> PyResult<Vec<f64>> {
+        let cfg = RolloutConfig {
+            rollouts,
+            difficulty: parse_difficulty(level)?,
+            seed,
+            max_steps,
+            threads,
+        };
+        py.allow_threads(|| rollout_values(&self.g, &candidates, cfg))
+            .map_err(PyValueError::new_err)
     }
 }
 

@@ -14,6 +14,7 @@ pub mod constants;
 pub mod eyrie;
 pub mod marquise;
 pub mod profile;
+pub mod search;
 pub mod shared;
 pub mod vagabond;
 
