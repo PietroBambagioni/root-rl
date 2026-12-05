@@ -186,7 +186,7 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use crate::board::BuildingKind;
+    use crate::board::{BuildingKind, Piece};
     use crate::cards::Item;
     use crate::state::{Action, GameState, Step};
     use crate::testutil::{clear_hand, game, give, place_buildings};
@@ -338,5 +338,27 @@ mod tests {
         assert_eq!(g.items(0), &[Item::Sword]);
         assert_eq!(g.board()[5].crafters_used[0], 2);
         assert_eq!(g.board()[0].crafters_used[0], 0);
+    }
+
+    #[test]
+    fn a_removed_crafting_piece_is_a_used_one_first() {
+        // Law 4.3.6: chi subisce i colpi sceglie l'ordine dei propri pezzi, e togliere un pezzo
+        // già attivato (Law 4.1.1) gli lascia quelli liberi (oracolo 4423b5b7)
+        let mut g = empty_hand();
+        place_workshops(&mut g, 0, 2);
+        g.board[0].crafters_used[0] = 1;
+        g.remove_piece(1, 0, 0, Piece::Building(BuildingKind::Workshop));
+        assert_eq!(g.board()[0].crafters_used[0], 0);
+        assert_eq!(g.spare_crafters(0, 0), 1);
+    }
+
+    #[test]
+    fn removing_a_piece_of_another_kind_keeps_the_used_crafters() {
+        let mut g = empty_hand();
+        place_workshops(&mut g, 0, 1);
+        place_buildings(&mut g, 0, 0, BuildingKind::Sawmill, 1);
+        g.board[0].crafters_used[0] = 1;
+        g.remove_piece(1, 0, 0, Piece::Building(BuildingKind::Sawmill));
+        assert_eq!(g.board()[0].crafters_used[0], 1);
     }
 }

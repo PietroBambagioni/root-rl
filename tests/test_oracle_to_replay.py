@@ -526,3 +526,21 @@ def test_despot_attacking_for_the_vagrant_scores_nothing_extra():
     root_rs.replay_samples(
         json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
     )
+
+
+USED_WORKSHOP_DESTROYED_LOG = BRIDGE_LOGS / "4423b5b7-f323-45fb-93e8-4d803932627e.jsonl"
+
+
+@pytest.mark.skipif(not USED_WORKSHOP_DESTROYED_LOG.exists(), reason="log solo in locale")
+def test_destroying_one_of_two_workshops_removes_the_used_one():
+    # Law 4.3.6 e 4.1.1: l'Eyrie distrugge una delle due officine della Marquise nella radura 6,
+    # una già usata nel turno; il gioco toglie quella usata (seq 5869)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(USED_WORKSHOP_DESTROYED_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

@@ -303,6 +303,12 @@ impl GameState {
                 c.tokens.remove(i);
             }
         }
+        // Law 4.3.6: chi subisce sceglie l'ordine dei propri pezzi; fra pezzi di crafting
+        // uguali toglie prima uno già attivato nel turno (Law 4.1.1), che non gli serve più
+        if piece == self.players[taker].faction.crafting_piece() {
+            let used = &mut self.board[clearing].crafters_used[taker];
+            *used = used.saturating_sub(1);
+        }
         self.piece_removed(dealer, taker, clearing, piece);
         self.score(dealer, 1);
     }
