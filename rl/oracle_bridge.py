@@ -144,6 +144,8 @@ NEVER_CANCEL_PROMPTS = {
     "tuber.canis.actions.EyrieDynastiesActions.RestoreEyrieChoice",
     "tuber.canis.actions.MarquiseDeCatActions.MarquisePlaceStartingBuildings.Recruiter",
     "tuber.canis.actions.VagabondActions.VagabondSetup.ChooseStartingLocation",
+    # Dominio scelto dopo la carta già spesa: un'unica azione (Law 3.3.4)
+    "tuber.canis.abilities.ClaimDominanceAbility.PickDominanceCard",
 }
 
 NEVER_CANCEL_KINDS = {

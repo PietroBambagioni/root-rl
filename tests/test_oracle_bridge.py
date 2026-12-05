@@ -374,6 +374,21 @@ def test_translate_new_roost_never_passes() -> None:
     assert msg["selection"]["targetResponses"][0]["entityList"] == ["c5"]
 
 
+def test_translate_dominance_pick_never_cancels() -> None:
+    # Law 3.3.4: spendere la carta e prendere il Dominio sono un'unica azione. Il gioco chiede il
+    # Dominio dopo la carta spesa con `forced=False` (tasto Indietro): annullare riporta al menu
+    # del Giorno e la policy rifà la stessa scelta all'infinito (v14, 8 stalli)
+    s, root = _base_state()
+    req = _swtr(
+        {"p3": [{"validTargets": ["card_fox"], "numberToSelect": 1, "minimumToSelect": -1, "forced": False}]},
+        forced=False,
+        prompt="tuber.canis.abilities.ClaimDominanceAbility.PickDominanceCard",
+    )
+    kind, msg = translate_request(req, s, root, seat=3, plan=["button:EndDaylight"])
+    assert kind == "SelectionWithTargets"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["card_fox"]
+
+
 def test_translate_vagabond_slip_forest_and_multi_item_refresh() -> None:
     s, root = _base_state()
     req_slip = _swtr(
