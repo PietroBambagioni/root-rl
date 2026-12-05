@@ -57,7 +57,7 @@ Ogni nodo dell'albero ha la forma:
 ```
 
 - **Nota sulla serializzazione**: il motore omette gli attributi con valore vuoto o nullo; nel confronto
-  tra stati (`tools/oracle_replay.py`), una lista vuota `[]` equivale all'assenza dell'attributo.
+  tra stati (`tools/oracle/oracle_replay.py`), una lista vuota `[]` equivale all'assenza dell'attributo.
 - **Gerarchia principale sotto `TuberPlaymat` (radice)**:
   - `Board`: contiene `BoardNode_0..11` (radure), `BoardNode_12..` (foreste), `BoardPath_i,j` (sentieri) ed eventuali `ClosedPath`;
     i pezzi in gioco (`Warrior`, edifici, segnalini, `Ruin`, `Ferry`, `Tower`, pedina `Vagabond`) sono figli del rispettivo `BoardNode`;

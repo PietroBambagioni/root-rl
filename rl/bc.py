@@ -28,7 +28,7 @@ from rl.env import DATA
 from rl.ppo import FACTIONS, Config, Policy, evaluate, make_model, new_game, playing, random_opponent
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOLS_DIR = ROOT / "tools"
+TOOLS_DIR = ROOT / "tools" / "oracle"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 

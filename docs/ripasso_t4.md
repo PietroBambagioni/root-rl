@@ -109,7 +109,7 @@ rate scende linearmente a 0 entro l'ultima iterazione; l'Eyrie saliva ancora ver
      sono nel motore): tenere T4.2 su Autunno + semi casuali + ordine di turno alternato;
   3. T4.4 "> 25% in partite a 4" è la parità, non "battere": alzare la soglia (es. > 35%);
   4. normalizzare i vantaggi per fazione: esperimento, non requisito.
-- Viewer (`tools/train_viewer.py`): l'HTML pesa ~0,5 MB per partita registrata (una run da 300
+- Viewer (`tools/training/train_viewer.py`): l'HTML pesa ~0,5 MB per partita registrata (una run da 300
   iterazioni ≈ 57 MB). Correzione proposta a Gemini: opzione `--games-every N` / `--last N`.
 - Pannello "salute della rete" nel viewer (norme di pesi e gradienti per strato, rapporto
   aggiornamento/peso ~1e-3, ReLU morte, varianza spiegata del valore), poi interpretabilità nei
@@ -121,10 +121,10 @@ rate scende linearmente a 0 entro l'ultima iterazione; l'Eyrie saliva ancora ver
 ## 7. Dove trovare le cose
 
 - Codice: `rl/ppo.py` (PPO, league, valutazione), `rl/baselines.py`, `rl/arena.py`,
-  `engine/root-engine/src/encoding.rs` (osservazione e azioni), `tools/train_viewer.py`.
+  `engine/root-engine/src/encoding.rs` (osservazione e azioni), `tools/training/train_viewer.py`.
 - Checkpoint (non in git): `checkpoints/{league,fix,pfsp}_rs_seed{0,1,2}/` con `latest.pt`,
   `best.pt` (solo PFSP), `metrics.jsonl`, `games/`.
-- Viewer: `uv run python -m tools.train_viewer checkpoints/pfsp_rs_seed0 -o viewer.html`,
+- Viewer: `uv run python -m tools.training.train_viewer checkpoints/pfsp_rs_seed0 -o viewer.html`,
   poi `open viewer.html`.
 - Valutazione contro Greedy: `rl.ppo.evaluate(model, cfg, greedy_bot, games=400)`.
 

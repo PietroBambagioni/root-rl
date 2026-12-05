@@ -312,7 +312,7 @@ impl Game {
     }
 }
 
-/// Rigioca un JSON prodotto da `tools/oracle_to_replay.py` ed esporta i campioni
+/// Rigioca un JSON prodotto da `tools/oracle/oracle_to_replay.py` ed esporta i campioni
 /// `(clearings, global, mask, action, faction, truncated)` del percorso trovato (T4.8).
 #[pyfunction]
 #[pyo3(signature = (replay_json, map_json, cards_json, skip_forced = true))]

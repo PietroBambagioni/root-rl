@@ -1,7 +1,7 @@
 # Oracolo: punti di aggancio nel gioco digitale
 
 Riferimento per chi lavora sulla mod `oracle/RootOracle` (BepInEx 6 IL2CPP, HarmonyX).
-Classi e firme vengono dal dump Cpp2IL (`tools/dump_game.sh` → `extracted/cpp2il-cs/DiffableCs`).
+Classi e firme vengono dal dump Cpp2IL (`tools/oracle/dump_game.sh` → `extracted/cpp2il-cs/DiffableCs`).
 
 ## Uscita dei messaggi verso i giocatori (T2.5a) ✅
 
@@ -65,9 +65,9 @@ si separano per `gameID` (T2.5b).
 ## Istanze parallele (T2.4b) ✅
 
 Una bottle per istanza: `root-oracle`, `root-oracle-2` … `root-oracle-N`.
-- `tools/clone_oracle_bottles.sh N`: copia `root-oracle` (con `cxbottle --copy`, ~13 s per copia,
+- `tools/oracle/clone_oracle_bottles.sh N`: copia `root-oracle` (con `cxbottle --copy`, ~13 s per copia,
   1,3 GB l'una), poi azzera salvataggi e log della copia.
-- `tools/run_oracle_pool.sh N`: compila il plugin, lo copia con config e modello di `root-oracle`
+- `tools/oracle/run_oracle_pool.sh N`: compila il plugin, lo copia con config e modello di `root-oracle`
   in tutte le bottle, avvia le istanze a 5 s di distanza.
 - Con `Seed = 0` ogni istanza sceglie seed casuali. Un seed fisso darebbe la stessa partita in
   tutte le istanze.
@@ -87,9 +87,9 @@ del seggio umano convertito a IA: è solo grafica, il motore e i log non ne rise
   `new SerializeGameState(Match.Playmat, accounts, match).GetState()`, prima di ogni
   `StartSequence "PlayerTurn"` e prima di `GameResults`.
 
-Verifica: `uv run python tools/oracle_replay.py --log <file>.jsonl`, che applica i messaggi
+Verifica: `uv run python tools/oracle/oracle_replay.py --log <file>.jsonl`, che applica i messaggi
 `to == ""` dallo stato iniziale e confronta a ogni istantanea. Il test
-`tests/test_oracle_replay.py::test_real_game_logs_replay_exactly` controlla i log copiati in
+`tests/oracle/test_oracle_replay.py::test_real_game_logs_replay_exactly` controlla i log copiati in
 `extracted/oracle_logs/`.
 
 ## Decisioni (T2.5c) ✅
@@ -124,7 +124,7 @@ direttamente `TuberMatch` dentro `Root.exe -batchmode -nographics`:
   d'ambiente `ROOT_HEADLESS=1` (override via `ROOT_HEADLESS_GAMES`, `ROOT_HEADLESS_SEED`,
   `ROOT_HEADLESS_AILEVEL`, `ROOT_HEADLESS_TEMPLATE`, `ROOT_HEADLESS_OUT`,
   `ROOT_HEADLESS_RANDOM_SUITS`, `ROOT_HEADLESS_LOG`, `ROOT_HEADLESS_TIMEOUT`).
-- **Script parallelo**: `tools/run_oracle_headless.sh <N> <partite_per_istanza> <modello.json> [out_dir] [ai_level] [random_suits]`.
+- **Script parallelo**: `tools/oracle/run_oracle_headless.sh <N> <partite_per_istanza> <modello.json> [out_dir] [ai_level] [random_suits]`.
   Avvia `N` processi headless separati (`root-oracle`, `root-oracle-2` …), perché più `TuberMatch`
   nello stesso processo Unity si serializzano sul main thread (~3,5 s/partita con 8 slot contro
   ~4,0 s/partita con 1 slot), mentre processi separati scalano linearmente sui core.
@@ -149,7 +149,7 @@ direttamente `TuberMatch` dentro `Root.exe -batchmode -nographics`:
 
 Attivato in modalità headless impostando `ROOT_BRIDGE_PORT=<porta>` su `127.0.0.1`:
 - `HeadlessRunner` mantiene il processo `Root.exe` attivo tra più partite e riceve comandi JSON
-  (`start` / `quit`) dal server Python (`tools/eval_oracle.py`), impostando `isHuman = true` sul
+  (`start` / `quit`) dal server Python (`tools/oracle/eval_oracle.py`), impostando `isHuman = true` sul
   solo seggio controllato dall'agente e `aiLevel` (`0=Easy`, `1=Medium`, `2=Hard`) sugli altri 3.
 - `MessageLogger` inoltra in tempo reale il flusso osservatore (`to == ""`, filtrato per `gameID`)
   e `GetPreAIDecisionAction` invia un `checkpoint` prima di ogni scelta IA avversaria così
@@ -171,5 +171,5 @@ Attivato in modalità headless impostando `ROOT_BRIDGE_PORT=<porta>` su `127.0.0
   ordine di turno, oggetti delle rovine e mosse dell'IA usano altra casualità (verificato con due
   bottle allo stesso seed, 01/12/2026). Per questo il comando `start` accetta `seat_order`
   (fazioni nell'ordine di turno) che `HeadlessRunner` scrive in `PlayerStartingOrder`
-  (= posizione nel giro), e `tools/eval_oracle.py` ruota i seggi in modo bilanciato
+  (= posizione nel giro), e `tools/oracle/eval_oracle.py` ruota i seggi in modo bilanciato
   (ogni fazione in ogni seggio, `--games-per-level` multiplo di 16) riportando l'IC95 di Wilson.

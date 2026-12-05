@@ -140,7 +140,7 @@ internal static class DecisionLogger
     private static void AIRequest(SelectionMessage selection) => Log("request", selection);
 
     // Richiesta registrata per un giocatore (umano); in modalità bridge usa "request" così
-    // `tools/oracle_to_replay.py` valida anche le decisioni dell'agente a 0 differenze.
+    // `tools/oracle/oracle_to_replay.py` valida anche le decisioni dell'agente a 0 differenze.
     [HarmonyPatch(typeof(Canis.Match), nameof(Canis.Match.SetPlayerSelectionMessage)), HarmonyPrefix]
     private static void PlayerRequest(SelectionMessage selectionMsg) =>
         Log(BridgeClient.Active ? "request" : "request_player", selectionMsg);

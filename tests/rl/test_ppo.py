@@ -1,0 +1,344 @@
+"""PPO (T4.2) e league (T4.3): GAE lungo le catene dei giocatori, maschera, avversari del pool,
+un'iterazione completa."""
+import json
+
+import numpy as np
+import root_rs
+import torch
+
+from rl.env import DATA
+from rl.ppo import (FACTIONS, Config, FactionNets, SelfPlay, evaluate, faction_of, gae, load, make_policy,
+                    new_game, normalize_advantages, outcome, player_of, train, update, viewer_faction)
+
+ALL = tuple(range(len(FACTIONS)))
+
+
+def test_gae_follows_each_player_chain():
+    # decisioni alternate: 0 e 2 del giocatore A, 1 e 3 del giocatore B; A vince alla 2, B perde alla 3
+    reward = np.array([0.0, 0.0, 1.0, -1.0], np.float32)
+    value = np.array([0.5, -0.5, 0.8, -0.8], np.float32)
+    next_ = np.array([2, 3, -1, -1])
+    done = np.array([False, False, True, True])
+    adv, ret = gae(reward, value, next_, done, np.zeros(4, np.float32), gamma=1.0, lam=1.0)
+    assert np.allclose(ret, [1.0, -1.0, 1.0, -1.0])
+    # catena aperta: si usa il valore di bootstrap
+    adv, _ = gae(np.zeros(1, np.float32), np.zeros(1, np.float32), np.array([-1]), np.array([False]),
+                 np.array([0.25], np.float32), gamma=1.0, lam=1.0)
+    assert np.allclose(adv, [0.25])
+
+
+def test_policy_never_samples_a_masked_action():
+    play = SelfPlay(Config(envs=1, steps=1))
+    g = play.games[0]
+    model = make_policy(g, hidden=16)
+    clearings, global_ = g.observe(g.decider)
+    mask = g.action_mask()
+    logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(global_)[None],
+                      torch.as_tensor(mask)[None].bool())
+    samples = torch.distributions.Categorical(logits=logits).sample((1000,)).flatten().numpy()
+    assert mask[samples].all()
+
+
+def test_clearing_choice_depends_on_the_global_features():
+    # stesse radure, contesto globale diverso: deve cambiare l'ordine relativo delle radure. Con una
+    # testa lineare la differenza è zero (il contesto si cancella nel softmax) per ogni
+    # inizializzazione; con l'MLP almeno una di cinque la mostra
+    gaps = []
+    for seed in range(5):
+        torch.manual_seed(seed)
+        play = SelfPlay(Config(envs=1, steps=1))
+        g = play.games[0]
+        model = make_policy(g, hidden=16)
+        clearings, global_ = g.observe(g.decider)
+        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
+        mask = torch.ones(1, g.action_space_size, dtype=torch.bool)
+        rows = []
+        for glob in (global_, np.random.default_rng(0).random(global_.shape, np.float32)):
+            logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(glob)[None], mask)
+            per_clearing = logits[0, c:c + n]
+            rows.append(per_clearing - per_clearing.mean())
+        gaps.append(float((rows[0] - rows[1]).abs().max()))
+    assert max(gaps) > 1e-5
+
+
+def test_collected_chains_and_rewards_are_consistent():
+    cfg = Config(envs=4, steps=1500, shaping=0.0, hidden=16, league=0.0)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    assert play.finished, "una partita casuale a 4 dura meno di 1500 decisioni"
+    # senza shaping la ricompensa c'è solo a fine partita: +1 (+1/2 in coalizione) o -1/3
+    assert set(np.unique(b["reward"][~b["done"]])) <= {0.0}
+    assert all(np.isclose(r, [1.0, 0.5, -1 / 3]).any() for r in np.unique(b["reward"][b["done"]]))
+    # una decisione finale per giocatore in ogni partita finita
+    assert b["done"].sum() == len(FACTIONS) * len(play.finished)
+    linked = b["next"][b["next"] >= 0]
+    assert len(set(linked)) == len(linked) and (linked > np.flatnonzero(b["next"] >= 0)).all()
+
+
+def test_truncated_games_are_bootstrapped_not_ended():
+    # al tetto di decisioni non c'è fine partita: niente ±1/0 finale, si stima il valore
+    # 200 decisioni: abbastanza perché tutti e 4 i giocatori abbiano deciso almeno una volta
+    cfg = Config(envs=2, steps=500, max_decisions=200, shaping=0.5, hidden=16, league=0.0)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    assert play.finished and all(w is None for w, _, _ in play.finished)
+    assert not b["done"].any()
+    ends = np.flatnonzero(b["next"] < 0)
+    assert len(ends) == len(FACTIONS) * (len(play.finished) + cfg.envs)
+    assert (b["boot"][ends] != 0).all()
+
+
+def test_league_games_record_only_the_learner():
+    # tutte le partite contro il pool: Random, Greedy e uno snapshot della rete
+    cfg = Config(envs=6, steps=800, shaping=0.0, hidden=16, league=1.0)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    play.snapshot(model)
+    play.opponent = [play._draw() for _ in play.games]
+    b = play.collect(model)
+    assert play.finished and all(s is not None for _, _, s in play.finished)
+    # una sola catena per partita: una fine per partita vinta (le troncate restano aperte), più una
+    # aperta per partita in corso
+    assert b["done"].sum() == sum(w is not None for w, _, _ in play.finished)
+    assert (b["next"] < 0).sum() == len(play.finished) + cfg.envs
+    # gli avversari giocano tutti gli altri seggi; il learner prende un premio solo se ha vinto
+    learner_wins = sum(w is not None and s in w for w, _, s in play.finished)
+    assert (b["reward"][b["done"]] > 0).sum() == learner_wins
+
+
+def test_turn_order_is_random_in_training_and_rotates_in_evaluation():
+    # Law 5.1.1: chi inizia si sceglie a caso; la fazione di ogni giocatore è nell'osservazione
+    play = SelfPlay(Config(envs=16, steps=1, hidden=16))
+    assert all(sorted(o) == list(ALL) for o in play.order) and len({o[0] for o in play.order}) > 1
+    for g, order in zip(play.games, play.order):
+        for p in range(g.num_players):
+            faction = int(np.argmax(g.observe(p)[1][1:1 + len(FACTIONS)]))  # one-hot della propria fazione
+            assert faction == faction_of(p, order) and player_of(faction, order) == p
+    # in valutazione il learner occupa a turno ogni posto dell'ordine di turno
+    cfg = Config(hidden=16, record_games=len(FACTIONS), max_decisions=50)
+    recorded: list[dict] = []
+    evaluate(make_policy(play.games[0], cfg.hidden), cfg, games=len(FACTIONS), record=recorded)
+    for k, game in enumerate(recorded):
+        faction, n = divmod(k, len(FACTIONS))
+        assert game["learner_seat"] == n and game["factions"][n] == FACTIONS[faction]
+        assert sorted(game["factions"]) == sorted(FACTIONS)
+
+
+def test_snapshots_are_frozen_copies_in_a_bounded_pool():
+    cfg = Config(envs=1, steps=1, hidden=16, pool_size=2)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    play.snapshot(model)
+    play.snapshot(model)
+    play.rate["snapshot1"] = [1.0] * len(FACTIONS)  # battuto sempre da ogni fazione: non serve più
+    play.snapshot(model)
+    assert list(play.snapshots) == ["snapshot2", "snapshot3"] and "snapshot1" not in play.rate
+    frozen = play.snapshots["snapshot3"]
+    assert not any(p.requires_grad for p in frozen.parameters())
+    with torch.no_grad():
+        next(model.parameters()).add_(1.0)
+    assert not torch.equal(next(model.parameters()), next(frozen.parameters()))
+
+
+def test_pfsp_prefers_even_opponents_and_the_seat_that_is_behind():
+    cfg = Config(factions="marquise,eyrie", envs=1, steps=1, hidden=16, league=1.0, fixed_share=0.25)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    play.snapshot(model)
+    play.snapshot(model)
+    # il learner batte sempre snapshot1 da entrambi i seggi, snapshot2 metà delle volte;
+    # da Eyrie (seggio 1) vince meno contro tutti
+    play.rate.update(random=[1.0, 0.6, 0, 0], greedy=[0.9, 0.3, 0, 0], snapshot1=[1.0, 1.0, 0, 0],
+                     snapshot2=[0.5, 0.5, 0, 0])
+    draws = [play._draw() for _ in range(4000)]
+    names = [name for _, name, _ in draws]
+    fixed = sum(n in play.fixed for n in names) / len(names)
+    assert 0.2 < fixed < 0.3
+    assert names.count("snapshot2") > 10 * names.count("snapshot1")
+    eyrie = sum(learner == 1 for learner, _, _ in draws) / len(draws)
+    assert 0.6 < eyrie <= 0.8
+
+
+def test_one_training_iteration_and_checkpoint(tmp_path):
+    cfg = Config(envs=4, steps=32, iterations=1, minibatches=2, hidden=16, eval_games=2, save_every=1)
+    model = train(cfg, tmp_path)
+    assert (tmp_path / "it00001.pt").is_file()
+    loaded, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg == cfg
+    for a, b in zip(model.state_dict().values(), loaded.state_dict().values()):
+        assert torch.equal(a, b)
+    rates = evaluate(loaded, cfg, games=2)
+    assert len(rates) == len(FACTIONS) and all(0.0 <= r <= 1.0 for r in rates)
+
+
+def test_metrics_and_recorded_games_replay_exactly(tmp_path):
+    cfg = Config(envs=4, steps=32, iterations=2, eval_every=2, minibatches=2, hidden=16, eval_games=1,
+                 record_games=1, max_decisions=300, random_suits=True)
+    train(cfg, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert [r["iteration"] for r in rows] == [1, 2] and "vs_greedy" in rows[1] and "vs_greedy" not in rows[0]
+    # tools/training/progress.py: totale atteso scritto all'avvio
+    assert json.loads((tmp_path / "progress.json").read_text()) == {"total": 2, "unit": "iterazioni"}
+    files = sorted((tmp_path / "games").iterdir())
+    assert [f.name for f in files] == [f"it00002_{k}.json" for k in range(len(FACTIONS))]
+    assert (tmp_path / "best.pt").is_file() and len(rows[1]["league_by_seat"]) == len(FACTIONS)
+    assert not list(tmp_path.glob("it*.pt"))  # save_every = 50 > 2 iterazioni
+    map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    for f in files:
+        game = json.loads(f.read_text())
+        g = new_game(map_json, cards_json, game["seed"], game["random_suits"],
+                     [FACTIONS.index(f) for f in game["factions"]])
+        for s in game["steps"]:
+            assert (g.decider == game["learner_seat"]) == s["learner"]
+            if s["learner"]:
+                assert s["top"][0][0] == s["action"] and g.action_mask()[[a for a, _ in s["top"]]].all()
+            g.step(s["action"])
+            g.resolve_chances()
+        assert g.winner == game["winner"] and g.winners == game["winners"]
+        assert [g.vp(p) for p in range(g.num_players)] == game["vp"]
+
+
+def test_update_returns_finite_losses():
+    cfg = Config(envs=4, steps=32, minibatches=2, epochs=1, hidden=16)
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    stats = update(model, torch.optim.Adam(model.parameters()), play.collect(model), cfg)
+    assert all(np.isfinite(v) for v in stats.values())
+
+
+def test_viewer_faction_is_read_from_the_observation():
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    for order in ((0, 1), (1, 0), (2, 3, 0, 1), (3, 1, 0, 2)):
+        g = new_game(map_json, cards_json, 0, order=order)
+        for viewer in range(g.num_players):
+            _, global_ = g.observe(viewer)
+            assert int(viewer_faction(torch.as_tensor(global_)[None])) == faction_of(viewer, order)
+
+
+def test_faction_heads_are_separate():
+    # cambiare la testa dell'Eyrie non tocca le uscite della Marquise, e viceversa
+    torch.manual_seed(0)
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    g = new_game(map_json, cards_json, 0)
+    model = make_policy(g, hidden=16, heads=len(FACTIONS))
+    obs = [g.observe(player_of(f, ALL)) for f in ALL]
+    clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
+    global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
+    mask = torch.ones(len(obs), g.action_space_size, dtype=torch.bool)
+    before = model(clearings, global_, mask)
+    with torch.no_grad():
+        for head in (model.logits[1], model.clearing_logit[1], model.value[1]):
+            for param in head.parameters():
+                param.add_(1.0)
+    after = model(clearings, global_, mask)
+    for out_before, out_after in zip(before, after):
+        assert torch.equal(out_before[0], out_after[0])
+        assert not torch.allclose(out_before[1], out_after[1])
+
+
+def test_advantages_normalized_per_faction():
+    adv = torch.tensor([1.0, 3.0, 100.0, 300.0, 200.0])
+    faction = torch.tensor([0, 0, 1, 1, 1])
+    out = normalize_advantages(adv, faction, by_faction=True)
+    for f in (0, 1):
+        assert abs(float(out[faction == f].mean())) < 1e-6
+        assert abs(float(out[faction == f].std()) - 1.0) < 1e-5
+    # senza il flag: una sola media e deviazione su tutto il minibatch, come prima
+    pooled = normalize_advantages(adv, faction, by_faction=False)
+    assert torch.allclose(pooled, (adv - adv.mean()) / (adv.std() + 1e-8))
+
+
+def test_faction_experiments_train_and_reload(tmp_path):
+    cfg = Config(envs=2, steps=8, iterations=1, minibatches=2, epochs=1, hidden=16, eval_every=1, eval_games=1,
+                 max_decisions=50, faction_heads=True, faction_adv_norm=True)
+    train(cfg, tmp_path)
+    model, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg.faction_heads and len(model.value) == len(FACTIONS)
+
+
+def test_faction_nets_share_no_parameters():
+    # ogni riga passa solo dalla rete della sua fazione: in avanti e all'indietro
+    torch.manual_seed(0)
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    g = new_game(map_json, cards_json, 0)
+    model = FactionNets([make_policy(g, hidden=16) for _ in FACTIONS])
+    obs = [g.observe(player_of(f, ALL)) for f in ALL]
+    clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
+    global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
+    mask = torch.ones(len(obs), g.action_space_size, dtype=torch.bool)
+    for f, net in enumerate(model.nets):
+        logits, value = net(clearings[f:f + 1], global_[f:f + 1], mask[f:f + 1])
+        out = model(clearings, global_, mask)
+        assert torch.allclose(out[0][f], logits[0]) and torch.allclose(out[1][f], value[0])
+    model.zero_grad()
+    logits, value = model(clearings[:1], global_[:1], mask[:1])  # solo la Marquise
+    (logits.sum() + value.sum()).backward()
+    assert all(p.grad is not None for p in model.nets[0].parameters())
+    assert all(p.grad is None for p in model.nets[1].parameters())
+
+
+def test_faction_nets_train_against_snapshots_and_reload(tmp_path):
+    # league senza Random/Greedy: dalla seconda iterazione il learner gioca contro uno snapshot
+    cfg = Config(envs=2, steps=8, iterations=2, minibatches=2, epochs=1, hidden=16, eval_every=1, eval_games=1,
+                 max_decisions=50, faction_nets=True, league=1.0, fixed_share=0.0, snapshot_every=1)
+    train(cfg, tmp_path)
+    model, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg.faction_nets and isinstance(model, FactionNets) and len(model.nets) == len(FACTIONS)
+
+
+def test_final_reward_is_zero_sum_and_split_in_coalition():
+    # 4 giocatori: +1 al vincitore, -1/3 agli altri; con 2 giocatori ±1 come prima
+    assert [outcome(p, [2], 4) for p in range(4)] == [-1 / 3, -1 / 3, 1.0, -1 / 3]
+    assert np.isclose(sum(outcome(p, [2], 4) for p in range(4)), 0)
+    assert [outcome(p, [1], 2) for p in range(2)] == [-1.0, 1.0]
+    # Law 9.2.8: il Vagabondo in coalizione vince col partner, il +1 si divide fra i vincitori
+    # e il -1 fra gli sconfitti
+    assert [outcome(p, [0, 3], 4) for p in range(4)] == [0.5, -0.5, -0.5, 0.5]
+    assert np.isclose(sum(outcome(p, [0, 3], 4) for p in range(4)), 0)
+
+
+def test_two_faction_games_still_work():
+    cfg = Config(factions="marquise,eyrie", envs=2, steps=600, shaping=0.0, hidden=16, league=0.0)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    assert all(sorted(o) == [0, 1] for o in play.order) and play.games[0].num_players == 2
+    assert set(np.unique(b["reward"][b["done"]])) <= {-1.0, 1.0}
+
+
+FOUR = "marquise,eyrie,alliance,vagabond"
+
+
+def test_tuber_opponent_takes_its_share_of_league_games_with_a_fresh_ai_each():
+    # la TuberAi ricorda il piano di turno: un'istanza nuova per ogni partita
+    cfg = Config(factions=FOUR, envs=1, steps=1, hidden=16, league=1.0, tuber_opponent="hard", tuber_share=0.5)
+    play = SelfPlay(cfg)
+    play.snapshot(make_policy(play.games[0], cfg.hidden))
+    draws = [play._draw() for _ in range(2000)]
+    tuber = [o for _, name, o in draws if name == "tuber"]
+    assert 0.45 < len(tuber) / len(draws) < 0.55
+    assert all(isinstance(o, root_rs.TuberAi) and o.level == "hard" for o in tuber)
+    assert len({id(o) for o in tuber[:50]}) == 50
+    assert "tuber" in play.rate
+
+
+def test_evaluate_against_the_tuber_ai_is_reproducible():
+    cfg = Config(factions=FOUR, envs=1, steps=1, hidden=16, max_decisions=400)
+    model = make_policy(SelfPlay(cfg).games[0], cfg.hidden)
+    a = evaluate(model, cfg, root_rs.TuberAi("hard", seed=5), games=2)
+    b = evaluate(model, cfg, root_rs.TuberAi("hard", seed=5), games=2)
+    assert a == b and len(a) == 4 and all(0.0 <= r <= 1.0 for r in a)
+
+
+def test_training_with_the_tuber_ai_selects_best_on_it(tmp_path):
+    cfg = Config(factions=FOUR, envs=4, steps=32, iterations=2, eval_every=1, minibatches=2, hidden=16,
+                 eval_games=1, max_decisions=300, tuber_opponent="hard", tuber_share=0.5)
+    train(cfg, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert all(len(r["vs_tuber"]) == 4 and "vs_greedy" in r for r in rows)
+    best = torch.load(tmp_path / "best.pt", weights_only=True)["iteration"]
+    means = [np.mean(r["vs_tuber"]) for r in rows]
+    assert best == 1 + int(np.argmax(means))

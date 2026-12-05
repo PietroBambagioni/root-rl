@@ -1,4 +1,4 @@
-//! Replay dei log dell'oracolo (T3.3, T3.4). `tools/oracle_to_replay.py` registra lo stato
+//! Replay dei log dell'oracolo (T3.3, T3.4). `tools/oracle/oracle_to_replay.py` registra lo stato
 //! visibile del gioco (`Projection`) a ogni sua richiesta di decisione; qui il motore cerca le
 //! azioni che portano da un punto di controllo al successivo. Se nessuna sequenza ci arriva, il
 //! motore e il gioco hanno regole diverse in quel punto.
@@ -82,7 +82,7 @@ pub(crate) struct VagabondProjection {
     coalition: Option<usize>,
 }
 
-/// Stato visibile, uguale campo per campo a `project` in `tools/oracle_to_replay.py`.
+/// Stato visibile, uguale campo per campo a `project` in `tools/oracle/oracle_to_replay.py`.
 /// Le liste senza ordine sono ordinate; il mazzo è nell'ordine di pesca.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) struct Projection {
@@ -141,7 +141,7 @@ pub(crate) struct Replay {
     checkpoints: Vec<Checkpoint>,
     /// Seggio del vincitore (GameResults); None se la partita non è finita.
     winner: Option<usize>,
-    /// Log troncato dove il gioco si allontana dalla Law (vedi `tools/oracle_to_replay.py`).
+    /// Log troncato dove il gioco si allontana dalla Law (vedi `tools/oracle/oracle_to_replay.py`).
     truncated: Option<Truncation>,
     /// Law 9.3.3: le missioni scoperte e poi il mazzo delle missioni, nell'ordine del gioco.
     #[serde(default)]
@@ -1865,7 +1865,7 @@ mod tests {
     }
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:
-    /// `uv run python tools/oracle_to_replay.py <log>... --out extracted/oracle_replays`,
+    /// `uv run python tools/oracle/oracle_to_replay.py <log>... --out extracted/oracle_replays`,
     /// poi `cargo test --release -- --ignored oracle` (un'altra cartella con `ORACLE_REPLAYS`).
     #[test]
     #[ignore = "richiede extracted/oracle_replays (solo in locale)"]

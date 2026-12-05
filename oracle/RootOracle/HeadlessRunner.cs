@@ -20,7 +20,7 @@ namespace RootOracle;
 // Modalità headless (T4.8 / T4.7): istanzia TuberMatch direttamente senza tuber-client,
 // lanciando Root.exe con `-batchmode -nographics`. Gira ~20x più veloce della modalità grafica
 // (~4 s/partita a 4 giocatori con IA Hard) e produce gli stessi log .jsonl compatibili con
-// `tools/oracle_replay.py` e `tools/oracle_to_replay.py`.
+// `tools/oracle/oracle_replay.py` e `tools/oracle/oracle_to_replay.py`.
 //
 // Attivazione: [Headless] Enabled=true in rootagent.oracle.cfg oppure ROOT_HEADLESS=1.
 // Override via variabili d'ambiente: ROOT_HEADLESS_TEMPLATE, ROOT_HEADLESS_GAMES,

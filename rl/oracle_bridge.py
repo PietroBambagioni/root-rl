@@ -2,7 +2,7 @@
 
 Riceve il flusso di messaggi osservatore (`to == ""`) da `RootOracle` (via socket TCP),
 mantiene sincronizzato lo specchio incrementale `root_rs.OracleMirror` con le stesse proiezioni
-di `tools/oracle_to_replay.py` e traduce le azioni scelte dalla policy (sulla sola osservazione
+di `tools/oracle/oracle_to_replay.py` e traduce le azioni scelte dalla policy (sulla sola osservazione
 legale `observe(seat)`, senza sbirciare mani altrui né mazzo, Law 1.2.1) nei messaggi di risposta
 del gioco (`SelectionWithTargets` e `GameCustomChoice`).
 """
@@ -20,8 +20,8 @@ import root_rs
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-if str(ROOT / "tools") not in sys.path:
-    sys.path.insert(0, str(ROOT / "tools"))
+if str(ROOT / "tools" / "oracle") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools" / "oracle"))
 
 from oracle_replay import _state_value, apply_in_place, flatten  # noqa: E402
 from oracle_to_replay import (  # noqa: E402

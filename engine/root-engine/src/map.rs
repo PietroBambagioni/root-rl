@@ -1,4 +1,4 @@
-//! Mappa: radure e sentieri, caricati da `data/maps/*.json` (generati da tools/save_reader.py).
+//! Mappa: radure e sentieri, caricati da `data/maps/*.json` (generati da tools/oracle/save_reader.py).
 
 use serde::Deserialize;
 

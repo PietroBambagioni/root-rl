@@ -14,7 +14,7 @@ Il motore `root-engine` ha fondamenta molto solide:
 - **Separazione setup / ordine di turno**: `GameState::new` distingue già correttamente l'ordine di turno (`Config::factions`, Law 5.1.1) dall'ordine di setup per lettera (Law 5.1.7).
 - **Validazione empirica**: su 2 giocatori (Marchesa vs Aquile) le regole base e le 4 mappe sono già state validate contro 105 partite dell'oracolo digitale (`T3.4` + `T3.6`).
 
-Dall'analisi sistematica del codice riga per riga rispetto alla *Law of Root* e ai consumatori Python (`root-py`, `rl/env.py`, `rl/ppo.py`, `tools/train_viewer.py`) emergono tuttavia **17 rilievi** (bug latenti in partite a 3+ giocatori, violazioni dell'invariante Markoviano nell'osservazione, una rottura già attiva del `train_viewer` su `feat/t3.7`, un leak informativo sulle carte viste e colli di bottiglia per le future fazioni e per IS-MCTS), molti dei quali sono rimasti invisibili finora perché i log dell'oracolo erano solo a **2 giocatori** (dove le carte Dominio sono rimosse per **Law 5.1.3** e non esistono scelte di bersaglio multi-avversario né reazioni incrociate con una terza fazione).
+Dall'analisi sistematica del codice riga per riga rispetto alla *Law of Root* e ai consumatori Python (`root-py`, `rl/env.py`, `rl/ppo.py`, `tools/training/train_viewer.py`) emergono tuttavia **17 rilievi** (bug latenti in partite a 3+ giocatori, violazioni dell'invariante Markoviano nell'osservazione, una rottura già attiva del `train_viewer` su `feat/t3.7`, un leak informativo sulle carte viste e colli di bottiglia per le future fazioni e per IS-MCTS), molti dei quali sono rimasti invisibili finora perché i log dell'oracolo erano solo a **2 giocatori** (dove le carte Dominio sono rimosse per **Law 5.1.3** e non esistono scelte di bersaglio multi-avversario né reazioni incrociate con una terza fazione).
 
 ---
 
@@ -32,11 +32,11 @@ Dall'analisi sistematica del codice riga per riga rispetto alla *Law of Root* e 
 | **R8** | **BASSA-MEDIA** | `t3.7` | `rules/movement.rs`, `rules/battle.rs` | Law 1.1.3, M.3.5, 8.2.6, 6.2.3 | Ordine fisso senza scelta del giocatore di turno tra reazioni simultanee (`Ferry` vs `Outrage`, `Outrage` vs `FieldHospital`) |
 | **R9** | **BASSA** | `main`, `t3.7` | `state.rs`, `map.rs`, `marquise.rs` | Law 5.1, 6.2.2, V.6.2, 13.7.2 | Fazioni duplicate non rifiutate in `GameState::new`; possibili panic in `Map::from_json`; `can_place` non usato in `marquise.rs` |
 | **R10** | **CRITICA** | `main`, `t3.7` | `encoding.rs` | Law 3.3.1, PLAN §2.3 | `Observation` codifica Dominio attivo con un solo bit (`is_some()`), nascondendo **quale seme** (o angoli opposti) faccia vincere |
-| **R11** | **ALTA** | `t3.7` *(già rotto)* | `encoding.rs`, `tools/train_viewer.py` | PLAN §2.3 | `CLEARING_FEATURES` passa da `50` a `70` su `t3.7`, corrompendo la decodifica dei giocatori `p >= 1` in `train_viewer.py` |
+| **R11** | **ALTA** | `t3.7` *(già rotto)* | `encoding.rs`, `tools/training/train_viewer.py` | PLAN §2.3 | `CLEARING_FEATURES` passa da `50` a `70` su `t3.7`, corrompendo la decodifica dei giocatori `p >= 1` in `train_viewer.py` |
 | **R12** | **ALTA** | `main`, `t3.7` | `encoding.rs`, `board.rs`, `state.rs` | Proprietà di Markov, PLAN §2.3 | Mancano nell'osservazione `defender` nei sotto-passi battaglia, `crafters_used`, 6 flag di `TurnState` e le reazioni accodate nello `stack`; il test di osservabilità ha punti ciechi |
 | **R13** | **MEDIA-ALTA** | `main`, `t3.7` | `knowledge.rs`, `encoding.rs`, `alliance.rs` | Law 1.2.1, T4.5 IS-MCTS | Leak informativo quando si gioca una copia di carta con duplicato noto/ignoto; assenza di `known_supporters` dopo `Outrage` |
 | **R14** | **ALTA** | `main`, `t3.7` | `rl/env.py`, `engine/root-py/src/lib.rs` | Law M.4.3, PLAN T4.4 | `RootEnv` mette in cache `self._adjacency` a inizio partita e ignora i sentieri aperti con `OpenPath` su Montagna |
-| **R15** | **ALTA (T3.7)** | `main`, `t3.7` | `replay.rs`, `tools/oracle_to_replay.py` | PLAN T3.7 | `Projection` non confronta `dominance` / `available_dominance` (necessari a 3+ giocatori) né i campi Alleanza; `"Alliance"` va in panic in `replay.rs` |
+| **R15** | **ALTA (T3.7)** | `main`, `t3.7` | `replay.rs`, `tools/oracle/oracle_to_replay.py` | PLAN T3.7 | `Projection` non confronta `dominance` / `available_dominance` (necessari a 3+ giocatori) né i campi Alleanza; `"Alliance"` va in panic in `replay.rs` |
 | **R16** | **MEDIA** | `main`, `t3.7` | `board.rs`, `state.rs`, `map.rs`, `root-py` | Performance RL / T4.5 IS-MCTS | ~40+ allocazioni `Vec` per `GameState::clone()`, tripla `legal_actions()` per step PyO3 e stato dinamico dentro `Arc<Map>` |
 | **R17** | **MEDIA** | `main`, `t3.7` | `state.rs`, `encoding.rs` | Scalabilità T3.8–T3.12 | `state.rs` monolitico (`2.090` → `2.432` righe con 3 fazioni) e `action_names()` accoppiato al formato `Debug` di Rust |
 
@@ -151,12 +151,12 @@ Dall'analisi sistematica del codice riga per riga rispetto alla *Law of Root* e 
 
 ---
 
-### R11. [ALTA] `feat/t3.7` rompe già `tools/train_viewer.py` per disallineamento di `CLEARING_FEATURES`
-- **File**: `engine/root-engine/src/encoding.rs:29` (`50` su `main` → `70` su `feat/t3.7`) vs `tools/train_viewer.py:52-113`
-- **Riferimento**: `PLAN.md` §2.3 (*"per non rompere a ogni task i consumatori come `tools/train_viewer.py`, riserviamo fin da ora gli slot o esponiamo un descrittore dei campi da `root_rs`"*).
+### R11. [ALTA] `feat/t3.7` rompe già `tools/training/train_viewer.py` per disallineamento di `CLEARING_FEATURES`
+- **File**: `engine/root-engine/src/encoding.rs:29` (`50` su `main` → `70` su `feat/t3.7`) vs `tools/training/train_viewer.py:52-113`
+- **Riferimento**: `PLAN.md` §2.3 (*"per non rompere a ogni task i consumatori come `tools/training/train_viewer.py`, riserviamo fin da ora gli slot o esponiamo un descrittore dei campi da `root_rs`"*).
 - **Problema**:
   - Su `feat/t3.7-woodland-alliance`, `BUILDINGS` passa da 4 a 7 e `TOKENS` da 2 a 3: lo stride per giocatore dentro ogni radura passa da `8` (`1 + 1 + 4 + 2`) a `12` (`1 + 1 + 7 + 3`), portando `CLEARING_FEATURES` da `50` a `70`.
-  - `tools/train_viewer.py:66-111` (`decode_clearings_from_obs`) ha ancora cablati `BUILDING_NAMES` da 4 elementi, `TOKEN_NAMES` da 2 elementi e `base = 9 + p * 8`. Aprendo nel viewer qualsiasi partita generata col motore di `feat/t3.7`, per i giocatori `p >= 1` il viewer legge come `warriors` e `ruler` gli edifici del giocatore `0`, producendo uno stato plancia completamente corrotto.
+  - `tools/training/train_viewer.py:66-111` (`decode_clearings_from_obs`) ha ancora cablati `BUILDING_NAMES` da 4 elementi, `TOKEN_NAMES` da 2 elementi e `base = 9 + p * 8`. Aprendo nel viewer qualsiasi partita generata col motore di `feat/t3.7`, per i giocatori `p >= 1` il viewer legge come `warriors` e `ruler` gli edifici del giocatore `0`, producendo uno stato plancia completamente corrotto.
   - Anche su `main` il commento di `train_viewer.py:69` (`# Indice 49: placed`) è già obsoleto rispetto a `T3.6` (che ha aggiunto `tower`, `ferry`, `closed_paths` agli indici `49..52`, spostando `placed` all'indice `52`, o `72` su `t3.7`).
 - **Soluzione**: esporre da `root_rs` un descrittore strutturato (es. `Game.observation_layout()` con offset, `building_names`, `token_names`, `max_players`) letto dinamicamente da `train_viewer.py`, eliminando gli offset magici cablati in Python.
 
@@ -200,10 +200,10 @@ Dall'analisi sistematica del codice riga per riga rispetto alla *Law of Root* e 
 
 ---
 
-## 5. Sezione C — Replay dell'Oracolo (`replay.rs` e `tools/oracle_to_replay.py`)
+## 5. Sezione C — Replay dell'Oracolo (`replay.rs` e `tools/oracle/oracle_to_replay.py`)
 
 ### R15. [ALTA per T3.7] Campi mancanti in `Projection` per partite a 3+ giocatori e per l'Alleanza
-- **File**: `engine/root-engine/src/replay.rs:55-71, 458-464` (`462-468` su `t3.7`), `tools/oracle_to_replay.py`
+- **File**: `engine/root-engine/src/replay.rs:55-71, 458-464` (`462-468` su `t3.7`), `tools/oracle/oracle_to_replay.py`
 - **Dettagli**:
   1. **Dominio in partite a 3+ giocatori**: `Projection` confronta `hand_size`, `discard_size`, `persistent`, `vp`, `items`, `board` e `decree`, ma **non** confronta `active_dominance` (`player.dominance`) né `available_dominance`. Nei log a 3+ giocatori una carta Dominio giocata o scartata non va né in `discard` né in `persistent`: senza questi due campi il BFS di `replay.rs` perde il vincolo esatto sulla destinazione della carta o non distingue quale Dominio sia stato attivato.
   2. **Alleanza (`feat/t3.7`)**: per chiudere il criterio *"fatto quando"* di `T3.7` (50 partite a 3 giocatori rigiocate fino a fine partita), `replay.rs` deve ancora mappare `"Alliance" => Faction::Alliance` in `faction()` (oggi cade in `panic!("fazione non supportata")` a riga `466`) ed estendere `Projection` con `supporters_count` (o multiset per l'oracolo a informazione completa), `officers`, `Base` e `Sympathy`.
@@ -239,7 +239,7 @@ Dall'analisi sistematica del codice riga per riga rispetto alla *Law of Root* e 
    - **R2**: unificare la rimozione pezzi con `in_battle: bool` e far passare `favor()` / `revolt()` da lì (attivando *Outrage* e *Removing Bases* sui `Favor`, senza dare VP del Despota fuori battaglia).
    - **R1**: abilitare `ActivateDominance` e `TakeDominance` in `decree_menu` delle Aquile.
    - **R10**: codificare il seme di `p.dominance` come one-hot a 4 valori in `encoding.rs` (4 righe di modifica, impatto critico a 3+ giocatori).
-   - **R11**: esporre il layout di `Observation` da `root_rs` e aggiornare `tools/train_viewer.py` per ripristinare il funzionamento a 70 feature.
+   - **R11**: esporre il layout di `Observation` da `root_rs` e aggiornare `tools/training/train_viewer.py` per ripristinare il funzionamento a 70 feature.
    - **R15** & **R8**: estendere `Projection` e `faction()` in `replay.rs` (Dominio + Alleanza) e verificare sui 50 log dell'oracolo l'ordine esatto di `Ferry`+`Outrage`, `Outrage`+`FieldHospital` e `Stand and Deliver!` in Birdsong (**R6**, **R4**).
 2. **Prima di `T4.4` (training RL su 4 mappe e 3–5 giocatori)**:
    - **R12**: completare l'osservabilità Markoviana (`defender` in battaglia, `crafters_used`, flag `TurnState`, reazioni pendenti nello `stack`) e potenziare il test `the_current_step_is_observable`.
