@@ -144,3 +144,32 @@ direttamente `TuberMatch` dentro `Root.exe -batchmode -nographics`:
   **~5 s/partita** per istanza (~11–14 partite/min, **~16×** rispetto alla modalità grafica ×20).
   Con 4–8 istanze headless: ~45–100 partite/min. I log `.jsonl` prodotti hanno lo stesso formato
   di T2.5b/c e passano `oracle_replay.py` e `oracle_to_replay.py` + `replay.rs` a 0 differenze.
+
+## Ponte TCP agente ↔ gioco digitale (`BridgeClient.cs`, T4.4(2) / T4.7)
+
+Attivato in modalità headless impostando `ROOT_BRIDGE_PORT=<porta>` su `127.0.0.1`:
+- `HeadlessRunner` mantiene il processo `Root.exe` attivo tra più partite e riceve comandi JSON
+  (`start` / `quit`) dal server Python (`tools/eval_oracle.py`), impostando `isHuman = true` sul
+  solo seggio controllato dall'agente e `aiLevel` (`0=Easy`, `1=Medium`, `2=Hard`) sugli altri 3.
+- `MessageLogger` inoltra in tempo reale il flusso osservatore (`to == ""`, filtrato per `gameID`)
+  e `GetPreAIDecisionAction` invia un `checkpoint` prima di ogni scelta IA avversaria così
+  `root_rs.OracleMirror` avanza incrementalmente (`~1 ms/checkpoint`).
+- Le richieste al seggio umano arrivano in `OnMessage` incapsulate in `SequenceMessage.Msg`
+  (`SelectionMessage`); le risposte JSON (`SelectionWithTargets` / `GameCustomChoice`) vengono
+  deserializzate con `Canis.json.JSON.Deserialize` e iniettate in `Update()` tramite
+  `_match.Write(respObj, _humanAccount)`. I prompt solo-UI `tuber.canis.undo.*` non vengono
+  registrati come `"request"` nel `.jsonl` di replay.
+- `VagabondDiscardPatch` (`DecreeMovePatch.cs`) completa la risposta dell'IA del Vagabondo su
+  `DiscardItems` fino a `minimumToSelect` (Law 9.6.4, stesso principio di `DecreeMovePatch`), ma
+  viene installata **solo in modalità bridge** (`ROOT_BRIDGE_PORT > 0`) per lasciare intatta l'IA
+  ufficiale nella raccolta dataset BC (T4.8).
+- `BridgeClient` imposta timeout I/O espliciti (`DecisionTimeoutMs = 30 s` su `RequestDecision`,
+  `CommandTimeoutMs = 300 s` su `ReadCommand`, `SendTimeoutMs = 30 s`) e `HeadlessRunner` valida
+  che `agent_faction` corrisponda a un seggio del template (altrimenti segnala errore su `done`
+  senza lanciare 4 IA).
+- Il gioco digitale **non è deterministico**: `randomSeed` fissa semi, mazzo e missioni, ma
+  ordine di turno, oggetti delle rovine e mosse dell'IA usano altra casualità (verificato con due
+  bottle allo stesso seed, 01/12/2026). Per questo il comando `start` accetta `seat_order`
+  (fazioni nell'ordine di turno) che `HeadlessRunner` scrive in `PlayerStartingOrder`
+  (= posizione nel giro), e `tools/eval_oracle.py` ruota i seggi in modo bilanciato
+  (ogni fazione in ogni seggio, `--games-per-level` multiplo di 16) riportando l'IC95 di Wilson.

@@ -197,10 +197,12 @@ def test_eyrie_cancel_on_a_decree_move_truncates():
 
 
 @pytest.mark.skipif(not (LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl").exists(), reason="log solo in locale")
-def test_late_refill_with_other_discards_truncates():
-    # Law 2.1: il motore rimescola appena il mazzo è vuoto, il gioco alla pesca successiva
+def test_late_refill_with_other_discards_is_kept():
+    # Law 2.1: il gioco rimescola alla pesca successiva, con gli scarti di quel momento; il
+    # motore del replay fa lo stesso (`delayed_refill`), quindi non si tronca più (T4.7)
     r = convert(LOGS / "66f03ab2-a89e-4292-b058-b8fe00eb5e4f.jsonl")
-    assert r["truncated"]["seq"] == 24816 and r["refills"] == []
+    assert r["truncated"] is None or "Law 2.1" not in r["truncated"]["reason"]
+    assert r["refills"] and any(c["seq"] > 24816 for c in r["checkpoints"])
 
 
 VAGABOND_LOG = LOG.parent.parent / "oracle_logs_vagabond/12aef9fc-73f0-44ed-b02b-57f31f305cb6.jsonl"
@@ -230,11 +232,11 @@ TINKER_LOG = VAGABOND_LOG.parent / "d24c6d8f-1e19-4510-a0e4-a48c5debbffe.jsonl"
 
 
 @pytest.mark.skipif(not TINKER_LOG.exists(), reason="log solo in locale")
-def test_card_taken_from_the_discard_with_an_empty_deck_truncates():
-    # Law 2.1: per il motore gli scarti sono già nel mazzo; il Tinker ne prende uno (Lavoro a
-    # giornata) prima che il gioco rimescoli
+def test_card_taken_from_the_discard_with_an_empty_deck_is_kept():
+    # Law 2.1: il Tinker prende una carta dagli scarti (Lavoro a giornata) prima che il gioco
+    # rimescoli; con `delayed_refill` anche per il motore è ancora negli scarti (T4.7)
     r = convert(TINKER_LOG)
-    assert r["truncated"]["reason"] == "carta presa dagli scarti con il mazzo vuoto (Law 2.1)"
+    assert r["truncated"] is None or "Law 2.1" not in r["truncated"]["reason"]
 
 
 COALITION_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond4/7402b975-13f3-45a0-be06-726f5a941207.jsonl"
@@ -350,12 +352,36 @@ def test_hideout_repairing_more_than_three_items_truncates():
 ARBITER_LOG = COALITION_LOG.parent / "2426b950-8b64-481b-8f6a-ce97bb64704e.jsonl"
 
 
+ARBITER_REASON = "Arbitro arruolato, il gioco non aggiunge le sue S ai colpi del difensore (Law V.5.2)"
+BRIDGE_LOGS = ARBITER_LOG.parent.parent / "oracle_logs_bridge"
+ARBITER_READY_LOG = BRIDGE_LOGS / "c4544384-45ec-416f-bbe6-8db45f13ca24.jsonl"
+ARBITER_TWICE_LOG = BRIDGE_LOGS / "e29f12f5-6686-494f-ace5-8514223f5e1d.jsonl"
+
+
 @pytest.mark.skipif(not ARBITER_LOG.exists(), reason="log solo in locale")
 def test_arbiter_with_exhausted_swords_truncates():
-    # Law V.5.2: l'Arbitro aggiunge tutte le S integre, il gioco solo quelle scoperte (qui 0 su 2)
+    # Law V.5.2: l'Arbitro aggiunge tutte le S integre (qui 2, esauste); il gioco limita il
+    # difensore (dado 2) ai suoi guerrieri (1 colpo)
     r = convert(ARBITER_LOG)
-    assert r["truncated"]["reason"] == "Arbitro con S esauste, che il gioco non conta (Law V.5.2)"
+    assert r["truncated"]["reason"] == ARBITER_REASON
     assert 8155 < r["truncated"]["seq"] < 8460
+
+
+@pytest.mark.skipif(not ARBITER_READY_LOG.exists(), reason="log solo in locale")
+def test_arbiter_with_ready_swords_truncates_too():
+    # Law V.5.2: due S scoperte, il gioco le ignora lo stesso (bonus 0): dadi 3-2, la Marchesa
+    # in difesa fa 1 colpo invece di 2 (seq 6710)
+    r = convert(ARBITER_READY_LOG)
+    assert r["truncated"] == {"seq": 6710, "reason": ARBITER_REASON}
+
+
+@pytest.mark.skipif(not ARBITER_TWICE_LOG.exists(), reason="log solo in locale")
+def test_arbiter_truncates_only_when_the_defender_roll_is_capped():
+    # dadi 1-0 alla seq 2367: il difensore fa 0 colpi anche per la Law, si prosegue; dadi 2-2
+    # alla seq 3397 con un guerriero in difesa: 1 colpo invece di 2
+    r = convert(ARBITER_TWICE_LOG)
+    assert r["truncated"]["reason"] == ARBITER_REASON
+    assert 3397 <= r["truncated"]["seq"] < 3456
 
 
 MID_BATTLE_LOGS = [VAGABOND_LOG.parent.parent / "oracle_logs_alliance" / f for f in (
@@ -380,3 +406,177 @@ def test_the_coalition_partner_is_the_winner():
     r = convert(COALITION_WIN_LOG)
     assert r["factions"] == ["Vagabond", "Vagabond", "Marquise", "Eyrie"]
     assert r["winner"] == 3
+
+
+CRAFT_LOG = BRIDGE_LOGS / "875e8e41-16cb-4bfa-bcbf-8aa749b80175.jsonl"
+
+
+@pytest.mark.skipif(not CRAFT_LOG.exists(), reason="log solo in locale")
+def test_used_crafting_pieces_are_projected_by_suit():
+    # Law 4.1.1: Pretesa reale esaurisce quattro Simpatie (seq 7993-7999), il Sentiero dei
+    # contrabbandieri una di topo (8059); a fine turno tornano pronte (8190-8200). Per pagare
+    # conta solo il seme, quindi si confronta [volpe, coniglio, topo] per giocatore
+    r = convert(CRAFT_LOG)
+    used = {c["seq"]: c["state"]["crafters_used"] for c in r["checkpoints"]}
+    alliance = r["factions"].index("Alliance")
+    assert sum(used[8050][alliance]) == 4
+    assert sum(used[8095][alliance]) == 5 and used[8095][alliance][2] >= 1
+    after = min(s for s in used if s > 8200)
+    assert all(sum(p) == 0 for p in used[after])
+
+
+ROYAL_CLAIM_LOG = BRIDGE_LOGS / "59838bd0-3777-4e11-9ca3-07e9b8f8bfe7.jsonl"
+
+
+@pytest.mark.skipif(not ROYAL_CLAIM_LOG.exists(), reason="log solo in locale")
+def test_crafting_pieces_used_and_restored_within_a_turn_replay():
+    # Law 4.1.1: l'Alleanza paga Pretesa reale con quattro Simpatie (seq 3968-3986) e a fine
+    # turno tornano pronte (4009-4015) prima del punto di controllo successivo (4091): il motore
+    # deve arrivarci anche se a metà turno i pezzi usati si allontanano dal bersaglio
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(ROYAL_CLAIM_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+DISCARD_LOG = BRIDGE_LOGS / "3644a4e9-c9ca-4883-8bb0-a5913160b18e.jsonl"
+
+
+@pytest.mark.skipif(not DISCARD_LOG.exists(), reason="log solo in locale")
+def test_vagabond_discarding_many_items_in_one_response_replays():
+    # Law 9.6.4: il Vagabondo ha 12 oggetti e limite 6; il gioco ne toglie sei in una sola
+    # risposta (seq 10374), il motore uno alla volta: gli ordini diversi dello stesso scarto
+    # non devono esaurire il budget della ricerca
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(DISCARD_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+BIRDSONG_CARD_LOG = BRIDGE_LOGS / "6e0999a1-73b1-4f66-8f88-cc632de58362.jsonl"
+
+
+@pytest.mark.skipif(not BIRDSONG_CARD_LOG.exists(), reason="log solo in locale")
+def test_birdsong_card_between_alliance_steps_replays():
+    # Law 1.4.1: l'Alleanza usa Pretesa reale dopo la Rivolta e prima di Diffondere la Simpatia
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(BIRDSONG_CARD_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+WORKSHOP_CHOICE_LOG = BRIDGE_LOGS / "9f986956-8815-449f-83db-7fadb078095d.jsonl"
+
+
+@pytest.mark.skipif(not WORKSHOP_CHOICE_LOG.exists(), reason="log solo in locale")
+def test_marquise_choosing_which_workshops_to_craft_with_replays():
+    # Law 4.1.1: la Marquise paga Arms Trader (volpe+volpe) con i due laboratori di una radura
+    # volpe a sua scelta; poi una battaglia ne distrugge uno
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(WORKSHOP_CHOICE_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+CHARISMATIC_LOG = BRIDGE_LOGS / "ea8ae021-badc-4190-bf01-6923ca1845c5.jsonl"
+
+
+@pytest.mark.skipif(not CHARISMATIC_LOG.exists(), reason="log solo in locale")
+def test_charismatic_recruiting_a_single_warrior_truncates():
+    # Law 7.8.2: il Carismatico piazza due guerrieri; rieletto dopo che i leader sono finiti, il
+    # gioco ne piazza uno (Log.Recruit.single, seq 10530) con quattro nella riserva e senza Tumulto
+    r = convert(CHARISMATIC_LOG)
+    assert r["truncated"]["reason"] == "il Carismatico recluta un solo guerriero (Law 7.8.2)"
+    assert 10477 < r["truncated"]["seq"] <= 10539
+
+
+INSTIGATED_DESPOT_LOG = BRIDGE_LOGS / "80904c14-dc48-4f44-b92a-c08d94480db1.jsonl"
+
+
+@pytest.mark.skipif(not INSTIGATED_DESPOT_LOG.exists(), reason="log solo in locale")
+def test_despot_attacking_for_the_vagrant_scores_nothing_extra():
+    # Law V.4.2 e 7.8.4: in una battaglia istigata i segnalini li toglie il Vagrant, quindi il
+    # Despota dell'Eyrie attaccante non segna il punto in più (seq 7393)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(INSTIGATED_DESPOT_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+USED_WORKSHOP_DESTROYED_LOG = BRIDGE_LOGS / "4423b5b7-f323-45fb-93e8-4d803932627e.jsonl"
+
+
+@pytest.mark.skipif(not USED_WORKSHOP_DESTROYED_LOG.exists(), reason="log solo in locale")
+def test_destroying_one_of_two_workshops_removes_the_used_one():
+    # Law 4.3.6 e 4.1.1: l'Eyrie distrugge una delle due officine della Marquise nella radura 6,
+    # una già usata nel turno; il gioco toglie quella usata (seq 5869)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(USED_WORKSHOP_DESTROYED_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+DOMINANCE_TURMOIL_LOG = BRIDGE_LOGS / "b2a70b15-0612-44a0-8fbd-c3c60c5658c7.jsonl"
+
+
+@pytest.mark.skipif(not DOMINANCE_TURMOIL_LOG.exists(), reason="log solo in locale")
+def test_the_points_of_an_active_dominance_are_not_compared():
+    # Law 3.3.1: l'Eyrie ha attivato il Dominio e tolto il segnalino dal tracciato; il gioco
+    # tiene comunque un numero di punti e lo cala nel Tumulto (14 -> 12 al seq 8154)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(DOMINANCE_TURMOIL_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+DOMINANCE_BEFORE_BURROW_BANK_LOG = BRIDGE_LOGS / "61c82d21-f999-44f8-9ab7-d507b499993d.jsonl"
+
+
+@pytest.mark.skipif(not DOMINANCE_BEFORE_BURROW_BANK_LOG.exists(), reason="log solo in locale")
+def test_dominance_wins_before_the_better_burrow_bank_choice():
+    # Law 3.3.1.I e 1.1.3: l'Eyrie ha la Banca della tana e il Dominio topo con le radure 0, 1
+    # e 7; il gioco la fa vincere a inizio Alba senza chiedere chi pesca (seq 6931)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(DOMINANCE_BEFORE_BURROW_BANK_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

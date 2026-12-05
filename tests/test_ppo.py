@@ -177,6 +177,8 @@ def test_metrics_and_recorded_games_replay_exactly(tmp_path):
     train(cfg, tmp_path)
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert [r["iteration"] for r in rows] == [1, 2] and "vs_greedy" in rows[1] and "vs_greedy" not in rows[0]
+    # tools/progress.py: totale atteso scritto all'avvio
+    assert json.loads((tmp_path / "progress.json").read_text()) == {"total": 2, "unit": "iterazioni"}
     files = sorted((tmp_path / "games").iterdir())
     assert [f.name for f in files] == [f"it00002_{k}.json" for k in range(len(FACTIONS))]
     assert (tmp_path / "best.pt").is_file() and len(rows[1]["league_by_seat"]) == len(FACTIONS)
@@ -293,8 +295,10 @@ def test_final_reward_is_zero_sum_and_split_in_coalition():
     assert [outcome(p, [2], 4) for p in range(4)] == [-1 / 3, -1 / 3, 1.0, -1 / 3]
     assert np.isclose(sum(outcome(p, [2], 4) for p in range(4)), 0)
     assert [outcome(p, [1], 2) for p in range(2)] == [-1.0, 1.0]
-    # Law 9.2.8: il Vagabondo in coalizione vince col partner, il +1 si divide
-    assert [outcome(p, [0, 3], 4) for p in range(4)] == [0.5, -1 / 3, -1 / 3, 0.5]
+    # Law 9.2.8: il Vagabondo in coalizione vince col partner, il +1 si divide fra i vincitori
+    # e il -1 fra gli sconfitti
+    assert [outcome(p, [0, 3], 4) for p in range(4)] == [0.5, -0.5, -0.5, 0.5]
+    assert np.isclose(sum(outcome(p, [0, 3], 4) for p in range(4)), 0)
 
 
 def test_two_faction_games_still_work():
@@ -303,3 +307,38 @@ def test_two_faction_games_still_work():
     b = play.collect(make_policy(play.games[0], cfg.hidden))
     assert all(sorted(o) == [0, 1] for o in play.order) and play.games[0].num_players == 2
     assert set(np.unique(b["reward"][b["done"]])) <= {-1.0, 1.0}
+
+
+FOUR = "marquise,eyrie,alliance,vagabond"
+
+
+def test_tuber_opponent_takes_its_share_of_league_games_with_a_fresh_ai_each():
+    # la TuberAi ricorda il piano di turno: un'istanza nuova per ogni partita
+    cfg = Config(factions=FOUR, envs=1, steps=1, hidden=16, league=1.0, tuber_opponent="hard", tuber_share=0.5)
+    play = SelfPlay(cfg)
+    play.snapshot(make_policy(play.games[0], cfg.hidden))
+    draws = [play._draw() for _ in range(2000)]
+    tuber = [o for _, name, o in draws if name == "tuber"]
+    assert 0.45 < len(tuber) / len(draws) < 0.55
+    assert all(isinstance(o, root_rs.TuberAi) and o.level == "hard" for o in tuber)
+    assert len({id(o) for o in tuber[:50]}) == 50
+    assert "tuber" in play.rate
+
+
+def test_evaluate_against_the_tuber_ai_is_reproducible():
+    cfg = Config(factions=FOUR, envs=1, steps=1, hidden=16, max_decisions=400)
+    model = make_policy(SelfPlay(cfg).games[0], cfg.hidden)
+    a = evaluate(model, cfg, root_rs.TuberAi("hard", seed=5), games=2)
+    b = evaluate(model, cfg, root_rs.TuberAi("hard", seed=5), games=2)
+    assert a == b and len(a) == 4 and all(0.0 <= r <= 1.0 for r in a)
+
+
+def test_training_with_the_tuber_ai_selects_best_on_it(tmp_path):
+    cfg = Config(factions=FOUR, envs=4, steps=32, iterations=2, eval_every=1, minibatches=2, hidden=16,
+                 eval_games=1, max_decisions=300, tuber_opponent="hard", tuber_share=0.5)
+    train(cfg, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert all(len(r["vs_tuber"]) == 4 and "vs_greedy" in r for r in rows)
+    best = torch.load(tmp_path / "best.pt", weights_only=True)["iteration"]
+    means = [np.mean(r["vs_tuber"]) for r in rows]
+    assert best == 1 + int(np.argmax(means))

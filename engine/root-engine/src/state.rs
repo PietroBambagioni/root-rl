@@ -272,7 +272,7 @@ pub enum ChanceOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     // Law 4.2: un movimento = radura di partenza, radura di arrivo, numero di guerrieri.
     // `optional`: il giocatore può rinunciare (es. il secondo movimento della Marcia).
     MoveOrigin {
@@ -338,8 +338,9 @@ pub(crate) enum Step {
         /// per l'agente).
         first: bool,
     },
-    /// Law 4.1.1: paga `left` pezzi di seme qualsiasi per `card`, uno per domanda.
-    CraftPayAny {
+    /// Law 4.1.1: restano `left` icone del costo di `card` da pagare, prima i semi precisi poi
+    /// quelli di seme qualsiasi, un pezzo per domanda.
+    CraftPay {
         player: usize,
         card: CardId,
         left: u8,
@@ -486,9 +487,11 @@ pub(crate) enum Step {
     /// Law 9.3.4: oggetti sotto le rovine (evento casuale).
     RuinItems,
     /// Law 9.4.1: oggetti ancora da scoprire nel Refresh.
+    /// `from`: posizione dell'ultimo oggetto scelto (`vagabond::slot_index`).
     VagabondRefresh {
         player: usize,
         left: u8,
+        from: usize,
     },
     /// Law 9.4.2: lo Slip, facoltativo.
     VagabondSlip {
@@ -625,11 +628,10 @@ pub(crate) enum Step {
         player: usize,
         quest: QuestId,
     },
-    /// Favore `card` (Law 4.1.2): radure del seme ancora da svuotare, da `from` in poi.
+    /// Favore (Law 4.1.2): radure del seme ancora da svuotare (bit per radura).
     Favor {
         player: usize,
-        card: CardId,
-        from: usize,
+        left: u32,
     },
     /// Law 7.5.2: radura in cui fare l'azione della colonna, del seme della carta.
     DecreeTarget {
@@ -641,7 +643,7 @@ pub(crate) enum Step {
     BirdsongStart,
     DaylightStart,
     EveningStart,
-    /// Abilità attivabili nell'Alba (dopo i passi di fazione, come nel gioco).
+    /// Abilità attivabili nell'Alba (prima, fra e dopo i passi di fazione, come nel gioco).
     BirdsongCards {
         player: usize,
     },
@@ -760,7 +762,7 @@ impl Step {
             Step::BattleEffects { clearing, .. } => (8, [Some(*clearing), None]),
             Step::RemovePieces { clearing, .. } => (9, [Some(*clearing), None]),
             Step::Craft { .. } => (10, [None, None]),
-            Step::CraftPayAny { .. } => (11, [None, None]),
+            Step::CraftPay { .. } => (11, [None, None]),
             Step::Draw { .. } => (12, [None, None]),
             Step::DiscardDown { .. } => (13, [None, None]),
             Step::ActivateDominance { .. } => (14, [None, None]),
@@ -939,6 +941,9 @@ pub struct GameState {
     pub(crate) stack: Vec<Step>,
     /// Sempre valorizzato: ogni pila produce prima o poi un input richiesto.
     pub(crate) pending: Pending,
+    /// Solo per replay e specchio del gioco digitale (T4.7): a mazzo vuoto gli scarti si
+    /// rimescolano alla pescata successiva, non subito come vuole la Law 2.1.
+    pub(crate) delayed_refill: bool,
 }
 
 impl Player {
@@ -1023,6 +1028,7 @@ impl GameState {
             ],
             // segnaposto, sostituito subito da advance()
             pending: Pending::Chance(Chance::Shuffle { cards: 0 }),
+            delayed_refill: false,
         };
         if random_suits {
             state.stack.push(Step::SuitMarkers);
@@ -1058,6 +1064,11 @@ impl GameState {
 
     pub fn hand(&self, player: usize) -> &[CardId] {
         &self.players[player].hand
+    }
+
+    /// Riparte il generatore della partita da `seed` (mondi diversi nella ricerca, T4.5).
+    pub(crate) fn reseed(&mut self, seed: u64) {
+        self.rng = Rng::new(seed);
     }
 
     pub fn discard(&self) -> &[CardId] {
@@ -1506,11 +1517,12 @@ impl GameState {
                 self.choose_character(player, c);
                 self.stack.push(Step::VagabondForest { player });
             }
-            (Some(Step::VagabondRefresh { player, left }), Action::Item(item, state)) => {
+            (Some(Step::VagabondRefresh { player, left, .. }), Action::Item(item, state)) => {
                 self.vagabond_mut(player).flip_up(item, state);
                 self.stack.push(Step::VagabondRefresh {
                     player,
                     left: left - 1,
+                    from: vagabond::slot_index(item, state),
                 });
             }
             (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
@@ -1749,6 +1761,8 @@ impl GameState {
                 }
             }
             (Some(Step::VagabondGlide { player }), Action::Clearing(c)) => {
+                // Law V.8.2: la F si esaurisce qui, con la scelta della radura
+                self.vagabond_mut(player).exhaust(Item::Torch);
                 self.vagabond_mut(player).pawn = Some(c);
             }
             (
@@ -1790,6 +1804,9 @@ impl GameState {
             }
             (Some(Step::OpenPathFrom { player }), Action::Clearing(from)) => {
                 self.stack.push(Step::OpenPathTo { player, from });
+            }
+            (Some(Step::Favor { player, left }), Action::Clearing(c)) => {
+                self.favor_clearing(player, left, c);
             }
             (Some(Step::OpenPathTo { player, from }), Action::Clearing(to)) => {
                 self.stack.push(Step::OpenPathCard { player, from, to });
@@ -1961,17 +1978,8 @@ impl GameState {
                 self.play_card(player, card);
                 self.stack.push(Step::DiscardDown { player });
             }
-            (Some(Step::CraftPayAny { player, card, left }), Action::Clearing(c)) => {
-                self.board[c].crafters_used[player] += 1;
-                if left > 1 {
-                    self.stack.push(Step::CraftPayAny {
-                        player,
-                        card,
-                        left: left - 1,
-                    });
-                } else {
-                    self.finish_craft(player, card);
-                }
+            (Some(Step::CraftPay { player, card, left }), Action::Clearing(c)) => {
+                self.pay_crafter(player, card, left, c);
             }
             _ => unreachable!("decisione in attesa senza il passo che l'ha chiesta"),
         }
@@ -2176,8 +2184,12 @@ impl GameState {
                     player, clearing, ..
                 } => {
                     let cards = self.matching_cards(player, clearing);
-                    // Law 6.2.3: serve il Mastio sulla mappa (può essere caduto nella battaglia)
-                    if cards.is_empty() || self.keep_clearing(player).is_none() {
+                    // Law 6.2.3: serve il Mastio sulla mappa (può essere caduto nella battaglia);
+                    // Law V.6.2: e non nella Terra bruciata (Mastio del partner di coalizione)
+                    let keep_open = self
+                        .keep_clearing(player)
+                        .is_some_and(|k| self.can_place(player, k));
+                    if cards.is_empty() || !keep_open {
                         self.stack.pop();
                     } else {
                         return Pending::Decision {
@@ -2354,11 +2366,19 @@ impl GameState {
                         };
                     }
                 }
-                Step::CraftPayAny { player, .. } => {
-                    return Pending::Decision {
-                        player,
-                        question: Question::Clearing(self.spare_crafter_clearings(player)),
-                    };
+                Step::CraftPay { player, card, left } => {
+                    let suit = self.craft_icon(card, left);
+                    let options = self.crafter_clearings(player, suit);
+                    // un seme preciso pagabile in una sola radura non si chiede
+                    if suit != Suit::Bird && options.len() == 1 {
+                        self.stack.pop();
+                        self.pay_crafter(player, card, left, options[0]);
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(options),
+                        };
+                    }
                 }
                 Step::SuitMarkers => {
                     return Pending::Chance(Chance::SuitMarkers {
@@ -2387,8 +2407,8 @@ impl GameState {
                         question: Question::Character(self.free_characters()),
                     };
                 }
-                Step::VagabondRefresh { player, left } => {
-                    let options = self.vagabond(player).exhausted_slots();
+                Step::VagabondRefresh { player, left, from } => {
+                    let options = self.vagabond(player).refresh_slots(from);
                     let total: u8 = options.iter().map(|&(_, _, n)| n).sum();
                     if left == 0 || total <= left || options.len() == 1 {
                         // Law 9.4.1: nessuna scelta, si scoprono fino a `left` oggetti
@@ -2404,9 +2424,9 @@ impl GameState {
                     } else {
                         return Pending::Decision {
                             player,
-                            question: Question::Item(
-                                options.iter().map(|&(i, s, _)| (i, s)).collect(),
-                            ),
+                            question: Question::Item(vagabond::VagabondState::refresh_choices(
+                                &options, left,
+                            )),
                         };
                     }
                 }
@@ -2853,9 +2873,19 @@ impl GameState {
                         question: Question::Clearing(self.closed_path_ends(player, Some(from))),
                     };
                 }
-                Step::Favor { player, card, from } => {
-                    self.stack.pop();
-                    self.favor_from(player, card, from);
+                Step::Favor { player, left } => {
+                    let options = self.favor_options(player, left);
+                    if let [c] = options[..] {
+                        self.stack.pop();
+                        self.favor_clearing(player, left, c);
+                    } else if options.is_empty() {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Decision {
+                            player,
+                            question: Question::Clearing(options),
+                        };
+                    }
                 }
                 Step::Codebreakers { player } => {
                     return Pending::Decision {
@@ -2921,7 +2951,8 @@ impl GameState {
                         self.draw_one(player);
                         self.stack.pop();
                         self.stack.push(Step::Draw { player, n: n - 1 });
-                        if self.deck.is_empty() && !self.discard.is_empty() {
+                        if self.deck.is_empty() && !self.discard.is_empty() && !self.delayed_refill
+                        {
                             // Law 2.1: il rimescolamento è immediato
                             self.reshuffle();
                         }
@@ -2937,7 +2968,8 @@ impl GameState {
                         self.stack.pop();
                         self.stack.push(Step::SupporterDraw { player, n: n - 1 });
                         self.gain_supporter(player, card);
-                        if self.deck.is_empty() && !self.discard.is_empty() {
+                        if self.deck.is_empty() && !self.discard.is_empty() && !self.delayed_refill
+                        {
                             // Law 2.1: il rimescolamento è immediato
                             self.reshuffle();
                         }
@@ -3109,7 +3141,14 @@ impl GameState {
                 }
                 Step::BirdsongStart => {
                     self.stack.pop();
-                    self.birdsong_start(self.current);
+                    // Law 3.3.1: il Dominio si controlla all'inizio dell'Alba. Law 1.1.3: con
+                    // gli altri effetti "a inizio Alba" l'ordine lo sceglie chi è di turno, e
+                    // vincere prima non gli toglie nulla (come nel gioco digitale)
+                    if self.dominance_win(self.current) {
+                        self.winner = Some(self.current);
+                    } else {
+                        self.birdsong_start(self.current);
+                    }
                 }
                 Step::DaylightStart => {
                     self.stack.pop();
@@ -3160,10 +3199,6 @@ impl GameState {
                 }
                 Step::Birdsong => {
                     self.stack.pop();
-                    // Law 3.3.1: il Dominio si controlla all'inizio dell'Alba
-                    if self.dominance_win(self.current) {
-                        self.winner = Some(self.current);
-                    }
                     let player = self.current;
                     // le abilità dell'Alba si offrono anche dopo i passi di fazione
                     self.stack.push(Step::BirdsongCards { player });
@@ -3175,6 +3210,7 @@ impl GameState {
                         // Law 8.4: prima le Rivolte, poi Diffondere la Simpatia
                         self.stack.extend([
                             Step::AllianceSpread { player },
+                            Step::BirdsongCards { player },
                             Step::AllianceRevolt { player },
                         ]);
                     }
@@ -3183,13 +3219,19 @@ impl GameState {
                         let left = self.vagabond(player).refresh_budget();
                         self.stack.extend([
                             Step::VagabondSlip { player },
-                            Step::VagabondRefresh { player, left },
+                            Step::BirdsongCards { player },
+                            Step::VagabondRefresh {
+                                player,
+                                left,
+                                from: 0,
+                            },
                         ]);
                     }
                     if self.players[player].faction == Faction::Eyrie {
                         // Law 7.4: Emergenza, Decreto, nuovo posatoio (in pila in ordine inverso)
                         self.stack.extend([
                             Step::EyrieNewRoost { player },
+                            Step::BirdsongCards { player },
                             Step::DecreeAdd {
                                 player,
                                 first: true,
@@ -3197,11 +3239,16 @@ impl GameState {
                             },
                         ]);
                         if self.players[player].hand.is_empty() {
-                            self.stack.push(Step::Draw { player, n: 1 });
+                            self.stack.extend([
+                                Step::BirdsongCards { player },
+                                Step::Draw { player, n: 1 },
+                            ]);
                         }
                     }
                     // le carte "in Alba" si usano quando si vuole (Law 1.1.3: sceglie chi è di
-                    // turno): anche prima dei passi di fazione, come nel gioco
+                    // turno; Law 1.4.1 fissa solo "all'inizio di"): prima, fra e dopo i passi di
+                    // fazione, come nel gioco (oracolo 6e0999a1). Fra i passi non si interrompe
+                    // un'azione (Law 1.4.2)
                     self.stack.push(Step::BirdsongCards { player });
                 }
                 Step::Evening => {
@@ -3404,6 +3451,35 @@ mod tests {
         assert_eq!(g.hand(0)[4], moved[0]);
         assert_eq!(g.deck(), &moved[1..]);
         assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn a_delayed_refill_shuffles_the_discard_pile_at_the_next_draw() {
+        // come il gioco digitale (T4.7), non come la Law 2.1: a mazzo vuoto si aspetta la
+        // pescata successiva, e nel nuovo mazzo entrano anche le carte scartate nel frattempo
+        let mut g = game(2);
+        g.delayed_refill = true;
+        let mut moved: Vec<CardId> = g.deck.drain(1..).collect();
+        g.discard.extend(&moved);
+        g.start(Step::Draw { player: 0, n: 1 });
+        assert!(g.deck.is_empty());
+        assert_eq!(g.discard, moved);
+        assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+        let late = g.hand(0)[0];
+        g.players[0].hand.retain(|&c| c != late);
+        g.discard.push(late);
+        moved.push(late);
+        g.start(Step::Draw { player: 0, n: 1 });
+        assert!(g.discard.is_empty());
+        assert_eq!(
+            g.pending(),
+            &Pending::Chance(Chance::Shuffle { cards: moved.len() })
+        );
+        let identity = (0..moved.len()).collect();
+        g.resolve_chance(ChanceOutcome::Permutation(identity))
+            .unwrap();
+        assert_eq!(*g.hand(0).last().unwrap(), moved[0]);
+        assert_eq!(g.deck(), &moved[1..]);
     }
 
     #[test]

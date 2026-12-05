@@ -1,6 +1,6 @@
 //! Crafting (Law 4.1). La sequenza di domande è in `state.rs` (passi `Craft*`): carta da
-//! fabbricare, poi una radura per ogni pezzo di seme qualsiasi del costo. I pezzi di un seme
-//! preciso si pagano da soli: tra pezzi dello stesso seme la scelta non cambia nulla.
+//! fabbricare, poi una radura per ogni pezzo del costo. Un seme preciso pagabile in una sola
+//! radura si paga da solo; altrimenti si sceglie, perché conta se poi un pezzo viene distrutto.
 //! Gli effetti delle singole carte (Favori, permanenti) arrivano con le fazioni (T3.3+).
 
 use crate::board::Piece;
@@ -12,10 +12,13 @@ use crate::map::Suit;
 use crate::state::{GameState, Step};
 
 impl GameState {
-    /// Pezzi di crafting non ancora attivati in questo turno, per radura.
-    fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
+    /// Pezzi di crafting del giocatore nella radura (il Vagabondo non ne ha, Law 9.2.1).
+    pub(crate) fn crafters(&self, player: usize, clearing: usize) -> u8 {
+        if self.players[player].faction == Faction::Vagabond {
+            return 0;
+        }
         let c = &self.board[clearing];
-        let pieces = match self.players[player].faction.crafting_piece() {
+        (match self.players[player].faction.crafting_piece() {
             Piece::Building(kind) => c
                 .buildings
                 .iter()
@@ -26,25 +29,59 @@ impl GameState {
                 .iter()
                 .filter(|t| t.owner == player && t.kind == kind)
                 .count(),
-        } as u8;
-        pieces.saturating_sub(c.crafters_used[player])
+        }) as u8
     }
 
-    pub(crate) fn spare_crafter_clearings(&self, player: usize) -> Vec<usize> {
+    /// Pezzi di crafting non ancora attivati in questo turno, per radura.
+    pub(crate) fn spare_crafters(&self, player: usize, clearing: usize) -> u8 {
+        self.crafters(player, clearing)
+            .saturating_sub(self.board[clearing].crafters_used[player])
+    }
+
+    /// Law 4.1.1: radure con pezzi liberi che pagano un'icona `suit` (uccello: seme qualsiasi).
+    pub(crate) fn crafter_clearings(&self, player: usize, suit: Suit) -> Vec<usize> {
         (0..self.board.len())
-            .filter(|&c| self.spare_crafters(player, c) > 0)
+            .filter(|&c| {
+                self.spare_crafters(player, c) > 0
+                    && (suit == Suit::Bird || self.map.clearings[c].suit == Some(suit))
+            })
             .collect()
     }
 
+    /// L'icona da pagare quando ne restano `left`: prima i semi precisi, poi quelli qualsiasi
+    /// (così i pezzi scelti per i qualsiasi non tolgono quelli che servono a un seme preciso).
+    pub(crate) fn craft_icon(&self, card: CardId, left: u8) -> Suit {
+        let Some(craft) = &self.card(card).craft else {
+            unreachable!("carta pagata senza costo di crafting");
+        };
+        let mut cost = craft.cost.clone();
+        cost.sort_by_key(|&s| s == Suit::Bird);
+        cost[cost.len() - usize::from(left)]
+    }
+
+    /// Attiva un pezzo in `clearing` per l'icona corrente; con l'ultima la carta è fabbricata.
+    pub(crate) fn pay_crafter(&mut self, player: usize, card: CardId, left: u8, clearing: usize) {
+        self.board[clearing].crafters_used[player] += 1;
+        if left > 1 {
+            self.stack.push(Step::CraftPay {
+                player,
+                card,
+                left: left - 1,
+            });
+        } else {
+            self.finish_craft(player, card);
+        }
+    }
+
     /// Law 4.1.1: il seme di un pezzo di crafting è quello della sua radura.
-    fn spare_of_suit(&self, player: usize, suit: Suit) -> u32 {
+    pub(crate) fn spare_of_suit(&self, player: usize, suit: Suit) -> u32 {
         (0..self.board.len())
             .filter(|&c| self.map.clearings[c].suit == Some(suit))
             .map(|c| u32::from(self.spare_crafters(player, c)))
             .sum()
     }
 
-    fn can_pay(&self, player: usize, cost: &[Suit]) -> bool {
+    pub(crate) fn can_pay(&self, player: usize, cost: &[Suit]) -> bool {
         if self.players[player].faction == Faction::Vagabond {
             return self.vagabond_can_pay(player, cost);
         }
@@ -91,7 +128,7 @@ impl GameState {
             .collect()
     }
 
-    /// Attiva i pezzi dei semi precisi; per quelli di seme qualsiasi chiede le radure.
+    /// Law 4.1.1: un pezzo per icona del costo, una domanda per icona (vedi `CraftPay`).
     pub(crate) fn start_craft(&mut self, player: usize, card: CardId) {
         let Some(craft) = self.card(card).craft.clone() else {
             unreachable!("carta offerta senza costo di crafting");
@@ -104,23 +141,14 @@ impl GameState {
             self.finish_craft(player, card);
             return;
         }
-        for &suit in craft.cost.iter().filter(|&&s| s != Suit::Bird) {
-            let Some(c) = (0..self.board.len()).find(|&c| {
-                self.map.clearings[c].suit == Some(suit) && self.spare_crafters(player, c) > 0
-            }) else {
-                unreachable!("costo pagabile verificato in craftable");
-            };
-            self.board[c].crafters_used[player] += 1;
-        }
-        let any = craft.cost.iter().filter(|&&s| s == Suit::Bird).count() as u8;
-        if any > 0 {
-            self.stack.push(Step::CraftPayAny {
+        if craft.cost.is_empty() {
+            self.finish_craft(player, card);
+        } else {
+            self.stack.push(Step::CraftPay {
                 player,
                 card,
-                left: any,
+                left: craft.cost.len() as u8,
             });
-        } else {
-            self.finish_craft(player, card);
         }
     }
 
@@ -158,7 +186,7 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use crate::board::BuildingKind;
+    use crate::board::{BuildingKind, Piece};
     use crate::cards::Item;
     use crate::state::{Action, GameState, Step};
     use crate::testutil::{clear_hand, game, give, place_buildings};
@@ -282,5 +310,55 @@ mod tests {
         g.apply(Action::Clearing(0)).unwrap();
         assert_eq!(g.crafted(0), &[claim]);
         assert_eq!(g.legal_actions(), vec![Action::Button(0)]);
+    }
+
+    #[test]
+    fn suit_cost_asks_which_clearing_when_more_than_one_can_pay() {
+        // Law 4.1.1: i pezzi li sceglie chi fabbrica; conta se poi uno viene distrutto
+        // (oracolo 9f986956). Volpe: radure 0 e 5
+        let mut g = empty_hand();
+        place_workshops(&mut g, 0, 1);
+        place_workshops(&mut g, 5, 2);
+        let steel = give(&mut g, 0, "fox_foxfolksteel");
+        g.start(Step::Craft {
+            player: 0,
+            first: false,
+        });
+        g.apply(Action::Card(steel)).unwrap();
+        assert_eq!(
+            g.legal_actions(),
+            vec![Action::Clearing(0), Action::Clearing(5)]
+        );
+        g.apply(Action::Clearing(5)).unwrap();
+        assert_eq!(
+            g.legal_actions(),
+            vec![Action::Clearing(0), Action::Clearing(5)]
+        );
+        g.apply(Action::Clearing(5)).unwrap();
+        assert_eq!(g.items(0), &[Item::Sword]);
+        assert_eq!(g.board()[5].crafters_used[0], 2);
+        assert_eq!(g.board()[0].crafters_used[0], 0);
+    }
+
+    #[test]
+    fn a_removed_crafting_piece_is_a_used_one_first() {
+        // Law 4.3.6: chi subisce i colpi sceglie l'ordine dei propri pezzi, e togliere un pezzo
+        // già attivato (Law 4.1.1) gli lascia quelli liberi (oracolo 4423b5b7)
+        let mut g = empty_hand();
+        place_workshops(&mut g, 0, 2);
+        g.board[0].crafters_used[0] = 1;
+        g.remove_piece(1, 0, 0, Piece::Building(BuildingKind::Workshop));
+        assert_eq!(g.board()[0].crafters_used[0], 0);
+        assert_eq!(g.spare_crafters(0, 0), 1);
+    }
+
+    #[test]
+    fn removing_a_piece_of_another_kind_keeps_the_used_crafters() {
+        let mut g = empty_hand();
+        place_workshops(&mut g, 0, 1);
+        place_buildings(&mut g, 0, 0, BuildingKind::Sawmill, 1);
+        g.board[0].crafters_used[0] = 1;
+        g.remove_piece(1, 0, 0, Piece::Building(BuildingKind::Sawmill));
+        assert_eq!(g.board()[0].crafters_used[0], 1);
     }
 }

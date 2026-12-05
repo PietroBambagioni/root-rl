@@ -10,15 +10,15 @@ use crate::state::{Button, GameState, Step};
 /// Law 8.3.1: guerrieri dell'Alleanza (ufficiali compresi).
 const WARRIORS: usize = 10;
 /// Law 8.2.5: segnalini Simpatia.
-const SYMPATHY: usize = 10;
+pub(crate) const SYMPATHY: usize = 10;
 /// Law 8.4.2.II, 8.4.2.III: costo in sostenitori e punti di ogni spazio del tracciato Simpatia,
 /// dal primo segnalino piazzato all'ultimo (plancia della fazione).
 const SYMPATHY_COST: [u8; SYMPATHY] = [1, 1, 1, 2, 2, 2, 3, 3, 3, 3];
-const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
+pub(crate) const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
 /// Law 8.4.1.II: sostenitori spesi per una Rivolta.
 pub(crate) const REVOLT_COST: u8 = 2;
 /// Law 8.4.2.II.a: guerrieri di un altro giocatore che fanno scattare la Legge Marziale.
-const MARTIAL_LAW_WARRIORS: u8 = 3;
+pub(crate) const MARTIAL_LAW_WARRIORS: u8 = 3;
 /// Law 8.3.4: sostenitori iniziali.
 pub(crate) const STARTING_SUPPORTERS: u8 = 3;
 /// Law 8.2.3.I: sostenitori al massimo senza Basi sulla mappa.
@@ -160,9 +160,10 @@ impl GameState {
 
     /// Law 8.4.1.I: radure simpatetiche senza Base, del seme di una Base sulla plancia, con due
     /// sostenitori del seme. La Base va in uno spazio libero dopo aver tolto gli edifici nemici.
+    /// Law V.6.2: non nella Terra bruciata, dove resta la Simpatia del partner di coalizione.
     pub(crate) fn revolt_options(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
-            .filter(|&c| self.sympathetic(player, c))
+            .filter(|&c| self.sympathetic(player, c) && !self.board[c].scorched)
             .filter(|&c| self.board[c].buildings_of(player) == 0)
             .filter(|&c| self.base_in_supply(player, c).is_some())
             .filter(|&c| {
@@ -179,7 +180,13 @@ impl GameState {
         let Some(base) = self.base_in_supply(player, clearing) else {
             unreachable!("Rivolta offerta senza la Base del seme");
         };
-        for enemy in (0..self.players.len()).filter(|&p| p != player) {
+        // Law 1.1.3 e 1.5.4: il danno al Vagabondo (9.2.3) in pila per primo, così arriva dopo
+        // le altre reazioni (es. Ospedali da campo) qualunque sia il seggio, come nel gioco.
+        // Glossario "Enemy": il partner di coalizione (9.2.8) non è nemico e resta intatto.
+        for enemy in self.enemies(player) {
+            self.full_removal(enemy, clearing);
+        }
+        for enemy in self.enemies(player) {
             let warriors = std::mem::take(&mut self.board[clearing].warriors[enemy]);
             if warriors > 0 {
                 self.warriors_removed(enemy, clearing, warriors);
@@ -194,7 +201,6 @@ impl GameState {
             for piece in pieces {
                 self.remove_piece(player, enemy, clearing, piece);
             }
-            self.full_removal(enemy, clearing);
         }
         self.place_building(player, base, clearing);
         let suit = self.map.clearings[clearing].suit;
@@ -467,7 +473,7 @@ pub(crate) mod tests {
     use crate::factions::Faction;
     use crate::map::{Map, Suit};
     use crate::state::Button;
-    use crate::state::{Action, ChanceOutcome, Config, GameState, Pending, Step};
+    use crate::state::{Action, ChanceOutcome, Config, GameState, Pending, Question, Step};
     use crate::testutil::{clear_hand, give, place_buildings};
 
     /// Marquise, Eyrie e Alleanza su Autunno, mazzo mescolato, in attesa del setup.
@@ -532,6 +538,18 @@ pub(crate) mod tests {
         let more = g.deck.remove(0);
         g.gain_supporter(2, more);
         assert_eq!(g.supporters(2).len(), 6);
+    }
+
+    #[test]
+    fn a_delayed_refill_also_waits_for_the_supporters_draw() {
+        // T4.7: come la pescata (`Step::Draw`), a mazzo vuoto si rimescola solo alla prossima
+        let mut g = set_up();
+        g.delayed_refill = true;
+        let moved: Vec<CardId> = g.deck.drain(1..).collect();
+        g.discard.extend(&moved);
+        g.start(Step::SupporterDraw { player: 2, n: 1 });
+        assert!(g.deck().is_empty());
+        assert_eq!(g.discard(), &moved[..]);
     }
 
     /// Sposta una copia della carta `kind` nei Sostenitori del giocatore 2.
@@ -700,6 +718,36 @@ pub(crate) mod tests {
             g.legal_actions(),
             vec![Action::Clearing(0), Action::Clearing(5), Action::Pass]
         );
+    }
+
+    #[test]
+    fn birdsong_cards_are_offered_between_revolt_and_spread() {
+        // "In Alba" vale per tutta l'Alba (Law 1.4.1 fissa solo "all'inizio di"): il gioco usa
+        // Pretesa reale fra la Rivolta e Diffondere la Simpatia (oracolo 6e0999a1)
+        let mut g = bare();
+        sympathy(&mut g, 4);
+        support(&mut g, "mouse_sword");
+        support(&mut g, "mouse_crossbow");
+        support(&mut g, "fox_anvil");
+        let claim = give(&mut g, 2, "bird_royalclaim");
+        g.players[2].hand.retain(|&c| c != claim);
+        g.players[2].crafted.push(claim);
+        g.current = 2;
+        g.start(Step::Birdsong);
+        assert_eq!(g.stack.last(), Some(&Step::BirdsongCards { player: 2 }));
+        g.apply(Action::Button(0)).unwrap();
+        assert_eq!(g.stack.last(), Some(&Step::AllianceRevolt { player: 2 }));
+        g.apply(Action::Pass).unwrap();
+        assert_eq!(g.stack.last(), Some(&Step::BirdsongCards { player: 2 }));
+        g.board[4].warriors[2] = 5;
+        let ruled = (0..g.board.len())
+            .filter(|&c| g.ruler(c) == Some(2))
+            .count();
+        assert!(ruled > 0);
+        let vp = g.vp(2);
+        g.apply(Action::Button(1)).unwrap();
+        assert_eq!(g.vp(2), vp + ruled as u32);
+        assert_eq!(g.stack.last(), Some(&Step::AllianceSpread { player: 2 }));
     }
 
     fn base(g: &mut GameState, clearing: usize, suit: Suit) {
@@ -1025,6 +1073,15 @@ pub(crate) mod tests {
         let favor = give(&mut g, 1, "fox_favorofthefoxes");
         assert!(g.favor(1, favor));
         g.refresh();
+        // Law 1.1.3: l'ordine delle radure non conta qui, si prende la prima
+        while let Pending::Decision {
+            question: Question::Clearing(options),
+            ..
+        } = g.pending()
+        {
+            let first = options[0];
+            g.apply(Action::Clearing(first)).unwrap();
+        }
         assert!(g.board()[7].buildings.is_empty() && g.board()[10].buildings.is_empty());
         assert_eq!(g.vp(1), vp + 2);
     }

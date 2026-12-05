@@ -144,6 +144,11 @@ impl ItemState {
     }
 }
 
+/// Posizione di un oggetto nell'elenco ordinato per tipo e stato (`slots`).
+pub(crate) fn slot_index(item: Item, state: ItemState) -> usize {
+    item as usize * STATE_COUNT + state.index()
+}
+
 /// Missione (Law 9.5.5): seme e i due oggetti da esaurire (`data/cards/quests.json`).
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Quest {
@@ -233,6 +238,32 @@ impl VagabondState {
                 0
             }
         })
+    }
+
+    /// Law 9.4.1: oggetti esausti dalla posizione `from` dell'elenco in poi. Nel Refresh l'ordine
+    /// non conta: si sceglie solo in avanti, così ogni insieme ha una sola sequenza.
+    pub(crate) fn refresh_slots(&self, from: usize) -> Vec<(Item, ItemState, u8)> {
+        self.exhausted_slots()
+            .into_iter()
+            .filter(|&(i, s, _)| slot_index(i, s) >= from)
+            .collect()
+    }
+
+    /// Fra `slots`, quelli da cui restano almeno `left` oggetti (compreso il primo scelto): si
+    /// scoprono sempre tanti oggetti quanti ne chiede il budget (Law 9.4.1).
+    pub(crate) fn refresh_choices(
+        slots: &[(Item, ItemState, u8)],
+        left: u8,
+    ) -> Vec<(Item, ItemState)> {
+        let mut after: u8 = slots.iter().map(|&(_, _, n)| n).sum();
+        let mut options = Vec::new();
+        for &(i, s, n) in slots {
+            if after >= left {
+                options.push((i, s));
+            }
+            after -= n;
+        }
+        options
     }
 
     /// Law 9.6.4: oggetti nella Satchel e nel Damaged box (non sui tracciati).
@@ -1090,6 +1121,12 @@ impl GameState {
 
     /// Law 9.5.9: esaurisce la F e prepara l'azione del personaggio.
     pub(crate) fn special_action(&mut self, player: usize) {
+        // Law V.8.2: il Falco esaurisce la F quando sceglie la radura (come nel gioco digitale),
+        // così a metà azione lo stato non coincide con quello di una Planata già fatta
+        if self.vagabond(player).character == Some(Character::Harrier) {
+            self.stack.push(Step::VagabondGlide { player });
+            return;
+        }
         let torch = self.vagabond_mut(player).exhaust(Item::Torch);
         match self.vagabond(player).character {
             Some(Character::Thief) => match self.steal_targets(player)[..] {
@@ -1101,14 +1138,13 @@ impl GameState {
                 _ => self.stack.push(Step::VagabondSteal { player }),
             },
             Some(Character::Tinker) => self.stack.push(Step::VagabondDayLabor { player }),
-            Some(Character::Harrier) => self.stack.push(Step::VagabondGlide { player }),
             Some(Character::Vagrant) => self.stack.push(Step::VagabondInstigate { player }),
             Some(Character::Scoundrel) => {
                 // Law V.6.2: la F esaurita resta nella radura per sempre
                 let c = self.pawn(player);
                 self.vagabond_mut(player).remove_item(Item::Torch, torch);
                 self.board[c].scorched = true;
-                self.remove_enemy_pieces(player, c);
+                self.remove_enemy_pieces(player, c, true);
             }
             Some(Character::Ranger) => {
                 // Law V.3.2: tre oggetti, o quanti sono danneggiati
@@ -1520,13 +1556,11 @@ mod tests {
             g.pending(),
             &Pending::Decision {
                 player: 2,
+                // Law 9.4.1: 5 da scoprire su 7, si parte da dove ne restano almeno 5
                 question: Question::Item(vec![
                     (Item::Boot, EXHAUSTED),
                     (Item::Crossbow, EXHAUSTED),
                     (Item::Hammer, EXHAUSTED),
-                    (Item::Sword, EXHAUSTED),
-                    (Item::Sword, DAMAGED_EXHAUSTED),
-                    (Item::Torch, EXHAUSTED),
                 ])
             }
         );
@@ -1535,11 +1569,11 @@ mod tests {
             Err(crate::state::EngineError::IllegalAction)
         );
         for (item, state) in [
-            (Item::Sword, DAMAGED_EXHAUSTED),
-            (Item::Hammer, EXHAUSTED),
-            (Item::Hammer, EXHAUSTED),
             (Item::Boot, EXHAUSTED),
             (Item::Crossbow, EXHAUSTED),
+            (Item::Hammer, EXHAUSTED),
+            (Item::Hammer, EXHAUSTED),
+            (Item::Sword, DAMAGED_EXHAUSTED),
         ] {
             g.apply(Action::Item(item, state)).unwrap();
         }
@@ -1560,18 +1594,56 @@ mod tests {
     }
 
     #[test]
+    fn refresh_asks_items_in_a_fixed_order() {
+        // Law 9.4.1: conta solo quali oggetti si scoprono; si chiedono nell'ordine dell'elenco
+        // (dopo la balestra non si torna allo stivale), così ogni scelta ha una sola sequenza.
+        // Un T scoperto: budget 5 su 6 esausti; dal martello ne resterebbero solo 4
+        let mut g = set_up(Character::Thief);
+        for item in [Item::Boot, Item::Torch, Item::Sword] {
+            set(&mut g, item, READY, 0);
+            set(&mut g, item, EXHAUSTED, 1);
+        }
+        set(&mut g, Item::Hammer, EXHAUSTED, 2);
+        set(&mut g, Item::Crossbow, EXHAUSTED, 1);
+        g.current = 2;
+        g.start(Step::Birdsong);
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 2,
+                question: Question::Item(vec![
+                    (Item::Boot, EXHAUSTED),
+                    (Item::Crossbow, EXHAUSTED)
+                ])
+            }
+        );
+        assert_eq!(
+            g.apply(Action::Item(Item::Hammer, EXHAUSTED)),
+            Err(crate::state::EngineError::IllegalAction)
+        );
+        // saltato lo stivale, restano esattamente 4 oggetti per il budget: si scoprono tutti
+        g.apply(Action::Item(Item::Crossbow, EXHAUSTED)).unwrap();
+        let v = g.vagabond(2);
+        assert_eq!(v.item_count(Item::Boot, EXHAUSTED), 1);
+        for item in [Item::Crossbow, Item::Sword, Item::Torch] {
+            assert_eq!(v.item_count(item, EXHAUSTED), 0);
+        }
+        assert_eq!(v.item_count(Item::Hammer, READY), 2);
+    }
+
+    #[test]
     fn teapots_flipped_while_refreshing_do_not_count() {
         // Law 9.4.1: nessun T scoperto all'inizio, quindi solo 3 oggetti anche se il primo è un T
         let mut g = set_up(Character::Thief);
         for item in [Item::Boot, Item::Torch, Item::Teapot, Item::Sword] {
             set(&mut g, item, READY, 0);
-            set(&mut g, item, EXHAUSTED, 1);
         }
+        set(&mut g, Item::Teapot, EXHAUSTED, 1);
+        set(&mut g, Item::Torch, EXHAUSTED, 3);
         g.current = 2;
         g.start(Step::Birdsong);
-        for item in [Item::Teapot, Item::Boot, Item::Sword] {
-            g.apply(Action::Item(item, EXHAUSTED)).unwrap();
-        }
+        g.apply(Action::Item(Item::Teapot, EXHAUSTED)).unwrap();
+        // poi due sole torce (budget 3), senza chiedere
         assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);
         assert!(matches!(
             g.pending(),
@@ -2383,15 +2455,195 @@ mod tests {
     }
 
     #[test]
+    fn a_favor_spares_the_coalition_partner() {
+        // Law G.8 e 9.2.8: il partner di coalizione non è un nemico, il Favore dell'Alleanza
+        // non danneggia il Vagabondo nella sua radura (Autunno, coniglio: 1, 3, 8, 11)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(2);
+        g.vagabond_mut(3).pawn = Some(3);
+        for c in [1, 3, 8, 11] {
+            g.board[c].warriors = [0; 5];
+            g.board[c].buildings.clear();
+            g.board[c].tokens.clear();
+        }
+        let favor = crate::testutil::card(&g, "bunny_favoroftherabbits");
+        assert!(g.favor(2, favor));
+        g.refresh();
+        assert!(!matches!(
+            g.pending(),
+            Pending::Decision {
+                player: 3,
+                question: Question::Item(_)
+            }
+        ));
+        assert_eq!(g.vagabond(3).item_count(Item::Boot, READY), 1);
+    }
+
+    #[test]
+    fn a_favor_damages_the_vagabond_after_emptying_every_clearing() {
+        // Law 1.5.4: prima si tolgono i pezzi, poi gli effetti; come nel gioco, il danno al
+        // Vagabondo (9.2.3) arriva a fine Favore anche se la sua radura si svuota per prima
+        // (Autunno, coniglio: 1, 3, 8, 11)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).pawn = Some(3);
+        g.board[1].warriors[1] = 2;
+        g.board[8].warriors[1] = 2;
+        let favor = crate::testutil::card(&g, "bunny_favoroftherabbits");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        g.apply(Action::Clearing(3)).unwrap();
+        assert!(matches!(
+            g.pending(),
+            Pending::Decision {
+                player: 0,
+                question: Question::Clearing(_)
+            }
+        ));
+        assert_eq!(g.vagabond(3).item_count(Item::Boot, READY), 1);
+        while let Pending::Decision {
+            player: 0,
+            question: Question::Clearing(options),
+        } = g.pending()
+        {
+            let first = options[0];
+            g.apply(Action::Clearing(first)).unwrap();
+        }
+        assert_eq!(g.board()[1].warriors[1], 0);
+        assert_eq!(g.board()[8].warriors[1], 0);
+        damages_three_items(&mut g);
+    }
+
+    #[test]
     fn a_revolt_in_the_vagabond_clearing_damages_three_items() {
         // Law 9.2.3 con 8.4.1.III (Autunno: 4 è topo)
         let mut g = with_the_alliance();
         g.vagabond_mut(3).pawn = Some(4);
+        // senza guerrieri della Marquise niente Ospedali da campo prima del danno
+        g.board[4].warriors[0] = 0;
         g.revolt(2, 4);
         g.refresh();
         damages_three_items(&mut g);
         // la pedina resta (9.2.2)
         assert_eq!(g.vagabond(3).pawn, Some(4));
+    }
+
+    #[test]
+    fn a_revolt_asks_field_hospitals_before_damaging_the_vagabond() {
+        // Law 1.1.3 e 1.5.4: effetti dopo la rimozione, nell'ordine del gioco: prima gli Ospedali
+        // da campo (6.2.3), poi il danno al Vagabondo (9.2.3), qualunque sia il seggio
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).pawn = Some(4);
+        g.board[4].warriors[0] = 2;
+        clear_hand(&mut g, 0);
+        let mouse = give(&mut g, 0, "mouse_sword");
+        g.revolt(2, 4);
+        g.refresh();
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 0,
+                question: Question::Card {
+                    cards: vec![mouse],
+                    optional: true,
+                },
+            }
+        );
+        g.apply(Action::Pass).unwrap();
+        damages_three_items(&mut g);
+    }
+
+    #[test]
+    fn a_revolt_spares_the_coalition_partner() {
+        // Law 8.4.1.III toglie i pezzi *nemici*; glossario "Enemy": non il partner di coalizione
+        // (9.2.8), quindi niente danno da Full Removal (9.2.2.I)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(2);
+        g.vagabond_mut(3).pawn = Some(4);
+        g.board[4].warriors[0] = 0;
+        g.revolt(2, 4);
+        assert!(!g
+            .stack
+            .iter()
+            .any(|s| matches!(s, Step::VagabondDamage { player: 3, .. })));
+    }
+
+    #[test]
+    fn the_partner_alliance_cannot_revolt_in_the_scorched_clearing() {
+        // Law V.6.2: la Terra bruciata lascia la Simpatia del partner, ma la Base non si piazza
+        // (Autunno: 4 è topo)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(2);
+        g.board[4].tokens.push(Token {
+            owner: 2,
+            kind: TokenKind::Sympathy,
+        });
+        for kind in ["mouse_sword", "mouse_crossbow"] {
+            let card = give(&mut g, 2, kind);
+            g.players[2].hand.retain(|&c| c != card);
+            g.alliance_mut(2).supporters.push(card);
+        }
+        assert!(g.revolt_options(2).contains(&4));
+        g.board[4].scorched = true;
+        assert!(!g.revolt_options(2).contains(&4));
+    }
+
+    #[test]
+    fn the_partner_marquise_places_nothing_in_the_scorched_clearing() {
+        // Law V.6.2: la Terra bruciata lascia i pezzi del partner (9.2.8), ma nella radura non si
+        // piazza più nulla: né legno, né guerrieri, né edifici (Autunno: 1 è coniglio, 2 spazi)
+        use crate::factions::marquise::Placement;
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(0);
+        g.board[1] = Default::default();
+        g.board[1].warriors[0] = 2;
+        g.board[1].tokens.push(Token {
+            owner: 0,
+            kind: TokenKind::Wood,
+        });
+        place_buildings(&mut g, 1, 0, BuildingKind::Sawmill, 1);
+        let rabbit = give(&mut g, 0, "bunny_roottea");
+        assert!(g.build_clearings(0).contains(&1));
+        assert!(g.overwork_clearings(0, rabbit).contains(&1));
+        place_buildings(&mut g, 1, 0, BuildingKind::Recruiter, 1);
+        g.board[1].scorched = true;
+        assert!(!g.build_clearings(0).contains(&1));
+        assert!(!g.overwork_clearings(0, rabbit).contains(&1));
+        for what in [Placement::Wood, Placement::Warrior] {
+            assert!(!g
+                .placement_options(0, what, &[0; MAX_CLEARINGS])
+                .contains(&1));
+            g.start_placement(0, what);
+        }
+        let c = &g.board()[1];
+        assert_eq!((c.tokens.len(), c.warriors[0]), (1, 2));
+    }
+
+    #[test]
+    fn no_field_hospitals_to_a_scorched_keep() {
+        // Law 6.2.3 e V.6.2: i guerrieri non si piazzano nel Mastio bruciato del partner
+        // (Autunno: Mastio in 11, 0 è volpe)
+        let mut g = with_the_alliance();
+        g.vagabond_mut(3).coalition = Some(0);
+        clear_hand(&mut g, 0);
+        let fox = give(&mut g, 0, "fox_anvil");
+        let hospital = Step::FieldHospital {
+            player: 0,
+            clearing: 0,
+            warriors: 1,
+        };
+        let asked = Pending::Decision {
+            player: 0,
+            question: Question::Card {
+                cards: vec![fox],
+                optional: true,
+            },
+        };
+        let mut open = g.clone();
+        open.start(hospital);
+        assert_eq!(open.pending(), &asked);
+        g.board[11].scorched = true;
+        g.start(hospital);
+        assert_ne!(g.pending(), &asked);
     }
 
     #[test]
@@ -2740,6 +2992,9 @@ mod tests {
                 question: Question::Clearing(others)
             }
         );
+        // come nel gioco la F si esaurisce con la scelta della radura (T4.7): a metà azione lo
+        // stato non sembra già planato
+        assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 0);
         g.apply(Action::Clearing(10)).unwrap();
         let v = g.vagabond(2);
         assert_eq!(v.pawn, Some(10));
@@ -2748,8 +3003,9 @@ mod tests {
 
     #[test]
     fn the_vagrant_instigates_and_scores_the_removed_pieces() {
-        // Law V.4.2: i punti per edifici e segnalini vanno al Vagrant, con l'Infamia; il Despota
-        // dell'attaccante segna lo stesso (7.8.4); nessuna nuova Ostilità
+        // Law V.4.2: i punti per edifici e segnalini vanno al Vagrant, con l'Infamia; li ha tolti
+        // lui, quindi il Despota dell'attaccante non segna il punto in più (7.8.4, deciso il
+        // 05/12/2026, come il gioco digitale in 80904c14); nessuna nuova Ostilità
         let mut g = set_up(Character::Vagrant);
         clear_hand(&mut g, 0);
         clear_hand(&mut g, 1);
@@ -2783,7 +3039,7 @@ mod tests {
         assert!(g.board()[3].buildings.is_empty());
         // segheria + Infamia per segheria e guerriero
         assert_eq!(g.players[2].vp, vp[2] + 3);
-        assert_eq!(g.players[1].vp, vp[1] + 1);
+        assert_eq!(g.players[1].vp, vp[1]);
         assert_eq!(g.players[0].vp, vp[0]);
         assert_eq!(g.vagabond(2).relationships[1], Relationship::Track(0));
         assert_eq!(g.vagabond(2).item_count(Item::Torch, EXHAUSTED), 1);

@@ -197,5 +197,5 @@ criterio "miglior seggio peggiore" su 100 partite è troppo rumoroso a 4 fazioni
 iterazione con 9 run in parallelo: ~9 / 12 / 14 s.
 
 **Decisione**: anche con 4 fazioni la rete resta condivisa, flag spenti. L'Eyrie (~40%) è la
-fazione su cui lavorare. Domanda aperta: con la Coalizione la ricompensa del piano non è a somma
-zero (+1/2 +1/2 −1/3 −1/3); l'alternativa è −1/(N−k) agli sconfitti, con k vincitori.
+fazione su cui lavorare. Con la Coalizione la ricompensa di questi run non era a somma zero (+1/2 +1/2 −1/3 −1/3):
+dal 03/12/2026 il −1 si divide fra gli N−k sconfitti (+1/2 +1/2 −1/2 −1/2), con k vincitori.

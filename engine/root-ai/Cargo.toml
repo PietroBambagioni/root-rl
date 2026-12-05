@@ -1,0 +1,9 @@
+[package]
+name = "root-ai"
+version = "0.1.0"
+edition = "2021"
+description = "Euristica IA tuber-canis portata in Rust sul motore root-engine"
+publish = false
+
+[dependencies]
+root-engine = { path = "../root-engine" }

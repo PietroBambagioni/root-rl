@@ -173,6 +173,8 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use crate::board::BuildingKind;
+    use crate::rules::effects::tests::craft_for;
+    use crate::rules::effects::BETTER_BURROW_BANK;
     use crate::state::{Action, Button, ChanceOutcome, GameState, Pending, Question, Step};
     use crate::testutil::{card, clear_hand, game, give, place_buildings};
 
@@ -278,6 +280,20 @@ mod tests {
         assert!(matches!(g.pending(), Pending::Decision { player: 0, .. }));
         g.board[7].warriors[0] = 1;
         pass_until(&mut g, 0);
+        assert_eq!(g.pending(), &Pending::GameOver { winners: vec![0] });
+    }
+
+    #[test]
+    fn dominance_wins_before_the_better_burrow_bank_choice() {
+        // Law 3.3.1.I e 1.1.3: Dominio e Banca della tana scattano entrambi a inizio Alba;
+        // l'ordine lo sceglie chi è di turno, e il gioco digitale fa vincere subito
+        let mut g = game(3);
+        craft_for(&mut g, 0, BETTER_BURROW_BANK);
+        g.players[0].dominance = Some(card(&g, "fox_dominance"));
+        for c in [0, 5, 7] {
+            g.board[c].warriors[0] = 1;
+        }
+        g.start(Step::BirdsongStart);
         assert_eq!(g.pending(), &Pending::GameOver { winners: vec![0] });
     }
 

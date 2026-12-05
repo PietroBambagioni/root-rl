@@ -514,7 +514,7 @@ impl GameState {
         let step = self.stack.last();
         let card = match step {
             Some(
-                Step::CraftPayAny { card, .. }
+                Step::CraftPay { card, .. }
                 | Step::OverworkClearing { card, .. }
                 | Step::DecreeAddColumn { card, .. }
                 | Step::SpendForDominance { target: card, .. },
@@ -555,7 +555,7 @@ impl GameState {
         let left = match step {
             Some(
                 Step::RemovePieces { left, .. }
-                | Step::CraftPayAny { left, .. }
+                | Step::CraftPay { left, .. }
                 | Step::MarquisePlace { left, .. }
                 | Step::MarquisePayWood { left, .. }
                 | Step::FieldHospital { warriors: left, .. }
@@ -824,7 +824,7 @@ mod tests {
     fn top_step(g: &GameState) -> Option<Step> {
         let mut step = *g.stack.last()?;
         let kind = |c: crate::cards::CardId| g.cards.cards[usize::from(c)].kind_index;
-        if let Step::CraftPayAny { card, .. }
+        if let Step::CraftPay { card, .. }
         | Step::OverworkClearing { card, .. }
         | Step::DecreeAddColumn { card, .. }
         | Step::SpendForDominance { target: card, .. } = &mut step

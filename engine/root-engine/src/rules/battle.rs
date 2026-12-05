@@ -303,13 +303,20 @@ impl GameState {
                 c.tokens.remove(i);
             }
         }
+        // Law 4.3.6: chi subisce sceglie l'ordine dei propri pezzi; fra pezzi di crafting
+        // uguali toglie prima uno già attivato nel turno (Law 4.1.1), che non gli serve più
+        if piece == self.players[taker].faction.crafting_piece() {
+            let used = &mut self.board[clearing].crafters_used[taker];
+            *used = used.saturating_sub(1);
+        }
         self.piece_removed(dealer, taker, clearing, piece);
         self.score(dealer, 1);
     }
 
     /// Come `remove_piece`, in battaglia, con l'Infamia (Law 9.2.9.IIIa). Law 7.8.4: il
     /// Despota segna un punto in più, una volta per battaglia. Law V.4.2: in una battaglia
-    /// istigata il pezzo lo toglie il Vagrant (punti, Oltraggio, Infamia).
+    /// istigata il pezzo lo toglie il Vagrant (punti, Oltraggio, Infamia), quindi niente punto
+    /// del Despota.
     pub(crate) fn battle_remove_piece(
         &mut self,
         dealer: usize,
@@ -319,7 +326,10 @@ impl GameState {
     ) {
         let remover = self.turn_state.instigator.unwrap_or(dealer);
         self.remove_piece(remover, taker, clearing, piece);
-        if self.leader(dealer) == Some(Leader::Despot) && !self.turn_state.despot_scored {
+        if remover == dealer
+            && self.leader(dealer) == Some(Leader::Despot)
+            && !self.turn_state.despot_scored
+        {
             self.turn_state.despot_scored = true;
             self.score(dealer, 1);
         }

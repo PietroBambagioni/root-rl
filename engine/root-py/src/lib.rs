@@ -6,13 +6,24 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use root_ai::search::{rollout_values, RolloutConfig};
+use root_ai::{agreement::replay_agreement, AiDifficulty, TuberAi as RustTuberAi};
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
-    Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS, MAX_NODES,
+    OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS,
+    MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
     PyValueError::new_err(format!("{e:?}"))
+}
+
+fn parse_difficulty(level: &str) -> PyResult<AiDifficulty> {
+    AiDifficulty::parse(level).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "livello IA sconosciuto: {level} (attesi: easy, medium, hard)"
+        ))
+    })
 }
 
 #[pyclass(module = "root_rs")]
@@ -205,6 +216,88 @@ impl Game {
     fn __copy__(&self) -> Self {
         Clone::clone(self)
     }
+
+    /// Indice d'azione scelto dall'euristica `tuber-canis` (stateless; per mantenere il piano di
+    /// turno usa `root_rs.TuberAi`).
+    #[pyo3(signature = (level = "hard", seed = 0))]
+    fn ai_action(&self, level: &str, seed: u64) -> PyResult<Option<usize>> {
+        let diff = parse_difficulty(level)?;
+        let mut ai = RustTuberAi::new(diff, seed);
+        Ok(ai.choose_action_index(&self.g))
+    }
+
+    /// Ricerca al tavolo (T4.5): quota di vittoria media di chi decide per ogni indice in
+    /// `candidates`, su `rollouts` mondi compatibili con quello che sa, giocati fino in fondo da
+    /// `tuber-canis` di livello `level`. Senza GIL: i thread girano in parallelo.
+    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000))]
+    #[allow(clippy::too_many_arguments)]
+    fn rollout_values(
+        &self,
+        py: Python<'_>,
+        candidates: Vec<usize>,
+        rollouts: usize,
+        level: &str,
+        seed: u64,
+        threads: usize,
+        max_steps: usize,
+    ) -> PyResult<Vec<f64>> {
+        let cfg = RolloutConfig {
+            rollouts,
+            difficulty: parse_difficulty(level)?,
+            seed,
+            max_steps,
+            threads,
+        };
+        py.allow_threads(|| rollout_values(&self.g, &candidates, cfg))
+            .map_err(PyValueError::new_err)
+    }
+}
+
+/// Agente euristico `tuber-canis` (Easy / Medium / Hard) con stato per-turno e RNG deterministico.
+/// Chiamabile anche come `bot(game, rng) -> int`, compatibile con `rl/arena.py` e `rl/ppo.py`.
+#[pyclass(module = "root_rs")]
+#[derive(Clone)]
+struct TuberAi {
+    inner: RustTuberAi,
+}
+
+#[pymethods]
+impl TuberAi {
+    #[new]
+    #[pyo3(signature = (level = "hard", seed = 0))]
+    fn new(level: &str, seed: u64) -> PyResult<Self> {
+        let diff = parse_difficulty(level)?;
+        Ok(Self {
+            inner: RustTuberAi::new(diff, seed),
+        })
+    }
+
+    #[getter]
+    fn level(&self) -> &'static str {
+        match self.inner.difficulty() {
+            AiDifficulty::Easy => "easy",
+            AiDifficulty::Medium => "medium",
+            AiDifficulty::Hard => "hard",
+        }
+    }
+
+    /// Azzera la cache di turno (da chiamare se si riusa la stessa istanza su una nuova partita).
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    /// Restituisce l'indice d'azione legale per la decisione pendente, o None se chance/fine partita.
+    fn choose_action(&mut self, game: &Game) -> Option<usize> {
+        self.inner.choose_action_index(&game.g)
+    }
+
+    /// Interfaccia `Bot = (game, rng?) -> int` per `rl/arena.py` e `rl/ppo.py`.
+    #[pyo3(signature = (game, _rng = None))]
+    fn __call__(&mut self, game: &Game, _rng: Option<&Bound<'_, PyAny>>) -> PyResult<usize> {
+        self.inner
+            .choose_action_index(&game.g)
+            .ok_or_else(|| PyValueError::new_err("nessuna decisione pendente per TuberAi"))
+    }
 }
 
 impl Game {
@@ -258,9 +351,107 @@ fn replay_samples<'py>(
     ))
 }
 
+/// Concordanza di `TuberAi` con le mosse del gioco lungo un replay (T4.8): una riga
+/// `(giocatore, fazione, passo, scelte legali, stessa mossa)` per decisione non forzata.
+#[pyfunction]
+#[pyo3(signature = (replay_json, map_json, cards_json, level = "hard", seed = 0))]
+#[allow(clippy::type_complexity)]
+fn replay_ai_agreement(
+    py: Python<'_>,
+    replay_json: &str,
+    map_json: &str,
+    cards_json: &str,
+    level: &str,
+    seed: u64,
+) -> PyResult<Vec<(usize, String, String, usize, bool)>> {
+    let diff = parse_difficulty(level)?;
+    let rows = py
+        .allow_threads(|| replay_agreement(replay_json, map_json, cards_json, diff, seed))
+        .map_err(PyValueError::new_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.player, r.faction, r.step, r.legal, r.agree))
+        .collect())
+}
+
+/// Specchio incrementale del motore contro una partita live del gioco digitale (T4.7).
+#[pyclass(module = "root_rs")]
+struct OracleMirror {
+    inner: CoreOracleMirror,
+}
+
+#[pymethods]
+impl OracleMirror {
+    #[new]
+    #[pyo3(signature = (map_json, cards_json, factions, suits, deck, quests = None, ruin_items = None))]
+    fn new(
+        map_json: &str,
+        cards_json: &str,
+        factions: Vec<String>,
+        suits: Vec<String>,
+        deck: Vec<String>,
+        quests: Option<Vec<String>>,
+        ruin_items: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        let inner = CoreOracleMirror::new(
+            map_json, cards_json, &factions, &suits, deck, quests, ruin_items,
+        )
+        .map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
+    #[pyo3(signature = (quests = None, ruin_items = None))]
+    fn set_vagabond_setup(
+        &mut self,
+        quests: Option<Vec<String>>,
+        ruin_items: Option<Vec<String>>,
+    ) -> PyResult<()> {
+        self.inner
+            .set_vagabond_setup(quests, ruin_items)
+            .map_err(PyValueError::new_err)
+    }
+
+    #[pyo3(signature = (projection_json, new_dice = Vec::new(), new_refills = Vec::new(), drawn_after_refill = Vec::new()))]
+    fn sync(
+        &mut self,
+        py: Python<'_>,
+        projection_json: &str,
+        new_dice: Vec<[u8; 2]>,
+        new_refills: Vec<Vec<String>>,
+        drawn_after_refill: Vec<String>,
+    ) -> PyResult<usize> {
+        py.allow_threads(|| {
+            self.inner
+                .sync_json(projection_json, new_dice, new_refills, drawn_after_refill)
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    #[pyo3(signature = (decider = None))]
+    fn state(&self, decider: Option<usize>) -> Option<Game> {
+        self.inner.state(decider).map(|g| Game { g })
+    }
+
+    fn candidate_deciders(&self) -> Vec<Option<usize>> {
+        self.inner.candidate_deciders()
+    }
+
+    fn adjust_vp(&mut self, player: usize, delta: i32) {
+        self.inner.adjust_vp(player, delta);
+    }
+
+    #[getter]
+    fn vp_adjustments(&self) -> usize {
+        self.inner.vp_adjustments()
+    }
+}
+
 #[pymodule]
 fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
+    m.add_class::<OracleMirror>()?;
+    m.add_class::<TuberAi>()?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
+    m.add_function(wrap_pyfunction!(replay_ai_agreement, m)?)?;
     Ok(())
 }

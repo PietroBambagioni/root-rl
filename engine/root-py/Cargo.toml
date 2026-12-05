@@ -10,6 +10,7 @@ name = "root_rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+root-ai = { path = "../root-ai" }
 root-engine = { path = "../root-engine" }
 pyo3 = { version = "0.23", features = ["extension-module"] }
 numpy = "0.23"

@@ -11,19 +11,19 @@ const WARRIORS: usize = 25;
 const WOOD: usize = 8;
 /// Bonus di pesca del tracciato dei reclutatori (scheda della fazione, dati del gioco):
 /// lo spazio i si scopre quando ci sono più di i reclutatori sulla mappa.
-const RECRUITER_DRAW: [u8; 6] = [0, 0, 1, 0, 1, 0];
+pub(crate) const RECRUITER_DRAW: [u8; 6] = [0, 0, 1, 0, 1, 0];
 /// Tracciati degli edifici (Law 6.5.4.II–III, scheda della fazione; valori dai dati del gioco).
 /// L'indice è il numero di edifici di quel tipo già sulla mappa.
-const BUILD_COST: [u8; 6] = [0, 1, 2, 3, 3, 4];
-const SAWMILL_VP: [u8; 6] = [0, 1, 2, 3, 4, 5];
-const WORKSHOP_VP: [u8; 6] = [0, 2, 2, 3, 4, 5];
-const RECRUITER_VP: [u8; 6] = [0, 1, 2, 3, 3, 4];
+pub(crate) const BUILD_COST: [u8; 6] = [0, 1, 2, 3, 3, 4];
+pub(crate) const SAWMILL_VP: [u8; 6] = [0, 1, 2, 3, 4, 5];
+pub(crate) const WORKSHOP_VP: [u8; 6] = [0, 2, 2, 3, 4, 5];
+pub(crate) const RECRUITER_VP: [u8; 6] = [0, 1, 2, 3, 3, 4];
 /// Edifici iniziali, nell'ordine dei bottoni del gioco.
 const BUILDING_KINDS: [BuildingKind; 3] = STARTING_BUILDINGS;
 
 /// Cosa piazza `Step::MarquisePlace`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Placement {
+pub enum Placement {
     /// Law 6.4: un legno per segheria.
     Wood,
     /// Law 6.5.3: un guerriero per reclutatore.
@@ -89,7 +89,7 @@ impl GameState {
     }
 
     /// Law 1.5.3: i pezzi sono limitati; la riserva è quello che non è sulla mappa.
-    fn supply(&self, player: usize, what: Placement) -> usize {
+    pub(crate) fn supply(&self, player: usize, what: Placement) -> usize {
         let on_map: usize = match what {
             Placement::Wood => self
                 .board
@@ -128,13 +128,20 @@ impl GameState {
     }
 
     /// Un pezzo per segheria o reclutatore. Se la riserva basta si piazzano tutti; altrimenti
-    /// il giocatore sceglie dove mettere quelli che ci sono.
+    /// il giocatore sceglie dove mettere quelli che ci sono. Law V.6.2: niente nella Terra
+    /// bruciata, dove possono restare gli edifici del partner di coalizione.
     pub(crate) fn start_placement(&mut self, player: usize, what: Placement) {
         let kind = Self::source_kind(what);
-        let needed = self.buildings_on_map(player, kind);
+        let placeable: Vec<usize> = (0..self.board.len())
+            .filter(|&c| self.can_place(player, c))
+            .collect();
+        let needed: usize = placeable
+            .iter()
+            .map(|&c| usize::from(self.buildings_in(player, kind, c)))
+            .sum();
         let supply = self.supply(player, what);
         if supply >= needed {
-            for c in 0..self.board.len() {
+            for c in placeable {
                 for _ in 0..self.buildings_in(player, kind, c) {
                     self.place_one(player, what, c);
                 }
@@ -159,6 +166,7 @@ impl GameState {
         let kind = Self::source_kind(what);
         (0..self.board.len())
             .filter(|&c| self.buildings_in(player, kind, c) > placed[c])
+            .filter(|&c| self.can_place(player, c))
             .collect()
     }
 
@@ -206,7 +214,7 @@ impl GameState {
         buttons
     }
 
-    fn wood_in(&self, player: usize, clearing: usize) -> u8 {
+    pub(crate) fn wood_in(&self, player: usize, clearing: usize) -> u8 {
         self.board[clearing]
             .tokens
             .iter()
@@ -215,7 +223,7 @@ impl GameState {
     }
 
     /// Law 6.5.4.II: la radura scelta e quelle collegate attraverso radure governate.
-    fn ruled_component(&self, player: usize, start: usize) -> Vec<usize> {
+    pub(crate) fn ruled_component(&self, player: usize, start: usize) -> Vec<usize> {
         let mut seen = vec![false; self.board.len()];
         let mut todo = vec![start];
         seen[start] = true;
@@ -259,6 +267,8 @@ impl GameState {
     pub(crate) fn build_clearings(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
             .filter(|&c| self.ruler(c) == Some(player) && self.free_slots(c) > 0)
+            // Law V.6.2: niente edifici nella Terra bruciata
+            .filter(|&c| self.can_place(player, c))
             .filter(|&c| !self.buildable_kinds(player, c).is_empty())
             .collect()
     }
@@ -355,6 +365,8 @@ impl GameState {
         (0..self.board.len())
             .filter(|&c| self.buildings_in(player, BuildingKind::Sawmill, c) > 0)
             .filter(|&c| suit == Suit::Bird || self.map.clearings[c].suit == Some(suit))
+            // Law V.6.2: niente legno nella Terra bruciata
+            .filter(|&c| self.can_place(player, c))
             .collect()
     }
 
@@ -689,6 +701,13 @@ mod tests {
         assert!(pieces_in_5 > 0);
         assert!(g.favor(1, favor));
         g.refresh();
+        // Law 1.1.3: l'ordine delle radure lo sceglie chi gioca il Favore
+        let order = |options: Vec<usize>| Pending::Decision {
+            player: 1,
+            question: Question::Clearing(options),
+        };
+        assert_eq!(g.pending(), &order(vec![0, 5, 10]));
+        g.apply(Action::Clearing(0)).unwrap();
         let hospital = Pending::Decision {
             player: 0,
             question: Question::Card {
@@ -701,6 +720,8 @@ mod tests {
         assert_eq!(g.board()[5].warriors[0], 2);
         assert_eq!(g.vp(1), 0);
         g.apply(Action::Pass).unwrap();
+        assert_eq!(g.pending(), &order(vec![5, 10]));
+        g.apply(Action::Clearing(5)).unwrap();
         assert_eq!(g.pending(), &hospital);
         assert_eq!(g.board()[5].warriors[0], 0);
         assert!(g.board()[5].buildings.is_empty() && g.board()[5].tokens.is_empty());
@@ -850,6 +871,8 @@ mod tests {
         g.refresh();
         press(&mut g, Button::Craft);
         g.apply(Action::Card(anvil)).unwrap();
+        // Law 4.1.1: due radure volpe, l'officina la sceglie la Marquise
+        g.apply(Action::Clearing(0)).unwrap();
         assert!(!buttons(&g).contains(&Button::Craft));
         give(&mut g, 0, "mouse_crossbow");
         g.refresh();
