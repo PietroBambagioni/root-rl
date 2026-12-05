@@ -544,3 +544,39 @@ def test_destroying_one_of_two_workshops_removes_the_used_one():
     root_rs.replay_samples(
         json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
     )
+
+
+DOMINANCE_TURMOIL_LOG = BRIDGE_LOGS / "b2a70b15-0612-44a0-8fbd-c3c60c5658c7.jsonl"
+
+
+@pytest.mark.skipif(not DOMINANCE_TURMOIL_LOG.exists(), reason="log solo in locale")
+def test_the_points_of_an_active_dominance_are_not_compared():
+    # Law 3.3.1: l'Eyrie ha attivato il Dominio e tolto il segnalino dal tracciato; il gioco
+    # tiene comunque un numero di punti e lo cala nel Tumulto (14 -> 12 al seq 8154)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(DOMINANCE_TURMOIL_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
+
+
+DOMINANCE_BEFORE_BURROW_BANK_LOG = BRIDGE_LOGS / "61c82d21-f999-44f8-9ab7-d507b499993d.jsonl"
+
+
+@pytest.mark.skipif(not DOMINANCE_BEFORE_BURROW_BANK_LOG.exists(), reason="log solo in locale")
+def test_dominance_wins_before_the_better_burrow_bank_choice():
+    # Law 3.3.1.I e 1.1.3: l'Eyrie ha la Banca della tana e il Dominio topo con le radure 0, 1
+    # e 7; il gioco la fa vincere a inizio Alba senza chiedere chi pesca (seq 6931)
+    import json
+
+    import root_rs
+
+    data = Path(__file__).resolve().parent.parent / "data"
+    r = convert(DOMINANCE_BEFORE_BURROW_BANK_LOG)
+    root_rs.replay_samples(
+        json.dumps(r), (data / "maps/fall.json").read_text(), (data / "cards/base.json").read_text(), True
+    )

@@ -413,16 +413,28 @@ fn crafters_distance(a: &Projection, b: &Projection) -> u32 {
         .sum()
 }
 
+/// Punti da confrontare. Law 3.3.1: chi ha un Dominio attivo ha tolto il segnalino dal
+/// tracciato, quindi i suoi punti non contano (il gioco tiene un numero e lo cala nel Tumulto).
+fn scored_vp(p: &Projection) -> Vec<u32> {
+    p.vp.iter()
+        .enumerate()
+        .map(|(i, &vp)| match p.dominance.get(i) {
+            Some(Some(_)) => 0,
+            _ => vp,
+        })
+        .collect()
+}
+
 /// Quanto dista una proiezione dall'altra: guida la ricerca (0 = uguali).
 fn distance(a: &Projection, b: &Projection) -> u32 {
     let lists = |x: &[Vec<String>], y: &[Vec<String>]| -> u32 {
         x.iter().zip(y).map(|(p, q)| multiset_distance(p, q)).sum()
     };
-    let mut d =
-        a.vp.iter()
-            .zip(&b.vp)
-            .map(|(x, y)| x.abs_diff(*y))
-            .sum::<u32>();
+    let mut d = scored_vp(a)
+        .iter()
+        .zip(&scored_vp(b))
+        .map(|(x, y)| x.abs_diff(*y))
+        .sum::<u32>();
     d += lists(&a.hands, &b.hands);
     for (x, y) in a.board.iter().zip(&b.board) {
         d += x
@@ -498,7 +510,12 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
             }
         };
     }
-    field!(vp);
+    if scored_vp(engine) != scored_vp(oracle) {
+        out.push(format!(
+            "vp: motore {:?} / oracolo {:?}",
+            engine.vp, oracle.vp
+        ));
+    }
     field!(hands);
     for (i, (x, y)) in engine.board.iter().zip(&oracle.board).enumerate() {
         if x != y {
@@ -1539,6 +1556,22 @@ mod tests {
         let mut other = p.clone();
         other.crafters_used[1] = [0, 0, 2];
         assert_ne!(crafters_distance(&p, &other), 0);
+    }
+
+    #[test]
+    fn the_points_of_an_active_dominance_are_not_compared() {
+        // Law 3.3.1: chi attiva un Dominio toglie il segnalino dal tracciato; il gioco tiene
+        // comunque un numero e lo cala nel Tumulto (oracolo b55699f2)
+        use crate::testutil::game;
+        let mut p = game(2).project();
+        let mut other = p.clone();
+        other.vp[0] += 4;
+        assert_ne!(distance(&p, &other), 0);
+        assert!(describe(&p, &other).contains("vp:"));
+        p.dominance[0] = Some("bunny_dominance".into());
+        other.dominance[0] = Some("bunny_dominance".into());
+        assert_eq!(distance(&p, &other), 0);
+        assert!(!describe(&p, &other).contains("vp:"));
     }
 
     #[test]

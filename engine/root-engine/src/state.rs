@@ -3141,7 +3141,14 @@ impl GameState {
                 }
                 Step::BirdsongStart => {
                     self.stack.pop();
-                    self.birdsong_start(self.current);
+                    // Law 3.3.1: il Dominio si controlla all'inizio dell'Alba. Law 1.1.3: con
+                    // gli altri effetti "a inizio Alba" l'ordine lo sceglie chi è di turno, e
+                    // vincere prima non gli toglie nulla (come nel gioco digitale)
+                    if self.dominance_win(self.current) {
+                        self.winner = Some(self.current);
+                    } else {
+                        self.birdsong_start(self.current);
+                    }
                 }
                 Step::DaylightStart => {
                     self.stack.pop();
@@ -3192,10 +3199,6 @@ impl GameState {
                 }
                 Step::Birdsong => {
                     self.stack.pop();
-                    // Law 3.3.1: il Dominio si controlla all'inizio dell'Alba
-                    if self.dominance_win(self.current) {
-                        self.winner = Some(self.current);
-                    }
                     let player = self.current;
                     // le abilità dell'Alba si offrono anche dopo i passi di fazione
                     self.stack.push(Step::BirdsongCards { player });
