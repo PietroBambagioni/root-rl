@@ -136,14 +136,23 @@ pub fn choose_discard_supporter(
 
 // --- Giorno (`WoodlandAllianceDaylightEvaluator`) ---
 
-/// Priorità sequenziale rigorosa: Craft -> Train -> Mobilize -> altre abilità Giorno -> EndDaylight.
+/// Priorità sequenziale allineata ai log del gioco: Train -> Craft -> Mobilize -> altre abilità -> EndDaylight.
 pub fn choose_daylight_button(
     state: &GameState,
     player: usize,
     buttons: &[Button],
     c: &AiConstants,
 ) -> Action {
-    // 1. Craft
+    // 1. Train (solo se officers < bases + 2)
+    if let Some(idx) = buttons.iter().position(|&b| b == Button::Train) {
+        let bases = state.alliance_bases_count(player);
+        let officers = usize::from(state.officers(player));
+        if officers < bases + 2 {
+            return Action::Button(idx);
+        }
+    }
+
+    // 2. Craft
     if let Some(idx) = buttons.iter().position(|&b| b == Button::Craft) {
         let best_craft = state
             .craftable_cards(player)
@@ -151,15 +160,6 @@ pub fn choose_daylight_button(
             .map(|cid| cards::get_craft_score(state, player, cid, c))
             .fold(0.0f32, f32::max);
         if best_craft > 0.0 {
-            return Action::Button(idx);
-        }
-    }
-
-    // 2. Train (solo se officers < bases + 2)
-    if let Some(idx) = buttons.iter().position(|&b| b == Button::Train) {
-        let bases = state.alliance_bases_count(player);
-        let officers = usize::from(state.officers(player));
-        if officers < bases + 2 {
             return Action::Button(idx);
         }
     }
@@ -207,7 +207,7 @@ fn should_mobilize(state: &GameState, player: usize, c: &AiConstants) -> bool {
             .min()
             .unwrap_or(100);
         let projected_hand = hand.len() + state.alliance_draw_count(player);
-        min_val <= c.low_card_value_threshold || projected_hand > 5
+        min_val < 90 || projected_hand > 5 || state.supporters(player).len() < 4
     }
 }
 
@@ -449,35 +449,19 @@ pub fn choose_evening_button(
                 }
             }
             Button::Move => {
-                let mut min_double_threat = i32::MAX;
                 let mut has_good_move = false;
                 for cl in state.move_origins_for(player) {
-                    let is_base = has_base_in(state, player, cl);
-                    if is_base {
-                        min_double_threat =
-                            min_double_threat.min(2 * threat_level(state, player, cl, -1));
-                    }
-                    let has_excess = i32::from(state.board()[cl].warriors[player])
-                        > c.woodland_base_min_defenders;
-                    if (!is_base || has_excess)
-                        && state
-                            .move_destinations_from(player, cl)
-                            .into_iter()
-                            .any(|dest| {
-                                is_valuable_move(state, player, cl, dest, c)
-                                    && !is_protected_keep(state, player, cl, dest)
-                            })
+                    if state
+                        .move_destinations_from(player, cl)
+                        .into_iter()
+                        .any(|dest| is_valuable_move(state, player, cl, dest, c))
                     {
                         has_good_move = true;
+                        break;
                     }
                 }
                 if has_good_move {
-                    let threat_pen = if min_double_threat == i32::MAX {
-                        0
-                    } else {
-                        min_double_threat
-                    };
-                    (20 - threat_pen).max(0)
+                    30
                 } else {
                     0
                 }
@@ -498,7 +482,11 @@ pub fn choose_evening_button(
         return Action::Button(end_idx);
     }
 
-    let chosen = profile::weighted_random(&weighted, rng).unwrap_or(weighted[0].0);
+    profile::shuffle(rng, &mut weighted);
+    let chosen = weighted
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(idx, _)| idx);
     Action::Button(chosen)
 }
 

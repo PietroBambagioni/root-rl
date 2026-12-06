@@ -10,6 +10,7 @@ import pytest
 import root_rs
 
 from rl.oracle_bridge import (
+    MAX_FAILED_SYNCS_PER_REPLY,
     SKIP_SYNC_PROMPTS,
     OracleSession,
     plan_rust_actions,
@@ -655,6 +656,83 @@ def test_eval_oracle_shards_mix_factions_across_bottles() -> None:
     assert shards == eo.shard_jobs(jobs, 4, seed=0)
 
 
+def _game_results_message(game_id: str) -> dict[str, Any]:
+    results = [
+        {"faction": "Vagabond", "didWin": True, "coalitionFaction": "EyrieDynasties", "score": 18},
+        {"faction": "EyrieDynasties", "didWin": True, "coalitionFaction": "Invalid", "score": 30},
+        {"faction": "MarquiseDeCat", "didWin": False, "coalitionFaction": "Invalid", "score": 22},
+    ]
+    inner = {"name": "GameResults", "value": {"gameID": game_id, "actionLog": [], "results": results}}
+    return {"name": "SequenceMessage", "value": {"msg": inner}}
+
+
+def test_session_keeps_the_game_results_of_its_game() -> None:
+    s, root = _base_state()
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root, session.game_id = s, root, "g1"
+    session.feed_message(_game_results_message("g2"))
+    assert session.game_results == {}
+    session.feed_message(_game_results_message("g1"))
+    assert session.game_results["Vagabond"]["didWin"] is True
+    assert session.game_results["MarquiseDeCat"]["didWin"] is False
+
+
+def test_eval_oracle_did_win_counts_the_coalition_wins() -> None:
+    # Law 9.2.8: il Vagabondo in Coalizione vince con il partner, ma `won` guarda solo il vincitore
+    eo = _eval_oracle()
+    results = {"Vagabond": {"didWin": True}, "EyrieDynasties": {"didWin": True}}
+    assert eo.did_win(results, "Vagabond", won=False) is True
+    # senza il messaggio del gioco, o senza la fazione, resta `won`
+    assert eo.did_win(results, "MarquiseDeCat", won=False) is False
+    assert eo.did_win({}, "Vagabond", won=True) is True
+
+
+def test_eval_oracle_summary_reports_did_win_next_to_won() -> None:
+    eo = _eval_oracle()
+    base = {"level": "hard", "stalled": False, "seconds": 1.0, "decisions": 10, "policy_matches": 10,
+            "fallbacks": 0, "replay_ok": True, "replay_truncated": False, "replay_error": None}
+    rows = [
+        {**base, "faction": "Vagabond", "seat": 0, "seed": 1, "winner": "Eyrie", "won": False, "did_win": True},
+        {**base, "faction": "Eyrie", "seat": 1, "seed": 2, "winner": "Eyrie", "won": True, "did_win": True},
+        # righe dei run di prima, senza `did_win`: vale `won`
+        {**base, "faction": "Marquise", "seat": 2, "seed": 3, "winner": "Marquise", "won": True},
+        {**base, "faction": "Alliance", "seat": 3, "seed": 4, "winner": "Eyrie", "won": False},
+    ]
+    summary = eo.summarize_results(rows, "ckpt.pt", ["hard"])
+    info = summary["levels"]["hard"]
+    assert (info["wins"], info["did_wins"], info["did_win_rate"]) == (2, 3, 0.75)
+    assert info["did_win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(3, 4)]
+    vagabond = info["by_faction"]["Vagabond"]
+    assert (vagabond["wins"], vagabond["did_wins"], vagabond["did_win_rate"]) == (0, 1, 1.0)
+    assert (summary["total_wins"], summary["total_did_wins"]) == (2, 3)
+    assert (summary["win_rate"], summary["did_win_rate"]) == (0.5, 0.75)
+    assert "didWin" in eo.format_markdown_table(summary)
+    summary["checkpoints_by_faction"] = {"Marquise": "a.pt", "Eyrie": "b.pt", "Alliance": "a.pt", "Vagabond": "c.pt"}
+    doc = eo.render_html(summary, rows)
+    assert "WIN (coal.)" in doc and "c.pt" in doc
+
+
+def test_eval_oracle_plays_only_the_chosen_factions_on_the_full_plan_seeds() -> None:
+    eo = _eval_oracle()
+    jobs = eo.build_jobs(["easy", "hard"], 16, [Path("a.json")], seed=100)
+    some = eo.filter_factions(jobs, "vagabond, Alliance")
+    assert {j["faction"] for j in some} == {"Vagabond", "WoodlandAlliance"}
+    # stessi job (e seed) del piano completo: restano appaiabili con un benchmark su tutte le fazioni
+    assert len(some) == 16 and all(j in jobs for j in some)
+    assert eo.filter_factions(jobs, "") == jobs
+    with pytest.raises(ValueError):
+        eo.filter_factions(jobs, "lizards")
+    # la media per fazione conta solo le fazioni giocate
+    rows = [
+        {"level": "easy", "faction": "Vagabond", "seat": 0, "seed": i, "winner": "Vagabond", "won": i < 1,
+         "stalled": False, "seconds": 1.0, "decisions": 1, "policy_matches": 1, "fallbacks": 0,
+         "replay_ok": True, "replay_truncated": False, "replay_error": None}
+        for i in range(4)
+    ]
+    info = eo.summarize_results(rows, "ckpt.pt", ["easy"])["levels"]["easy"]
+    assert info["mean_faction_win_rate"] == 0.25
+
+
 def test_eval_oracle_restarts_hung_bottle_and_records_the_game_as_stalled() -> None:
     """Una bottle bloccata non deve far perdere i job rimasti: la partita in corso resta nel
     denominatore come stallo e la bottle riparte con gli altri job."""
@@ -815,6 +893,47 @@ def test_session_continues_the_plan_while_the_mirror_stands_still() -> None:
     assert (session.decisions, session.policy_matches, session.fallbacks) == (3, 3, 0)
 
 
+@dataclass
+class FlakyMirror:
+    """Specchio finto: le prime `fails` sincronizzazioni falliscono."""
+
+    fails: int
+    calls: int = 0
+
+    def state(self, decider: int | None = None) -> ScriptedGame:
+        return ScriptedGame([], [], seat=0)
+
+    def sync(self, projection_json: str, dice: Any, refills: Any, drawn: Any) -> int:
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise ValueError("divergenza")
+        return 1
+
+
+def test_session_keeps_syncing_after_mirror_errors_but_bounds_them_between_replies() -> None:
+    # T4.9 (da T4.7): dopo un errore lo specchio passa allo stato più vicino e può riagganciarsi
+    # più avanti, quindi la sessione non smette di sincronizzare (prima si arrendeva per il resto
+    # della partita dopo 6 errori di fila). La mod però manda i checkpoint senza aspettare e aspetta
+    # la risposta a una richiesta al massimo 30 s: fra due risposte le sync fallite sono limitate
+    limit = MAX_FAILED_SYNCS_PER_REPLY
+    s, root = _base_state()
+    mirror = FlakyMirror(fails=3 * limit)
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root, session.mirror = s, root, mirror
+    steps = iter(range(1000))
+    session._current_projection = lambda: {"step": next(steps)}  # type: ignore[method-assign]
+    calls = []
+    for _ in range(3):
+        for _ in range(10):
+            session.sync_to_current()
+        calls.append(mirror.calls)
+        # la decisione sincronizza sempre, e la sua sync conta per l'attesa della risposta
+        session.decide(_move_number_request(), seat=1)
+    assert calls == [limit, 2 * limit, 3 * limit]
+    # finiti gli errori, la sync dell'ultima decisione riaggancia lo specchio
+    assert (mirror.calls, len(session.sync_errors), session.sync_ok) == (3 * limit + 1, 3 * limit, 1)
+
+
 def test_a_mirror_sync_drops_the_remaining_plan() -> None:
     s, root = _base_state()
     session = OracleSession(policy_fn=lambda g: 0)
@@ -838,3 +957,117 @@ def test_eval_oracle_saves_the_bepinex_log_of_a_hung_bottle(tmp_path: Path) -> N
     assert saved is not None and saved.read_text() == "watchdog: nessun messaggio da 15s"
     assert saved.parent == tmp_path / "stalls"
     assert eo.save_hang_log(tmp_path / "Bottles", "root-oracle-9", tmp_path / "stalls", "seed8") is None
+
+
+def test_translate_eyrie_decree_matches_suit_only_on_cards() -> None:
+    # Law 7.5.2: `suit:*` nel piano del Decreto Eyrie deve abbinare le carte (incluso il Visir -> Bird)
+    # e MAI una radura dello stesso seme
+    s, root = _base_state()
+    s["card_vizier"] = FakeEntity("Card", "p1", {10140: {"id": "root.eyrie.loyalvizier"}}, [])
+    req = _swtr(
+        {
+            "c3": [
+                {
+                    "validTargets": ["card_fox", "card_vizier"],
+                    "numberToSelect": 1,
+                    "minimumToSelect": 1,
+                    "forced": True,
+                    "overrideKind": "EyrieExhaustDecreeCard",
+                }
+            ]
+        },
+        forced=True,
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Move",
+    )
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=1, plan=["suit:Bird", "clearing:3"])
+    assert matched is True
+    assert msg["selection"]["entityID"] == "c3"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["card_vizier"]
+
+    # Verifica che `suit:Fox` non abbini una radura volpe (`c0` ha 500001=Fox)
+    s["c0"].attrs[500001] = "Fox"
+    req_clearings = _swtr({"c0": [], "c3": []}, forced=True, kind="EyrieResolveDecree")
+    _, msg_c, matched_c = translate_request_with_meta(req_clearings, s, root, seat=1, plan=["suit:Fox", "clearing:3"])
+    assert matched_c is True
+    assert msg_c["selection"]["entityID"] == "c3"
+
+
+def test_vagabond_damage_fallback_avoids_torch_and_sword() -> None:
+    # Law 9.2.7 / 4.3.6: se lo specchio non fornisce il piano su AssignBattleDamange, il ripiego
+    # danneggia prima oggetti esausti e a minor impatto (Sack/Boot) anziché Torch/Sword,
+    # mantenendo matched=False per onestà della metrica
+    s, root = _base_state()
+    s["item_torch"] = FakeEntity("TuberItem", "p3", {500005: "Torch", 500013: []}, [])
+    s["item_sword"] = FakeEntity("TuberItem", "p3", {500005: "Sword", 500013: []}, [])
+    s["item_sack_ex"] = FakeEntity("TuberItem", "p3", {500005: "Sack", 500013: ["Exhausted"]}, [])
+    s["item_boot_rd"] = FakeEntity("TuberItem", "p3", {500005: "Boot", 500013: []}, [])
+    req = _swtr(
+        {
+            "p3": [
+                {
+                    "validTargets": ["item_torch", "item_sword", "item_boot_rd", "item_sack_ex"],
+                    "numberToSelect": 2,
+                    "minimumToSelect": 2,
+                    "forced": True,
+                }
+            ]
+        },
+        forced=True,
+        kind="AssignBattleDamange",
+        prompt="tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
+    )
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=3, plan=[])
+    assert matched is False
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["item_sack_ex", "item_boot_rd"]
+
+
+def test_oracle_session_uses_find_decision_for_vagabond_damage() -> None:
+    # P0: su VagabondDamageActionSelections lo specchio è fermo durante BattleFight; il ponte usa
+    # `mirror.find_decision` con i dadi reali per interrogare la rete neurale
+    s, root = _base_state()
+    s["item_torch"] = FakeEntity("TuberItem", "p3", {500005: "Torch", 500013: []}, [])
+    s["item_boot_rd"] = FakeEntity("TuberItem", "p3", {500005: "Boot", 500013: []}, [])
+    s["vb_pawn"] = FakeEntity("Pawn", "c3", {500011: "Vagabond", 500009: "Pawn"}, [])
+
+    class DamageMirror(ScriptedMirror):
+        def __init__(self) -> None:
+            super().__init__(None)
+            self.calls: list[tuple[int, str, list[list[int]], int | None, int | None]] = []
+
+        def find_decision(
+            self,
+            seat: int,
+            step_prefix: str = "",
+            extra_dice: list[list[int]] | None = None,
+            clearing_hint: int | None = None,
+            hits_hint: int | None = None,
+        ) -> Any:
+            self.calls.append((seat, step_prefix, list(extra_dice or []), clearing_hint, hits_hint))
+            return ScriptedGame(["item:Boot:ready"], [0], seat)
+
+    mirror = DamageMirror()
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root = s, root
+    session.faction_to_seat = {"MarquiseDeCat": 0, "EyrieDynasties": 1, "WoodlandAlliance": 2, "Vagabond": 3}
+    session.mirror = mirror
+    session.pending_dice = [[2, 1]]
+    req = _swtr(
+        {
+            "p3": [
+                {
+                    "validTargets": ["item_torch", "item_boot_rd"],
+                    "numberToSelect": 1,
+                    "minimumToSelect": 1,
+                    "forced": True,
+                }
+            ]
+        },
+        forced=True,
+        kind="AssignBattleDamange",
+        prompt="tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
+    )
+    _, msg = session.decide(req, seat=3)
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["item_boot_rd"]
+    assert session.policy_matches == 1 and session.fallbacks == 0
+    assert mirror.calls == [(3, "VagabondDamage", [[2, 1]], 3, 1)]

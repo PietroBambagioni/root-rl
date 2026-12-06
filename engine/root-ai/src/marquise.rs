@@ -894,6 +894,19 @@ pub fn choose_daylight_button(
         }
     }
 
+    // 1b. Law 6.5.1: nel gioco digitale la Marchesa fabbrica prima delle azioni del Giorno
+    if let Some(idx) = buttons.iter().position(|&b| b == Button::Craft) {
+        let best_craft = state
+            .craftable_cards(player)
+            .into_iter()
+            .map(|cid| round_ties_even(f64::from(cards::get_craft_score(state, player, cid, c))))
+            .max()
+            .unwrap_or(0);
+        if best_craft > 0 {
+            return finalize_daylight_choice(buttons, idx, ai_state);
+        }
+    }
+
     // 2. Miglior battaglia attuale
     let (best_battle_rank, best_battle_clearing) = best_current_battle(state, player, c, bctx);
     let attack_from_battle = if best_battle_rank >= c.marquise_attack_threshold
@@ -1183,7 +1196,7 @@ fn compute_recruit_weight(
         }) {
         ai_state
             .cached_plan
-            .map_or(0, |p| round_ties_even(p.score + 1.0))
+            .map_or(0, |p| round_ties_even(p.score * 0.15 + 1.0))
     } else {
         0
     };
@@ -1192,7 +1205,7 @@ fn compute_recruit_weight(
         vulnerable_clearings(state, player, c)
             .into_iter()
             .filter(|&(cl, _)| has_recruiter_in(cl))
-            .map(|(_, s)| s)
+            .map(|(_, s)| s * 0.1)
             .sum::<f64>(),
     );
 
@@ -1215,7 +1228,7 @@ fn march_ability_rank(
     if let Some(plan) = ai_state.cached_plan {
         if let Some(active) = plan.active_march(state, player) {
             if origins.contains(&active.origin) {
-                return round_ties_even(plan.score);
+                return round_ties_even(plan.score * 0.15);
             }
         }
     }

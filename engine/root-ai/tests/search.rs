@@ -56,6 +56,7 @@ fn cfg(threads: usize) -> RolloutConfig {
     RolloutConfig {
         rollouts: 8,
         difficulty: AiDifficulty::Hard,
+        viewer_difficulty: None,
         seed: 5,
         max_steps: 5000,
         threads,
@@ -101,4 +102,34 @@ fn an_unfinished_rollout_counts_as_a_draw() {
         rollout_values(&g, &cands, short).unwrap(),
         vec![0.25; cands.len()]
     );
+}
+
+#[test]
+fn a_viewer_at_the_opponents_level_gives_the_same_values() {
+    // `viewer_difficulty` uguale a `difficulty` equivale a non indicarlo
+    let g = midgame(120);
+    let cands = candidates(&g);
+    let same = RolloutConfig {
+        viewer_difficulty: Some(AiDifficulty::Hard),
+        ..cfg(2)
+    };
+    assert_eq!(
+        rollout_values(&g, &cands, same).unwrap(),
+        rollout_values(&g, &cands, cfg(2)).unwrap()
+    );
+}
+
+#[test]
+fn opponents_at_another_level_change_the_rollouts() {
+    // gli avversari giocano al livello delle IA del tavolo, chi decide resta al suo
+    let g = midgame(120);
+    let cands = candidates(&g);
+    let easy = RolloutConfig {
+        difficulty: AiDifficulty::Easy,
+        viewer_difficulty: Some(AiDifficulty::Hard),
+        ..cfg(2)
+    };
+    let values = rollout_values(&g, &cands, easy).unwrap();
+    assert!(values.iter().all(|v| (0.0..=1.0).contains(v)));
+    assert_ne!(values, rollout_values(&g, &cands, cfg(2)).unwrap());
 }

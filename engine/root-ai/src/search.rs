@@ -16,7 +16,10 @@ use crate::{AiDifficulty, TuberAi};
 pub struct RolloutConfig {
     /// Mondi campionati per candidata.
     pub rollouts: usize,
+    /// Livello di `TuberAi` per gli avversari nei rollout.
     pub difficulty: AiDifficulty,
+    /// Livello di `TuberAi` per il seggio di chi decide (`None` = uguale a `difficulty`).
+    pub viewer_difficulty: Option<AiDifficulty>,
     pub seed: u64,
     /// Passi (decisioni ed esiti casuali) oltre i quali la partita simulata è considerata patta.
     pub max_steps: usize,
@@ -40,8 +43,16 @@ fn play_out(
     seed: u64,
 ) -> Result<f64, String> {
     let n = g.num_players();
+    let viewer_diff = cfg.viewer_difficulty.unwrap_or(cfg.difficulty);
     let mut ais: Vec<TuberAi> = (0..n)
-        .map(|p| TuberAi::new(cfg.difficulty, mix(seed, p as u64 + 1)))
+        .map(|p| {
+            let d = if p == viewer {
+                viewer_diff
+            } else {
+                cfg.difficulty
+            };
+            TuberAi::new(d, mix(seed, p as u64 + 1))
+        })
         .collect();
     for _ in 0..cfg.max_steps {
         match g.pending() {
@@ -91,14 +102,13 @@ fn rollout(
         .collect()
 }
 
-/// Quota di vittoria media di chi decide in `state` per ogni azione candidata (indici dello
-/// spazio piatto, `GameState::encode_action`). Deterministica per `cfg.seed`, qualunque sia il
-/// numero di thread.
-pub fn rollout_values(
+/// Matrice `(rollouts × candidates)` con la quota di vittoria di chi decide in ogni mondo
+/// campionato (numeri casuali comuni fra candidate). Deterministica per `cfg.seed`.
+pub fn rollout_matrix(
     state: &GameState,
     candidates: &[usize],
     cfg: RolloutConfig,
-) -> Result<Vec<f64>, String> {
+) -> Result<Vec<Vec<f64>>, String> {
     let Pending::Decision { player: viewer, .. } = state.pending() else {
         return Err("nessuna decisione in attesa".into());
     };
@@ -107,7 +117,7 @@ pub fn rollout_values(
         return Err("servono almeno un rollout".into());
     }
     let threads = cfg.threads.clamp(1, cfg.rollouts);
-    let per_rollout: Vec<Vec<f64>> = thread::scope(|s| {
+    thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 let cfg = &cfg;
@@ -128,7 +138,18 @@ pub fn rollout_values(
         }
         all.sort_unstable_by_key(|(i, _)| *i);
         Ok::<_, String>(all.into_iter().map(|(_, v)| v).collect())
-    })?;
+    })
+}
+
+/// Quota di vittoria media di chi decide in `state` per ogni azione candidata (indici dello
+/// spazio piatto, `GameState::encode_action`). Deterministica per `cfg.seed`, qualunque sia il
+/// numero di thread.
+pub fn rollout_values(
+    state: &GameState,
+    candidates: &[usize],
+    cfg: RolloutConfig,
+) -> Result<Vec<f64>, String> {
+    let per_rollout = rollout_matrix(state, candidates, cfg)?;
     // somma nell'ordine dei rollout: stesso risultato con qualunque numero di thread
     let mut values = vec![0.0; candidates.len()];
     for v in &per_rollout {

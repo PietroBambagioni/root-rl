@@ -342,3 +342,116 @@ def test_training_with_the_tuber_ai_selects_best_on_it(tmp_path):
     best = torch.load(tmp_path / "best.pt", weights_only=True)["iteration"]
     means = [np.mean(r["vs_tuber"]) for r in rows]
     assert best == 1 + int(np.argmax(means))
+
+
+def test_mixed_opponents_and_train_factions_specialist(tmp_path):
+    cfg = Config(
+        factions=FOUR,
+        train_factions="vagabond",
+        envs=4,
+        steps=32,
+        iterations=2,
+        eval_every=2,
+        minibatches=2,
+        hidden=16,
+        eval_games=1,
+        max_decisions=200,
+        tuber_opponent="mix",
+        tuber_share=0.5,
+        mixed_opponents=True,
+        lr_min_frac=0.2,
+    )
+    train(cfg, tmp_path)
+    assert (tmp_path / "best.pt").is_file()
+    assert (tmp_path / "best_vagabond.pt").is_file()
+    assert not (tmp_path / "best_marquise.pt").is_file()
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert len(rows[-1]["vs_tuber"]) == 1
+
+
+def test_bc_share_and_mixed_opponents_sample_independent_seats():
+    cfg = Config(
+        factions=FOUR,
+        envs=4,
+        steps=16,
+        hidden=16,
+        league=1.0,
+        tuber_opponent="mix",
+        tuber_share=0.35,
+        bc_share=0.35,
+        mixed_opponents=True,
+    )
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    play.bc_model = make_policy(play.games[0], cfg.hidden).requires_grad_(False)
+    play.snapshot(model)
+
+    draws = [play._draw() for _ in range(600)]
+    seat_names: list[str] = []
+    tuber_levels: set[str] = set()
+    heterogeneous = 0
+    for seat, name, table in draws:
+        assert name == "mixed" and isinstance(table, dict)
+        assert set(table) == {f for f in range(4) if f != seat}
+        names_at_table = [n for n, _ in table.values()]
+        if len(set(names_at_table)) > 1:
+            heterogeneous += 1
+        for n, opp in table.values():
+            seat_names.append(n)
+            if n == "tuber":
+                assert isinstance(opp, root_rs.TuberAi)
+                tuber_levels.add(opp.level)
+
+    assert 0.28 < seat_names.count("bc") / len(seat_names) < 0.42
+    assert 0.28 < seat_names.count("tuber") / len(seat_names) < 0.42
+    assert tuber_levels == {"hard", "medium", "easy"}
+    assert heterogeneous > len(draws) * 0.5
+
+    play.opponent = [play._draw() for _ in play.games]
+    b = play.collect(model)
+    assert len(b["action"]) == cfg.envs * cfg.steps
+
+
+def test_kl_decay_iters_lr_floor_and_balanced_bc_tuber_eval(tmp_path):
+    # Salva un checkpoint finto da usare come BC iniziale
+    g0 = SelfPlay(Config(factions=FOUR, envs=1, steps=1, hidden=16)).games[0]
+    bc_model = make_policy(g0, hidden=16)
+    bc_path = tmp_path / "bc.pt"
+    torch.save({"model": bc_model.state_dict(), "config": {"hidden": 16}}, bc_path)
+
+    cfg = Config(
+        factions=FOUR,
+        envs=4,
+        steps=16,
+        iterations=3,
+        eval_every=1,
+        minibatches=2,
+        epochs=1,
+        hidden=16,
+        eval_games=1,
+        max_decisions=120,
+        init_from=str(bc_path),
+        critic_warmup=1,
+        kl_coef=0.1,
+        kl_decay_iters=1,
+        lr_min_frac=0.2,
+        bc_opponent=True,
+        bc_share=0.35,
+        tuber_opponent="mix",
+        tuber_share=0.35,
+        mixed_opponents=True,
+    )
+    out = tmp_path / "run"
+    train(cfg, out)
+    rows = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
+    assert len(rows) == 3
+    # it 1 = critic_warmup (nessun kl_ref), it 2 = kl attivo, it 3 = kl decaduto a 0 (kl_decay_iters=1)
+    assert "kl_ref" not in rows[0]
+    assert "kl_ref" in rows[1] and rows[1]["kl_ref"] >= 0.0
+    assert "kl_ref" not in rows[2]
+    assert all(len(r["vs_tuber"]) == 4 and len(r["vs_bc"]) == 4 for r in rows)
+    best_it = torch.load(out / "best.pt", weights_only=True)["iteration"]
+    scores = [0.5 * np.mean(r["vs_tuber"]) + 0.5 * np.mean(r["vs_bc"]) for r in rows]
+    assert best_it == 1 + int(np.argmax(scores))
+    _, loaded_cfg = load(out / "latest.pt")
+    assert loaded_cfg == cfg

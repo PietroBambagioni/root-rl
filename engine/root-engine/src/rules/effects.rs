@@ -165,12 +165,12 @@ impl GameState {
     /// edificio o segnalino (Law 3.2.1), le reazioni alla rimozione; il Vagabondo rende Ostili
     /// le fazioni di cui toglie guerrieri (Law 9.2.9.III). `pawn_damage`: danneggia subito il
     /// Vagabondo nemico nella radura (Law 9.2.3).
+    /// Law 1.1.3: l'ordine degli effetti simultanei lo sceglierebbe chi è di turno; il motore usa
+    /// l'ordine fisso del gioco digitale (oracolo `25c59342`, deciso il 06/12/2026), che non chiede
+    /// la scelta e che lo specchio dovrebbe altrimenti indovinare. I guerrieri si tolgono per
+    /// primi, quindi le loro reazioni (es. Ospedali da campo) vanno in pila sotto quelle a edifici
+    /// e segnalini (es. Oltraggio), che si risolvono prima.
     pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize, pawn_damage: bool) {
-        for enemy in self.enemies(player) {
-            for piece in self.pieces_of(enemy, c) {
-                self.remove_piece(player, enemy, c, piece);
-            }
-        }
         for enemy in self.enemies(player) {
             let w = std::mem::take(&mut self.board[c].warriors[enemy]);
             if w > 0 {
@@ -181,6 +181,11 @@ impl GameState {
             }
             if pawn_damage {
                 self.full_removal(enemy, c);
+            }
+        }
+        for enemy in self.enemies(player) {
+            for piece in self.pieces_of(enemy, c) {
+                self.remove_piece(player, enemy, c, piece);
             }
         }
     }
@@ -629,5 +634,67 @@ pub(crate) mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn favor_resolves_outrage_before_field_hospital() {
+        // Law 1.1.3 (oracolo 25c59342): rimuovendo Simpatia e guerrieri della Marchesa nella stessa
+        // radura, Oltraggio si risolve prima di Ospedali da campo
+        use crate::board::{Token, TokenKind};
+        use crate::cards::CardDb;
+        use crate::factions::Faction;
+        use crate::map::Map;
+        use crate::state::Config;
+        use std::sync::Arc;
+        let path = format!("{}/../../data/maps/fall.json", env!("CARGO_MANIFEST_DIR"));
+        let map = Map::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
+        let mut g = GameState::new(
+            Arc::new(map),
+            Arc::new(cards),
+            Config {
+                factions: vec![Faction::Eyrie, Faction::Marquise, Faction::Alliance],
+                seed: 1,
+                random_suits: false,
+            },
+        )
+        .unwrap();
+        let outcome = g.sample_chance().unwrap();
+        g.resolve_chance(outcome).unwrap();
+        for c in 0..g.board.len() {
+            g.board[c].warriors = [0; 5];
+            g.board[c].buildings.clear();
+            g.board[c].tokens.clear();
+        }
+        // Radura 0 (volpe, angolo): Mastio + carta volpe in mano alla Marchesa per Ospedali da campo
+        g.board[0].tokens.push(Token {
+            owner: 1,
+            kind: TokenKind::Keep,
+        });
+        give(&mut g, 1, "fox_anvil");
+        // Radura 5 (volpe): Simpatia Alleanza + guerrieri Marchesa; Eyrie ha una carta volpe per Oltraggio
+        g.board[5].tokens.push(Token {
+            owner: 2,
+            kind: TokenKind::Sympathy,
+        });
+        g.board[5].warriors[1] = 3;
+        give(&mut g, 0, "fox_anvil");
+        let favor = give(&mut g, 0, "fox_favorofthefoxes");
+        assert!(g.favor(0, favor));
+        g.refresh();
+        if matches!(
+            g.pending(),
+            Pending::Decision {
+                question: Question::Clearing(_),
+                ..
+            }
+        ) {
+            g.apply(Action::Clearing(5)).unwrap();
+        }
+        assert!(
+            matches!(g.current_step(), Some(Step::Outrage { .. })),
+            "atteso Oltraggio prima di Ospedali da campo, trovato {:?}",
+            g.current_step()
+        );
     }
 }
