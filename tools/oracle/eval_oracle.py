@@ -203,6 +203,7 @@ def _run_worker(
         fac = job["faction"]
         seat = session.faction_to_seat.get(fac, -1)
         fidelity = round(session.policy_matches / session.decisions, 4) if session.decisions else 1.0
+        won = (not stalled) and (winner == fac)
         row = {
             "level": job["level"],
             "ai_level": int(job["ai_level"]),
@@ -213,7 +214,8 @@ def _run_worker(
             "template": Path(job["template"]).stem,
             "game_id": game_id,
             "winner": SHORT_NAME.get(winner, winner),
-            "won": (not stalled) and (winner == fac),
+            "won": won,
+            "did_win": (not stalled) and did_win(session.game_results, fac, won),
             "stalled": stalled,
             "seconds": round(dt, 2),
             "decisions": session.decisions,
@@ -366,6 +368,28 @@ def _run_worker(
     return results
 
 
+def did_win(game_results: dict[str, dict[str, Any]], faction: str, won: bool) -> bool:
+    """Esito ufficiale dal messaggio `GameResults` del gioco: conta anche le vittorie in Coalizione
+    del Vagabondo (Law 9.2.8), che `won` (solo il vincitore) conta come sconfitte. Senza il
+    messaggio, o senza la fazione, resta `won`."""
+    res = game_results.get(faction)
+    return bool(res["didWin"]) if res is not None and "didWin" in res else won
+
+
+def filter_factions(jobs: list[dict[str, Any]], names: str) -> list[dict[str, Any]]:
+    """Solo le partite delle fazioni indicate (nomi brevi separati da virgole, es. "vagabond,alliance";
+    vuoto = tutte), con i seed del piano completo: restano appaiabili con un benchmark su tutte."""
+    wanted = {n.strip().lower() for n in names.split(",") if n.strip()}
+    if not wanted:
+        return jobs
+    known = {SHORT_NAME[f].lower(): f for f in ORACLE_FACTIONS}
+    unknown = wanted - known.keys()
+    if unknown:
+        raise ValueError(f"--factions: fazioni sconosciute {sorted(unknown)} (usa {sorted(known)})")
+    keep = {known[n] for n in wanted}
+    return [j for j in jobs if j["faction"] in keep]
+
+
 def build_jobs(
     levels: list[str], games_per_level: int, templates: list[Path], seed: int
 ) -> list[dict[str, Any]]:
@@ -424,9 +448,16 @@ def _ci(wins: int, games: int) -> list[float]:
     return [round(x, 4) for x in wilson_ci95(wins, games)]
 
 
+def _did_win(row: dict[str, Any]) -> bool:
+    # le righe dei run precedenti a `did_win` hanno solo `won`
+    return bool(row.get("did_win", row["won"]))
+
+
 def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[str]) -> dict[str, Any]:
     """Aggrega le partite per livello, fazione e seggio (ordine di turno 0..3).
-    Gli stalli restano nel denominatore del win-rate (mai scartati silenziosamente)."""
+    Gli stalli restano nel denominatore del win-rate (mai scartati silenziosamente).
+    Accanto alle vittorie `won` (vincitore unico) riporta `did_win`, l'esito del gioco che conta
+    anche le Coalizioni (Law 9.2.8)."""
     by_level: dict[str, Any] = {}
     factions = [SHORT_NAME[f] for f in ORACLE_FACTIONS]
     for lv in levels:
@@ -437,12 +468,15 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
         for fac in factions:
             fs = [r for r in sub if r["faction"] == fac]
             wins = sum(1 for r in fs if r["won"])
+            did_wins = sum(1 for r in fs if _did_win(r))
             fac_stats[fac] = {
                 "games": len(fs),
                 "stalled": sum(1 for r in fs if r["stalled"]),
                 "wins": wins,
                 "win_rate": round(wins / len(fs), 4) if fs else 0.0,
                 "win_rate_ci95": _ci(wins, len(fs)),
+                "did_wins": did_wins,
+                "did_win_rate": round(did_wins / len(fs), 4) if fs else 0.0,
             }
         seat_stats: dict[str, Any] = {}
         for s in range(4):
@@ -455,6 +489,8 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
                 "win_rate_ci95": _ci(wins, len(ss)),
             }
         total_wins = sum(1 for r in sub if r["won"])
+        total_did_wins = sum(1 for r in sub if _did_win(r))
+        played = [f for f in factions if fac_stats[f]["games"]]
         replay_clean = sum(1 for r in completed if r["replay_ok"] and not r["replay_truncated"])
         replay_truncated = sum(1 for r in completed if r["replay_ok"] and r["replay_truncated"])
         diffs = sum(1 for r in completed if not r["replay_ok"])
@@ -471,9 +507,13 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
             "wins": total_wins,
             "win_rate": round(total_wins / len(sub), 4) if sub else 0.0,
             "win_rate_ci95": _ci(total_wins, len(sub)),
+            "did_wins": total_did_wins,
+            "did_win_rate": round(total_did_wins / len(sub), 4) if sub else 0.0,
+            "did_win_rate_ci95": _ci(total_did_wins, len(sub)),
+            # con `--factions` alcune fazioni non giocano: la media è sulle fazioni giocate
             "mean_faction_win_rate": round(
-                sum(fac_stats[f]["win_rate"] for f in factions) / len(factions), 4
-            ),
+                sum(fac_stats[f]["win_rate"] for f in played) / len(played), 4
+            ) if played else 0.0,
             "decisions": decs,
             "policy_matches": matches,
             "fallbacks": fallbacks,
@@ -491,10 +531,18 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
     total_completed = sum(v["completed"] for v in by_level.values())
     total_decs = sum(v["decisions"] for v in by_level.values())
     total_matches = sum(v["policy_matches"] for v in by_level.values())
+    total_wins = sum(v["wins"] for v in by_level.values())
+    total_did_wins = sum(v["did_wins"] for v in by_level.values())
     return {
         "checkpoint": checkpoint,
         "total_games": total_games,
         "total_completed": total_completed,
+        "total_wins": total_wins,
+        "win_rate": round(total_wins / total_games, 4) if total_games else 0.0,
+        "win_rate_ci95": _ci(total_wins, total_games),
+        "total_did_wins": total_did_wins,
+        "did_win_rate": round(total_did_wins / total_games, 4) if total_games else 0.0,
+        "did_win_rate_ci95": _ci(total_did_wins, total_games),
         "total_stalled": sum(v["stalled"] for v in by_level.values()),
         "total_replay_clean": sum(v["replay_clean"] for v in by_level.values()),
         "total_replay_truncated": sum(v["replay_truncated"] for v in by_level.values()),
@@ -513,8 +561,8 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
 def format_markdown_table(summary: dict[str, Any]) -> str:
     factions = [SHORT_NAME[f] for f in ORACLE_FACTIONS]
     lines = [
-        "| Livello IA | Partite | Marquise | Eyrie | Alliance | Vagabond | **Media** [IC95] | Fedeltà | Sync err | 0-diff (pulite/tronc.) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Livello IA | Partite | Marquise | Eyrie | Alliance | Vagabond | **Media** [IC95] | didWin [IC95] | Fedeltà | Sync err | 0-diff (pulite/tronc.) |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for lv, info in summary["levels"].items():
         cols = [f"{info['by_faction'][f]['win_rate'] * 100:.1f}%" for f in factions]
@@ -525,9 +573,11 @@ def format_markdown_table(summary: dict[str, Any]) -> str:
             else f"{info['replay_clean']}+{info['replay_truncated']}t/{info['completed']}"
         )
         lo, hi = info["win_rate_ci95"]
+        dlo, dhi = info["did_win_rate_ci95"]
         lines.append(
             f"| {lv.capitalize()} | {games_col} | {' | '.join(cols)} | "
-            f"**{info['win_rate'] * 100:.1f}%** [{lo * 100:.0f}–{hi * 100:.0f}] | {info['policy_fidelity'] * 100:.1f}% | "
+            f"**{info['win_rate'] * 100:.1f}%** [{lo * 100:.0f}–{hi * 100:.0f}] | "
+            f"{info['did_win_rate'] * 100:.1f}% [{dlo * 100:.0f}–{dhi * 100:.0f}] | {info['policy_fidelity'] * 100:.1f}% | "
             f"{info['sync_errors']} ({info['games_with_sync_errors']}g) | {diff_col} |"
         )
     return "\n".join(lines)
@@ -553,16 +603,20 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         )
         games_td = str(info["games"]) if info["stalled"] == 0 else f"{info['games']} <small>({info['stalled']} st.)</small>"
         lo, hi = info["win_rate_ci95"]
+        dlo, dhi = info["did_win_rate_ci95"]
         level_rows.append(
             f"<tr><td><b>{html.escape(lv.capitalize())}</b></td><td>{games_td}</td>{tds}"
-            f"<td><b>{info['win_rate'] * 100:.1f}%</b> <small>[{lo * 100:.0f}–{hi * 100:.0f}]</small></td><td>{seats_td}</td>"
+            f"<td><b>{info['win_rate'] * 100:.1f}%</b> <small>[{lo * 100:.0f}–{hi * 100:.0f}]</small></td>"
+            f"<td>{info['did_win_rate'] * 100:.1f}% <small>[{dlo * 100:.0f}–{dhi * 100:.0f}]</small></td><td>{seats_td}</td>"
             f"<td>{info['policy_fidelity'] * 100:.1f}%</td>"
             f"<td>{info['sync_errors']} <small>({info['games_with_sync_errors']}g)</small></td>"
             f"<td>{diff_td}</td></tr>"
         )
     game_rows = []
     for r in rows[:200]:
-        badge = "win" if r["won"] else "loss"
+        badge = "win" if _did_win(r) else "loss"
+        # vittoria in Coalizione (Law 9.2.8): il gioco la dà vinta, `won` no
+        outcome = "STALL" if r["stalled"] else ("WIN" if r["won"] else ("WIN (coal.)" if _did_win(r) else "LOSS"))
         if r["replay_ok"]:
             diff_txt = "0-diff (tronc.)" if r["replay_truncated"] else "0-diff"
         else:
@@ -575,9 +629,15 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         game_rows.append(
             f"<tr class='{badge}'><td>{html.escape(r['level'])}</td><td>{html.escape(r['faction'])}</td>"
             f"<td>S{r['seat']}</td><td>{r['seed']}</td><td>{html.escape(r['winner'])}</td>"
-            f"<td>{'STALL' if r['stalled'] else ('WIN' if r['won'] else 'LOSS')}</td><td>{r['seconds']:.1f}s</td>"
+            f"<td>{outcome}</td><td>{r['seconds']:.1f}s</td>"
             f"<td>{fid_txt}</td><td>{se}</td><td>{rec_txt}</td><td>{diff_txt}</td></tr>"
         )
+    by_faction = summary.get("checkpoints_by_faction") or {}
+    ckpt_txt = (
+        " · ".join(f"{html.escape(f)}: <code>{html.escape(p)}</code>" for f, p in by_faction.items())
+        if by_faction
+        else f"<code>{html.escape(summary['checkpoint'])}</code>"
+    )
     return f"""<!doctype html>
 <html lang="it"><head><meta charset="utf-8">
 <title>Root T4.7 — Valutazione contro IA ufficiali</title>
@@ -592,8 +652,9 @@ tr.loss td:nth-child(6){{color:#b91c1c}}
 .meta{{color:#475569;font-size:13px;line-height:1.6}}
 </style></head><body>
 <h1>Valutazione contro le IA del gioco digitale (T4.7)</h1>
-<p class="meta">Checkpoint: <code>{html.escape(summary['checkpoint'])}</code> ·
+<p class="meta">Checkpoint: {ckpt_txt}<br>
 Partite: <b>{summary['total_games']}</b> (completate: {summary['total_completed']}, stalli nel denominatore: {summary['total_stalled']}) ·
+Vittorie: <b>{summary['win_rate'] * 100:.1f}%</b> ({summary['total_wins']}), con le Coalizioni (<code>didWin</code>) <b>{summary['did_win_rate'] * 100:.1f}%</b> ({summary['total_did_wins']})<br>
 Fedeltà policy: <b>{summary['policy_fidelity'] * 100:.1f}%</b> ({summary['total_policy_matches']}/{summary['total_decisions']}, fallback: {summary['total_fallbacks']})<br>
 Errori sync specchio: <b>{summary['total_sync_errors']}</b> ({summary['total_games_with_sync_errors']} partite) ·
 Riconciliazioni live: <b>Law 8.4.2.III={summary['total_law842_vp_adjustments']}</b> ·
@@ -602,7 +663,7 @@ Verifica offline: <b>{summary['total_replay_clean']}</b> pulite, <b>{summary['to
 <p class="meta">Il gioco digitale non è deterministico (ordine di turno, rovine e IA non dipendono dal seed):
 i seggi sono ruotati in modo bilanciato e i risultati vanno letti entro l'intervallo di confidenza.</p>
 <table>
-<thead><tr><th>Livello</th><th>Partite</th><th>Marquise</th><th>Eyrie</th><th>Alliance</th><th>Vagabond</th><th>Totale</th><th>Per seggio</th><th>Fedeltà</th><th>Sync err</th><th>0-diff</th></tr></thead>
+<thead><tr><th>Livello</th><th>Partite</th><th>Marquise</th><th>Eyrie</th><th>Alliance</th><th>Vagabond</th><th>Totale</th><th>didWin</th><th>Per seggio</th><th>Fedeltà</th><th>Sync err</th><th>0-diff</th></tr></thead>
 <tbody>{''.join(level_rows)}</tbody>
 </table>
 <h2>Ultime partite (fino a 200)</h2>
@@ -622,6 +683,9 @@ def main() -> None:
     parser.add_argument("--checkpoint-vagabond", type=Path, default=None)
     parser.add_argument("--games-per-level", type=int, default=128, help="Partite per livello (multiplo di 16: ogni fazione in ogni seggio)")
     parser.add_argument("--levels", type=str, default="easy,medium,hard")
+    parser.add_argument("--factions", type=str, default="",
+                        help="solo le partite di queste fazioni dell'agente (es. 'vagabond,alliance'; vuoto = tutte), "
+                             "con i seed del piano completo")
     parser.add_argument("--bottles", type=int, default=4)
     parser.add_argument("--seed", type=int, default=10_000)
     parser.add_argument("--random-suits", action=argparse.BooleanOptionalAction, default=None)
@@ -670,7 +734,7 @@ def main() -> None:
     if not templates:
         raise SystemExit("nessun template 4p trovato in oracle/match_templates/")
     try:
-        all_jobs = build_jobs(levels, args.games_per_level, templates, args.seed)
+        all_jobs = filter_factions(build_jobs(levels, args.games_per_level, templates, args.seed), args.factions)
     except ValueError as err:
         raise SystemExit(str(err)) from err
 
@@ -737,6 +801,9 @@ def main() -> None:
     summary["elapsed_seconds"] = round(time.perf_counter() - t0, 1)
     summary["worker_errors"] = worker_errors
     summary["search"] = search
+    summary["checkpoints_by_faction"] = {
+        SHORT_NAME[f]: checkpoints_by_faction.get(f, str(args.checkpoint)) for f in ORACLE_FACTIONS
+    }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     (args.out / "report.html").write_text(render_html(summary, all_rows), encoding="utf-8")
 

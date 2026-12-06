@@ -963,6 +963,9 @@ class OracleSession:
     plan_hits: int = 0
     policy_matches: int = 0
     fallbacks: int = 0
+    # Esito ufficiale per fazione dal messaggio `GameResults` di fine partita (`didWin` conta anche
+    # le vittorie in Coalizione, Law 9.2.8)
+    game_results: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_proj: dict[str, Any] | None = None
     # Piano della policy non ancora usato: dentro una sequenza di micro-scelte senza cambi
     # visibili (es. origine, destinazione e quantità di un movimento) lo specchio resta fermo e la
@@ -1042,6 +1045,9 @@ class OracleSession:
                     extra = sympathy_bonus(self._on_map_sympathy(self.state[eid].attrs[500011]))
                     if extra is not None:
                         self.sympathy_vp_bonus += extra
+        elif mname == "GameResults":
+            results = msg["value"].get("results") or []
+            self.game_results = {str(r.get("faction")): r for r in results if isinstance(r, dict)}
 
         apply_in_place(self.state, [msg])
 

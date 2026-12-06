@@ -656,6 +656,83 @@ def test_eval_oracle_shards_mix_factions_across_bottles() -> None:
     assert shards == eo.shard_jobs(jobs, 4, seed=0)
 
 
+def _game_results_message(game_id: str) -> dict[str, Any]:
+    results = [
+        {"faction": "Vagabond", "didWin": True, "coalitionFaction": "EyrieDynasties", "score": 18},
+        {"faction": "EyrieDynasties", "didWin": True, "coalitionFaction": "Invalid", "score": 30},
+        {"faction": "MarquiseDeCat", "didWin": False, "coalitionFaction": "Invalid", "score": 22},
+    ]
+    inner = {"name": "GameResults", "value": {"gameID": game_id, "actionLog": [], "results": results}}
+    return {"name": "SequenceMessage", "value": {"msg": inner}}
+
+
+def test_session_keeps_the_game_results_of_its_game() -> None:
+    s, root = _base_state()
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root, session.game_id = s, root, "g1"
+    session.feed_message(_game_results_message("g2"))
+    assert session.game_results == {}
+    session.feed_message(_game_results_message("g1"))
+    assert session.game_results["Vagabond"]["didWin"] is True
+    assert session.game_results["MarquiseDeCat"]["didWin"] is False
+
+
+def test_eval_oracle_did_win_counts_the_coalition_wins() -> None:
+    # Law 9.2.8: il Vagabondo in Coalizione vince con il partner, ma `won` guarda solo il vincitore
+    eo = _eval_oracle()
+    results = {"Vagabond": {"didWin": True}, "EyrieDynasties": {"didWin": True}}
+    assert eo.did_win(results, "Vagabond", won=False) is True
+    # senza il messaggio del gioco, o senza la fazione, resta `won`
+    assert eo.did_win(results, "MarquiseDeCat", won=False) is False
+    assert eo.did_win({}, "Vagabond", won=True) is True
+
+
+def test_eval_oracle_summary_reports_did_win_next_to_won() -> None:
+    eo = _eval_oracle()
+    base = {"level": "hard", "stalled": False, "seconds": 1.0, "decisions": 10, "policy_matches": 10,
+            "fallbacks": 0, "replay_ok": True, "replay_truncated": False, "replay_error": None}
+    rows = [
+        {**base, "faction": "Vagabond", "seat": 0, "seed": 1, "winner": "Eyrie", "won": False, "did_win": True},
+        {**base, "faction": "Eyrie", "seat": 1, "seed": 2, "winner": "Eyrie", "won": True, "did_win": True},
+        # righe dei run di prima, senza `did_win`: vale `won`
+        {**base, "faction": "Marquise", "seat": 2, "seed": 3, "winner": "Marquise", "won": True},
+        {**base, "faction": "Alliance", "seat": 3, "seed": 4, "winner": "Eyrie", "won": False},
+    ]
+    summary = eo.summarize_results(rows, "ckpt.pt", ["hard"])
+    info = summary["levels"]["hard"]
+    assert (info["wins"], info["did_wins"], info["did_win_rate"]) == (2, 3, 0.75)
+    assert info["did_win_rate_ci95"] == [round(x, 4) for x in eo.wilson_ci95(3, 4)]
+    vagabond = info["by_faction"]["Vagabond"]
+    assert (vagabond["wins"], vagabond["did_wins"], vagabond["did_win_rate"]) == (0, 1, 1.0)
+    assert (summary["total_wins"], summary["total_did_wins"]) == (2, 3)
+    assert (summary["win_rate"], summary["did_win_rate"]) == (0.5, 0.75)
+    assert "didWin" in eo.format_markdown_table(summary)
+    summary["checkpoints_by_faction"] = {"Marquise": "a.pt", "Eyrie": "b.pt", "Alliance": "a.pt", "Vagabond": "c.pt"}
+    doc = eo.render_html(summary, rows)
+    assert "WIN (coal.)" in doc and "c.pt" in doc
+
+
+def test_eval_oracle_plays_only_the_chosen_factions_on_the_full_plan_seeds() -> None:
+    eo = _eval_oracle()
+    jobs = eo.build_jobs(["easy", "hard"], 16, [Path("a.json")], seed=100)
+    some = eo.filter_factions(jobs, "vagabond, Alliance")
+    assert {j["faction"] for j in some} == {"Vagabond", "WoodlandAlliance"}
+    # stessi job (e seed) del piano completo: restano appaiabili con un benchmark su tutte le fazioni
+    assert len(some) == 16 and all(j in jobs for j in some)
+    assert eo.filter_factions(jobs, "") == jobs
+    with pytest.raises(ValueError):
+        eo.filter_factions(jobs, "lizards")
+    # la media per fazione conta solo le fazioni giocate
+    rows = [
+        {"level": "easy", "faction": "Vagabond", "seat": 0, "seed": i, "winner": "Vagabond", "won": i < 1,
+         "stalled": False, "seconds": 1.0, "decisions": 1, "policy_matches": 1, "fallbacks": 0,
+         "replay_ok": True, "replay_truncated": False, "replay_error": None}
+        for i in range(4)
+    ]
+    info = eo.summarize_results(rows, "ckpt.pt", ["easy"])["levels"]["easy"]
+    assert info["mean_faction_win_rate"] == 0.25
+
+
 def test_eval_oracle_restarts_hung_bottle_and_records_the_game_as_stalled() -> None:
     """Una bottle bloccata non deve far perdere i job rimasti: la partita in corso resta nel
     denominatore come stallo e la bottle riparte con gli altri job."""
