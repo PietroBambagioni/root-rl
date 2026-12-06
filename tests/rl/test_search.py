@@ -160,3 +160,29 @@ def test_asymmetric_viewer_level_rollouts_work_and_are_deterministic() -> None:
     assert v1 == v2 and len(v1) == 2
     mat = g.rollout_matrix(cands, 4, "easy", 7, 2, 5000, "hard")
     assert len(mat) == 4 and np.allclose(np.mean(mat, axis=0), v1)
+
+
+def test_search_passes_both_levels_to_the_rollouts() -> None:
+    # gli avversari giocano a `level` (le IA del tavolo), il seggio di chi decide a `viewer_level`
+    levels: list[tuple[str, str | None]] = []
+
+    class LevelGame(FakeGame):
+        def rollout_values(self, candidates: list[int], *args: Any) -> list[float]:
+            levels.append((args[1], args[5] if len(args) > 5 else None))
+            return super().rollout_values(candidates)
+
+    game = LevelGame([1, 1], {0: 0.5, 1: 0.5})
+    search_action(game, np.zeros(2), SearchConfig(level="easy", viewer_level="hard"), seed=0)
+    search_action(game, np.zeros(2), SearchConfig(level="easy"), seed=0)
+    assert levels == [("easy", "hard"), ("easy", None)]
+
+
+def test_rollouts_play_the_opponents_at_another_level_than_the_viewer() -> None:
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:3]
+    hard = g.rollout_values(cands, 6, "hard", 1, 2)
+    assert g.rollout_values(cands, 6, "hard", 1, 2, 5000, "hard") == hard
+    easy = g.rollout_values(cands, 6, "easy", 1, 2, 5000, "hard")
+    assert all(0.0 <= v <= 1.0 for v in easy) and easy != hard
+    with pytest.raises(ValueError):
+        g.rollout_values(cands, 2, "hard", 1, 1, 5000, "impossible")
