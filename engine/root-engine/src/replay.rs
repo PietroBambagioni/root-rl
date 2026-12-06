@@ -172,6 +172,8 @@ struct Miss {
     closest: Projection,
     /// Vincitori (e relativa traccia) delle partite finite incontrate nella ricerca, anche oltre `SLACK`.
     ended: Vec<(usize, Option<Arc<Trace>>)>,
+    /// Il nodo di `closest`.
+    nearest: Node,
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -839,9 +841,14 @@ fn search_with_budget(
         }
         level = next_level;
     }
-    let mut closest = best.1.game.project();
-    closest.rolls = target.rolls.map(|_| best.1.dice);
-    Err(Box::new(Miss { closest, ended }))
+    let nearest = best.1;
+    let mut closest = nearest.game.project();
+    closest.rolls = target.rolls.map(|_| nearest.dice);
+    Err(Box::new(Miss {
+        closest,
+        ended,
+        nearest,
+    }))
 }
 
 /// Distanza dal bersaglio contando anche i tiri di dadi del log già usati.
@@ -1238,6 +1245,7 @@ impl OracleMirror {
     /// Avanza i candidati fino alla proiezione JSON corrente del gioco digitale.
     /// Se non si raggiunge dai nodi correnti, riprova dagli ultimi `MAX_SKIPPED` punti di controllo
     /// salvati in storia (per saltare richieste del gioco dove il motore non si ferma).
+    /// Se non si raggiunge neanche da lì, Err e lo specchio passa allo stato più vicino trovato.
     pub fn sync_json(
         &mut self,
         projection_json: &str,
@@ -1289,7 +1297,21 @@ impl OracleMirror {
                         return Ok(self.nodes.len());
                     }
                 }
-                Err(describe(&first_miss.closest, target))
+                let Miss {
+                    closest, nearest, ..
+                } = *first_miss;
+                let err = describe(&closest, target);
+                // Ponte (T4.7): il gioco è dove il motore non arriva (regola divergente o richiesta
+                // dove il motore non si ferma). Lo specchio passa allo stato più vicino, così la
+                // policy decide da lì e le ricerche successive ripartono da lì invece di fallire
+                // tutte; i nodi di prima restano in storia per riagganciarsi se era solo un punto
+                // di controllo saltato. Uno stato finito non si adotta: il ponte smetterebbe di
+                // sincronizzare per il resto della partita
+                if !matches!(nearest.game.pending(), Pending::GameOver { .. }) {
+                    let previous = std::mem::replace(&mut self.nodes, vec![nearest]);
+                    self.push_history(previous);
+                }
+                Err(err)
             }
         }
     }
@@ -1973,6 +1995,47 @@ mod tests {
             .sync(&r.checkpoints[2].state, d, Vec::new(), &[])
             .unwrap();
         assert!(n >= 1);
+    }
+
+    #[test]
+    fn oracle_mirror_follows_the_game_through_a_persistent_divergence() {
+        // Ponte (T4.7): una divergenza motore/gioco che non si riassorbe (qui un punto in più al
+        // giocatore 0 dal checkpoint 6 in poi) fermava lo specchio per il resto della partita
+        let r = record_random_game(5);
+        let map_json = data(&format!("maps/{}.json", r.map));
+        let cards_json = data("cards/base.json");
+        let mut mirror = OracleMirror::new(
+            &map_json,
+            &cards_json,
+            &r.factions,
+            &[],
+            r.deck.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+        let all_dice = r.dice.clone().unwrap_or_default();
+        let mut dice_sent = 0usize;
+        for (i, cp) in r.checkpoints.iter().take(10).enumerate() {
+            let need = cp.state.rolls.unwrap_or(0).max(dice_sent);
+            let dice = all_dice[dice_sent..need].to_vec();
+            dice_sent = need;
+            let refills = if i == 0 {
+                r.refills.clone()
+            } else {
+                Vec::new()
+            };
+            let mut target = cp.state.clone();
+            if i < 6 {
+                mirror.sync(&target, dice, refills, &[]).unwrap();
+                continue;
+            }
+            target.vp[0] += 1;
+            assert!(mirror.sync(&target, dice, refills, &[]).is_err());
+            // senza aggancio esatto lo specchio passa allo stato più vicino: la partita vera
+            let st = mirror.state(None).unwrap();
+            assert_eq!(distance(&st.project(), &cp.state), 0, "checkpoint {i}");
+        }
     }
 
     #[test]

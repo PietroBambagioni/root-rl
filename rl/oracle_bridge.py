@@ -53,8 +53,11 @@ MAX_PLAN_STEPS: int = 16
 # 6: nel Decreto dell'Eyrie il piano parte ancora da `ResolveDecree` + seme, passi del motore che
 # nel gioco non sono richieste, e la quantità da muovere è la quinta voce
 PLAN_LOOKAHEAD: int = 6
-# Dopo 6 errori consecutivi di sincronizzazione su una partita già divergente, evita BFS costose.
-MAX_CONSECUTIVE_SYNC_ERRORS: int = 6
+# Sync fallite al massimo fra due nostre risposte. La mod manda i checkpoint senza aspettare e
+# aspetta la risposta a una richiesta al massimo 30 s (`DecisionTimeoutMs`, poi chiude la partita);
+# una sync fallita costa fino a ~2,4 s. Oltre il limite i checkpoint non si sincronizzano fino alla
+# prossima decisione, che sincronizza sempre
+MAX_FAILED_SYNCS_PER_REPLY: int = 4
 
 # Mappa nome abilità del gioco digitale -> azione/bottone del motore Rust
 ABILITY_TO_RUST: dict[str, tuple[str, ...]] = {
@@ -955,7 +958,7 @@ class OracleSession:
     vagabond_ruins_set: bool = False
     sync_ok: int = 0
     sync_errors: list[str] = field(default_factory=list)
-    consecutive_sync_errors: int = 0
+    failed_syncs_since_reply: int = 0
     decisions: int = 0
     plan_hits: int = 0
     policy_matches: int = 0
@@ -1081,12 +1084,13 @@ class OracleSession:
         """Sincronizza `OracleMirror` allo stato corrente; True se agganciato."""
         if not self.ready or self.rolled_in_battle:
             return False
-        # Se il motore ha già chiuso per la Law (es. Alleanza a 30 con punti Simpatia Law) o ha
-        # accumulato troppi errori consecutivi da divergenza Law, evita ricerche inutili.
+        # Se il motore ha già chiuso per la Law (es. Alleanza a 30 con punti Simpatia Law), evita
+        # ricerche inutili. Dopo un errore si riprova sempre: lo specchio è passato allo stato più
+        # vicino (`OracleMirror.sync`) e può riagganciarsi più avanti
         st = self.mirror.state(None)
         if st is not None and st.winner is not None:
             return False
-        if self.consecutive_sync_errors >= MAX_CONSECUTIVE_SYNC_ERRORS:
+        if self.failed_syncs_since_reply >= MAX_FAILED_SYNCS_PER_REPLY:
             return False
         proj = self._current_projection()
         if self.last_proj is not None and proj == self.last_proj and not self.pending_dice and not self.pending_refills:
@@ -1112,13 +1116,12 @@ class OracleSession:
             self.mirror.sync(json.dumps(proj), dice, refills, drawn)
             self.last_proj = proj
             self.sync_ok += 1
-            self.consecutive_sync_errors = 0
             return True
         except ValueError as err:
             # Conserva le carte pescate post-refill finché la sincronizzazione non aggancia
             self.drawn_since_sync = drawn + self.drawn_since_sync
             self.sync_errors.append(str(err))
-            self.consecutive_sync_errors += 1
+            self.failed_syncs_since_reply += 1
             return False
 
     def _vagabond_clearing(self, seat: int) -> int | None:
@@ -1191,6 +1194,8 @@ class OracleSession:
         if prompt.startswith("tuber.canis.undo."):
             return _pass_swtr(str(req["value"].get("gameID", "")), int(req["value"]["counter"]))
         self.decisions += 1
+        # la risposta precedente è partita: da qui conta l'attesa di questa
+        self.failed_syncs_since_reply = 0
         # Prompt intermedi dove il gioco ha già applicato metà passo (es. danni Vagabondo Law 4.3.3
         # o oggetti esausti prima della scelta Draw2/GainVP nella Quest): riusiamo lo stato già
         # sincronizzato subito prima, il cui piano contiene già la micro-azione successiva.

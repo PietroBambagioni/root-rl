@@ -10,6 +10,7 @@ import pytest
 import root_rs
 
 from rl.oracle_bridge import (
+    MAX_FAILED_SYNCS_PER_REPLY,
     SKIP_SYNC_PROMPTS,
     OracleSession,
     plan_rust_actions,
@@ -813,6 +814,47 @@ def test_session_continues_the_plan_while_the_mirror_stands_still() -> None:
     _, msg = session.decide(_move_number_request(), seat=1)
     assert msg["selection"] == 2
     assert (session.decisions, session.policy_matches, session.fallbacks) == (3, 3, 0)
+
+
+@dataclass
+class FlakyMirror:
+    """Specchio finto: le prime `fails` sincronizzazioni falliscono."""
+
+    fails: int
+    calls: int = 0
+
+    def state(self, decider: int | None = None) -> ScriptedGame:
+        return ScriptedGame([], [], seat=0)
+
+    def sync(self, projection_json: str, dice: Any, refills: Any, drawn: Any) -> int:
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise ValueError("divergenza")
+        return 1
+
+
+def test_session_keeps_syncing_after_mirror_errors_but_bounds_them_between_replies() -> None:
+    # T4.9 (da T4.7): dopo un errore lo specchio passa allo stato più vicino e può riagganciarsi
+    # più avanti, quindi la sessione non smette di sincronizzare (prima si arrendeva per il resto
+    # della partita dopo 6 errori di fila). La mod però manda i checkpoint senza aspettare e aspetta
+    # la risposta a una richiesta al massimo 30 s: fra due risposte le sync fallite sono limitate
+    limit = MAX_FAILED_SYNCS_PER_REPLY
+    s, root = _base_state()
+    mirror = FlakyMirror(fails=3 * limit)
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root, session.mirror = s, root, mirror
+    steps = iter(range(1000))
+    session._current_projection = lambda: {"step": next(steps)}  # type: ignore[method-assign]
+    calls = []
+    for _ in range(3):
+        for _ in range(10):
+            session.sync_to_current()
+        calls.append(mirror.calls)
+        # la decisione sincronizza sempre, e la sua sync conta per l'attesa della risposta
+        session.decide(_move_number_request(), seat=1)
+    assert calls == [limit, 2 * limit, 3 * limit]
+    # finiti gli errori, la sync dell'ultima decisione riaggancia lo specchio
+    assert (mirror.calls, len(session.sync_errors), session.sync_ok) == (3 * limit + 1, 3 * limit, 1)
 
 
 def test_a_mirror_sync_drops_the_remaining_plan() -> None:
