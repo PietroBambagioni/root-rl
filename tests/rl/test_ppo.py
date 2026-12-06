@@ -124,6 +124,27 @@ def test_turn_order_is_random_in_training_and_rotates_in_evaluation():
         assert sorted(game["factions"]) == sorted(FACTIONS)
 
 
+def test_digital_sympathy_vp_reaches_training_and_evaluation_games(monkeypatch):
+    # T4.10: punti Simpatia del gioco digitale (Law 8.4.2.III di default) sia nelle partite di
+    # training sia in quelle di valutazione, da cui si sceglie `best.pt`
+    import rl.ppo as ppo
+
+    assert not any(g.digital_sympathy_vp for g in SelfPlay(Config(envs=2, steps=1, hidden=16)).games)
+    cfg = Config(envs=2, steps=1, hidden=16, max_decisions=5, digital_sympathy_vp=True)
+    play = SelfPlay(cfg)
+    assert all(g.digital_sympathy_vp for g in play.games)
+    seen: list[bool] = []
+
+    def spy(*args, **kwargs):
+        g = new_game(*args, **kwargs)
+        seen.append(g.digital_sympathy_vp)
+        return g
+
+    monkeypatch.setattr(ppo, "new_game", spy)
+    evaluate(make_policy(play.games[0], cfg.hidden), cfg, games=1)
+    assert len(seen) == len(FACTIONS) and all(seen)
+
+
 def test_snapshots_are_frozen_copies_in_a_bounded_pool():
     cfg = Config(envs=1, steps=1, hidden=16, pool_size=2)
     play = SelfPlay(cfg)

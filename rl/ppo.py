@@ -97,6 +97,9 @@ class Config:
     lr_min_frac: float = 0.0  # frazione minima del LR a fine run (0 = scende linearmente a 0)
     kl_decay_iters: int = 0  # se > 0, l'ancora KL decade a 0 in questo numero di iterazioni
     threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
+    # T4.10: punti Simpatia del gioco digitale invece della plancia (Law 8.4.2.III), per i
+    # checkpoint da confrontare con le IA del gioco; al tavolo resta la Law
+    digital_sympathy_vp: bool = False
 
 
 def playing(cfg: Config) -> list[int]:
@@ -105,10 +108,12 @@ def playing(cfg: Config) -> list[int]:
 
 
 def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False,
-             order: Sequence[int] = tuple(range(len(FACTIONS)))) -> root_rs.Game:
+             order: Sequence[int] = tuple(range(len(FACTIONS))),
+             digital_sympathy_vp: bool = False) -> root_rs.Game:
     """`order` sono gli indici in FACTIONS in ordine di turno: il giocatore `p` del motore ha la
     fazione `order[p]`."""
-    game = root_rs.Game(map_json, cards_json, [FACTIONS[f] for f in order], seed, random_suits)
+    game = root_rs.Game(map_json, cards_json, [FACTIONS[f] for f in order], seed, random_suits,
+                        digital_sympathy_vp=digital_sympathy_vp)
     game.resolve_chances()
     return game
 
@@ -299,7 +304,9 @@ class SelfPlay:
         # Law 5.1.1: chi gioca per primo si sceglie a caso; anche i posti al tavolo sono casuali
         order = tuple(int(f) for f in self.rng.permutation(self.factions))
         seed = int(self.rng.integers(2**63))
-        return new_game(self.map_json, self.cards_json, seed, self.cfg.random_suits, order), order
+        game = new_game(self.map_json, self.cards_json, seed, self.cfg.random_suits, order,
+                        self.cfg.digital_sympathy_vp)
+        return game, order
 
     def _weight(self, name: str, seat: int) -> float:
         """Peso PFSP (Vinyals et al. 2019): massimo dove il learner vince metà delle volte."""
@@ -563,7 +570,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
             others = [int(f) for f in np.random.default_rng(seed + n).permutation([f for f in factions if f != faction])]
             seat = n % len(factions)
             order = others[:seat] + [faction] + others[seat:]
-            g = new_game(map_json, cards_json, seed + n, cfg.random_suits, order)
+            g = new_game(map_json, cards_json, seed + n, cfg.random_suits, order, cfg.digital_sympathy_vp)
             if isinstance(opponent, root_rs.TuberAi):  # memoria di turno della partita precedente
                 opponent.reset()
             steps: list[dict] | None = [] if record is not None and n < cfg.record_games else None
