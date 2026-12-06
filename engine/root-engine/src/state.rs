@@ -944,6 +944,9 @@ pub struct GameState {
     /// Solo per replay e specchio del gioco digitale (T4.7): a mazzo vuoto gli scarti si
     /// rimescolano alla pescata successiva, non subito come vuole la Law 2.1.
     pub(crate) delayed_refill: bool,
+    /// Solo per replay, specchio e training da benchmark (T4.10): punti Simpatia del gioco
+    /// digitale invece di quelli della plancia (Law 8.4.2.III), vedi `sympathy_vp`.
+    pub(crate) digital_sympathy_vp: bool,
 }
 
 impl Player {
@@ -1029,6 +1032,7 @@ impl GameState {
             // segnaposto, sostituito subito da advance()
             pending: Pending::Chance(Chance::Shuffle { cards: 0 }),
             delayed_refill: false,
+            digital_sympathy_vp: false,
         };
         if random_suits {
             state.stack.push(Step::SuitMarkers);

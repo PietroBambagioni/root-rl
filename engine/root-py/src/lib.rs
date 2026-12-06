@@ -40,15 +40,18 @@ impl Game {
     /// `map_json` e `cards_json` sono il contenuto di `data/maps/<mappa>.json` e
     /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance",
     /// "vagabond");
-    /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1).
+    /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1);
+    /// `digital_sympathy_vp`: punti Simpatia come nel gioco digitale invece che dalla plancia
+    /// (Law 8.4.2.III, T4.10), per i checkpoint da confrontare con le IA del gioco.
     #[new]
-    #[pyo3(signature = (map_json, cards_json, factions, seed, random_suits = false))]
+    #[pyo3(signature = (map_json, cards_json, factions, seed, random_suits = false, digital_sympathy_vp = false))]
     fn new(
         map_json: &str,
         cards_json: &str,
         factions: Vec<String>,
         seed: u64,
         random_suits: bool,
+        digital_sympathy_vp: bool,
     ) -> PyResult<Self> {
         let map = Map::from_json(map_json).map_err(value_error)?;
         let cards = CardDb::from_json(cards_json).map_err(value_error)?;
@@ -69,7 +72,8 @@ impl Game {
             seed,
             random_suits,
         };
-        let g = GameState::new(Arc::new(map), Arc::new(cards), config).map_err(value_error)?;
+        let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).map_err(value_error)?;
+        g.set_digital_sympathy_vp(digital_sympathy_vp);
         Ok(Self { g })
     }
 
@@ -109,6 +113,11 @@ impl Game {
     #[getter]
     fn global_features(&self) -> usize {
         self.g.global_features()
+    }
+
+    #[getter]
+    fn digital_sympathy_vp(&self) -> bool {
+        self.g.digital_sympathy_vp()
     }
 
     /// Chi deve decidere; None se si aspetta un evento casuale o la partita è finita.

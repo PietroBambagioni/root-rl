@@ -3,7 +3,7 @@
 
 use crate::board::{BuildingKind, MAX_PLAYERS};
 use crate::cards::{CardId, Item};
-use crate::factions::alliance::{MARTIAL_LAW_WARRIORS, SYMPATHY, SYMPATHY_VP};
+use crate::factions::alliance::MARTIAL_LAW_WARRIORS;
 use crate::factions::eyrie::{DecreeAction, Leader, ROOSTS};
 use crate::factions::marquise::{
     Placement, BUILD_COST, RECRUITER_DRAW, RECRUITER_VP, SAWMILL_VP, WORKSHOP_VP,
@@ -182,12 +182,7 @@ impl GameState {
     }
 
     pub fn alliance_next_sympathy_vp(&self, player: usize) -> u32 {
-        let on_map = self.sympathy_on_map(player);
-        if on_map < SYMPATHY {
-            SYMPATHY_VP[on_map]
-        } else {
-            0
-        }
+        self.sympathy_vp(self.sympathy_on_map(player))
     }
 
     pub fn alliance_warrior_supply_for(&self, player: usize) -> usize {
