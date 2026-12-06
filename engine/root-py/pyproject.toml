@@ -12,11 +12,13 @@ dependencies = ["numpy>=2.0"]
 module-name = "root_rs"
 
 [tool.uv]
-# uv ricompila quando cambia il codice Rust (binding o motore)
+# uv ricompila quando cambia il codice Rust (binding, motore o IA di root-ai)
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "Cargo.toml" },
     { file = "src/**/*.rs" },
     { file = "../root-engine/Cargo.toml" },
     { file = "../root-engine/src/**/*.rs" },
+    { file = "../root-ai/Cargo.toml" },
+    { file = "../root-ai/src/**/*.rs" },
 ]
