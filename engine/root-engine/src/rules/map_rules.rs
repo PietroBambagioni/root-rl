@@ -5,9 +5,13 @@ use crate::cards::CardId;
 use crate::state::{GameState, Step};
 
 impl GameState {
+    /// Pezzi di fazione nella radura, pedina del Vagabondo compresa (glossario G.10).
     fn has_pieces(&self, player: usize, clearing: usize) -> bool {
         let c = &self.board[clearing];
-        c.warriors[player] > 0 || c.buildings_of(player) > 0 || c.tokens_of(player) > 0
+        c.warriors[player] > 0
+            || c.buildings_of(player) > 0
+            || c.tokens_of(player) > 0
+            || self.pawn_in(player, clearing)
     }
 
     /// Law M.4.3: sentieri chiusi con pezzi della fazione in una delle due radure.
