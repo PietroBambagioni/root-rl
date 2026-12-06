@@ -130,3 +130,33 @@ def test_rollout_values_reject_illegal_candidates_and_bad_levels() -> None:
         g.rollout_values([illegal], 2)
     with pytest.raises(ValueError):
         g.rollout_values([int(np.flatnonzero(g.action_mask())[0])], 2, "impossible")
+
+
+def test_crn_paired_filter_accepts_consistent_gain_and_rejects_noisy_swing() -> None:
+    class MatrixGame:
+        def __init__(self, mat: list[list[float]]) -> None:
+            self.mat = mat
+
+        def action_mask(self) -> np.ndarray:
+            return np.array([1, 1], dtype=np.uint8)
+
+        def rollout_matrix(self, *_: Any) -> list[list[float]]:
+            return self.mat
+
+    logits = np.array([2.0, 1.0])
+    # 16 mondi: +3/-0 (media diff = +0.1875, std bassa -> z > 1.8) => cambia mossa
+    clean = MatrixGame([[0.0, 1.0]] * 3 + [[0.0, 0.0]] * 13)
+    assert search_action(clean, logits, SearchConfig(rollouts=16, top_k=2, margin=0.1, crn_z=1.5), seed=0) == 1
+    # 16 mondi: +9/-6 (stessa media diff = +0.1875, alta varianza -> z ≈ 0.76) => resta sulla rete
+    noisy = MatrixGame([[0.0, 1.0]] * 9 + [[1.0, 0.0]] * 6 + [[0.0, 0.0]])
+    assert search_action(noisy, logits, SearchConfig(rollouts=16, top_k=2, margin=0.1, crn_z=1.5), seed=0) == 0
+
+
+def test_asymmetric_viewer_level_rollouts_work_and_are_deterministic() -> None:
+    g = _midgame(80)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:2]
+    v1 = g.rollout_values(cands, 4, "easy", 7, 2, 5000, "hard")
+    v2 = g.rollout_values(cands, 4, "easy", 7, 1, 5000, "hard")
+    assert v1 == v2 and len(v1) == 2
+    mat = g.rollout_matrix(cands, 4, "easy", 7, 2, 5000, "hard")
+    assert len(mat) == 4 and np.allclose(np.mean(mat, axis=0), v1)

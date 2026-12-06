@@ -638,11 +638,13 @@ def main() -> None:
     parser.add_argument("--search-threads", type=int, default=2, help="thread dei rollout per bottle")
     parser.add_argument("--search-margin", type=float, default=0.1,
                         help="scarto minimo dei rollout per cambiare la mossa della rete")
+    parser.add_argument("--search-crn-z", type=float, default=0.0,
+                        help="se > 0, richiede anche un t-score appaiato CRN >= valore indicato")
     args = parser.parse_args()
     search = (
         {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
          "viewer_level": args.search_viewer_level or None,
-         "threads": args.search_threads, "margin": args.search_margin}
+         "threads": args.search_threads, "margin": args.search_margin, "crn_z": args.search_crn_z}
         if args.search_rollouts > 0 else None
     )
     checkpoints_by_faction: dict[str, str] = {}
