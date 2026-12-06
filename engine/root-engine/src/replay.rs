@@ -1364,10 +1364,10 @@ impl OracleMirror {
     }
 
     /// Avanza un clone dei candidati correnti (senza mutare lo specchio) fino a una decisione
-    /// pendente per `seat` sul passo `step_prefix` (`"VagabondDamage"`, `"BattleAmbush"`,
-    /// `"BattleEffects"`, `"FieldHospital"`, `"Outrage"`, o `""` per qualsiasi passo), usando
-    /// eventuali dadi reali `extra_dice` non ancora sincronizzati (es. durante `BattleFight`,
-    /// Law 4.3.3 / 9.2.7).
+    /// pendente per `seat` sul passo `step_prefix` (`"VagabondDamage"`, `"RemovePieces"`,
+    /// `"BattleAmbush"`, `"BattleEffects"`, `"FieldHospital"`, `"Outrage"`, o `""` per qualsiasi
+    /// passo), usando eventuali dadi reali `extra_dice` non ancora sincronizzati (es. durante
+    /// `BattleFight`, Law 4.3.3 / 9.2.7).
     pub fn find_decision(
         &self,
         seat: usize,
@@ -1441,6 +1441,17 @@ impl OracleMirror {
                     }
                     _ => None,
                 },
+                // Law 4.3.6: edifici e segnalini che chi subisce i colpi sceglie di perdere
+                "RemovePieces" => match step {
+                    Step::RemovePieces { clearing, .. } => {
+                        if clearing_hint.is_none() || clearing_hint == Some(clearing) {
+                            Some(2)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    _ => None,
+                },
                 "Outrage" => matches!(step, Step::Outrage { .. }).then_some(2),
                 _ => None,
             }
@@ -1448,7 +1459,7 @@ impl OracleMirror {
 
         let battle_search = matches!(
             step_prefix,
-            "VagabondDamage" | "BattleAmbush" | "BattleEffects"
+            "VagabondDamage" | "BattleAmbush" | "BattleEffects" | "RemovePieces"
         );
         let max_depth = 8usize;
         let max_nodes = 8_000usize;
@@ -2061,6 +2072,55 @@ mod tests {
         let mut after = g.deck.clone();
         after.sort();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn find_decision_reaches_the_pieces_the_defender_removes() {
+        // Law 4.3.6: il gioco chiede al difensore quale edificio o segnalino perdere mentre lo
+        // specchio è ancora alla scelta della radura; i dadi reali arrivano con la richiesta
+        use crate::board::{BuildingKind, Token, TokenKind};
+        use crate::testutil::{game, place_buildings};
+        let mut g = game(2);
+        g.board[0].warriors = [1, 0, 0, 0, 0];
+        place_buildings(&mut g, 0, 1, BuildingKind::Sawmill, 1);
+        place_buildings(&mut g, 0, 1, BuildingKind::Workshop, 1);
+        g.board[0].tokens.push(Token {
+            owner: 1,
+            kind: TokenKind::Wood,
+        });
+        g.start(Step::BattleClearing { attacker: 0 });
+        let mirror = OracleMirror {
+            nodes: vec![Node {
+                game: g,
+                shuffle: 0,
+                dice: 0,
+                trace: None,
+            }],
+            history: Vec::new(),
+            luck: Luck {
+                shuffles: Vec::new(),
+                dice: Some(Vec::new()),
+                quests: None,
+                ruins: None,
+            },
+            vp_adjustments: 0,
+        };
+        let found = mirror
+            .find_decision(1, "RemovePieces", vec![[1, 0]], Some(0), None)
+            .expect("RemovePieces raggiungibile");
+        assert!(matches!(
+            found.current_step(),
+            Some(Step::RemovePieces {
+                taker: 1,
+                clearing: 0,
+                left: 2,
+                ..
+            })
+        ));
+        assert!(matches!(
+            found.pending(),
+            Pending::Decision { player: 1, .. }
+        ));
     }
 
     #[test]

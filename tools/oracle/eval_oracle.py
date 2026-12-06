@@ -19,6 +19,7 @@ import fcntl
 import html
 import json
 import math
+import multiprocessing
 import os
 import random
 import shutil
@@ -81,6 +82,12 @@ def _sync_plugin(bottles: int) -> None:
             raise SystemExit(f"manca la bottle {bdir.name}: esegui tools/oracle/clone_oracle_bottles.sh {bottles}")
         dst = bdir / "drive_c/Root/BepInEx/plugins/RootOracle"
         shutil.copytree(src, dst, dirs_exist_ok=True)
+
+
+def worker_pool(workers: int) -> ProcessPoolExecutor:
+    """Pool dei worker delle bottle, sempre in `spawn`: `main()` ha già caricato torch e OpenMP, e un
+    `fork` (default su Linux fino a Python 3.13) ne copierebbe lo stato nei figli."""
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
 
 
 # Riavvii massimi di una bottle bloccata o caduta prima di rinunciare ai suoi job rimasti.
@@ -759,7 +766,7 @@ def main() -> None:
     )
 
     worker_errors: list[str] = []
-    with ProcessPoolExecutor(max_workers=args.bottles) as pool:
+    with worker_pool(args.bottles) as pool:
         futs = {
             pool.submit(
                 _run_worker,
