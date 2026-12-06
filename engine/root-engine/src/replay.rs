@@ -15,7 +15,9 @@ use crate::cards::{CardDb, CardId, Item};
 use crate::factions::vagabond::{ItemState, Relationship, RUIN_ITEMS};
 use crate::factions::Faction;
 use crate::map::{Map, Suit};
-use crate::state::{Action, Chance, ChanceOutcome, Config, GameState, Pending, SUIT_MARKERS};
+use crate::state::{
+    Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step, SUIT_MARKERS,
+};
 
 /// Indice = `Item as usize`.
 const ITEMS: [Item; Item::COUNT] = [
@@ -1337,6 +1339,166 @@ impl OracleMirror {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Avanza un clone dei candidati correnti (senza mutare lo specchio) fino a una decisione
+    /// pendente per `seat` sul passo `step_prefix` (`"VagabondDamage"`, `"BattleAmbush"`,
+    /// `"BattleEffects"`, `"FieldHospital"`, `"Outrage"`, o `""` per qualsiasi passo), usando
+    /// eventuali dadi reali `extra_dice` non ancora sincronizzati (es. durante `BattleFight`,
+    /// Law 4.3.3 / 9.2.7).
+    pub fn find_decision(
+        &self,
+        seat: usize,
+        step_prefix: &str,
+        extra_dice: Vec<[u8; 2]>,
+        clearing_hint: Option<usize>,
+        hits_hint: Option<u8>,
+    ) -> Option<GameState> {
+        use std::collections::VecDeque;
+        let dice = match &self.luck.dice {
+            Some(existing) => {
+                let mut combined = existing.clone();
+                combined.extend(extra_dice);
+                Some(combined)
+            }
+            None => Some(extra_dice),
+        };
+        let luck = Luck {
+            shuffles: self.luck.shuffles.clone(),
+            dice,
+            quests: self.luck.quests.clone(),
+            ruins: self.luck.ruins.clone(),
+        };
+        let matches_target = |g: &GameState| -> Option<u8> {
+            let Pending::Decision { player, .. } = g.pending() else {
+                return None;
+            };
+            if *player != seat {
+                return None;
+            }
+            let step = g.current_step()?;
+            match step_prefix {
+                "" => Some(2),
+                "VagabondDamage" => match step {
+                    Step::VagabondDamage { left, .. } => {
+                        if hits_hint.is_none() || hits_hint == Some(left) {
+                            Some(2)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    _ => None,
+                },
+                "BattleAmbush" => match step {
+                    Step::BattleAmbush { clearing, .. } => {
+                        if clearing_hint.is_none() || clearing_hint == Some(clearing) {
+                            Some(2)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    _ => None,
+                },
+                "BattleEffects" => match step {
+                    Step::BattleEffects { clearing, .. } => {
+                        if clearing_hint.is_none() || clearing_hint == Some(clearing) {
+                            Some(2)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    _ => None,
+                },
+                "FieldHospital" => match step {
+                    Step::FieldHospital { clearing, .. } => {
+                        if clearing_hint.is_none() || clearing_hint == Some(clearing) {
+                            Some(2)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    _ => None,
+                },
+                "Outrage" => matches!(step, Step::Outrage { .. }).then_some(2),
+                _ => None,
+            }
+        };
+
+        let battle_search = matches!(
+            step_prefix,
+            "VagabondDamage" | "BattleAmbush" | "BattleEffects"
+        );
+        let max_depth = 8usize;
+        let max_nodes = 8_000usize;
+        let mut queue: VecDeque<(Node, usize)> =
+            self.nodes.iter().cloned().map(|n| (n, 0)).collect();
+        let mut visited = 0usize;
+        let mut fallback_match: Option<GameState> = None;
+
+        while let Some((node, depth)) = queue.pop_front() {
+            if let Some(prio) = matches_target(&node.game) {
+                if prio >= 2 {
+                    return Some(node.game);
+                }
+                if fallback_match.is_none() {
+                    fallback_match = Some(node.game.clone());
+                }
+            }
+            if depth >= max_depth || visited >= max_nodes {
+                continue;
+            }
+            let children: Vec<Node> = match node.game.pending() {
+                Pending::Chance(_) => successors(&node, &luck),
+                Pending::Decision { player, question } => {
+                    let decider = *player;
+                    let mut actions = node.game.legal_actions();
+                    if battle_search {
+                        if let Some(ch) = clearing_hint {
+                            match node.game.current_step() {
+                                Some(Step::BattleClearing { .. }) => {
+                                    actions.retain(|a| *a == Action::Clearing(ch));
+                                }
+                                Some(Step::BattleDefender { clearing, .. })
+                                    if clearing == ch
+                                        && decider != seat
+                                        && actions.contains(&Action::Player(seat)) =>
+                                {
+                                    actions.retain(|a| *a == Action::Player(seat));
+                                }
+                                _ => {}
+                            }
+                        }
+                        actions.sort_by_key(|a| match (a, question) {
+                            (Action::Button(i), Question::Buttons(btns))
+                                if btns.get(*i) == Some(&Button::Battle) =>
+                            {
+                                0u8
+                            }
+                            (Action::Pass, _) => 1,
+                            (Action::Button(_), _) => 3,
+                            _ => 2,
+                        });
+                    }
+                    actions
+                        .into_iter()
+                        .filter_map(|a| {
+                            let mut next = node.clone();
+                            next.game.apply(a).ok()?;
+                            Some(next)
+                        })
+                        .collect()
+                }
+                Pending::GameOver { .. } => Vec::new(),
+            };
+            for child in children {
+                visited += 1;
+                if visited > max_nodes {
+                    break;
+                }
+                queue.push_back((child, depth + 1));
+            }
+        }
+        fallback_match
     }
 
     fn push_history(&mut self, nodes: Vec<Node>) {

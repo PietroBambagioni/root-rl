@@ -838,3 +838,117 @@ def test_eval_oracle_saves_the_bepinex_log_of_a_hung_bottle(tmp_path: Path) -> N
     assert saved is not None and saved.read_text() == "watchdog: nessun messaggio da 15s"
     assert saved.parent == tmp_path / "stalls"
     assert eo.save_hang_log(tmp_path / "Bottles", "root-oracle-9", tmp_path / "stalls", "seed8") is None
+
+
+def test_translate_eyrie_decree_matches_suit_only_on_cards() -> None:
+    # Law 7.5.2: `suit:*` nel piano del Decreto Eyrie deve abbinare le carte (incluso il Visir -> Bird)
+    # e MAI una radura dello stesso seme
+    s, root = _base_state()
+    s["card_vizier"] = FakeEntity("Card", "p1", {10140: {"id": "root.eyrie.loyalvizier"}}, [])
+    req = _swtr(
+        {
+            "c3": [
+                {
+                    "validTargets": ["card_fox", "card_vizier"],
+                    "numberToSelect": 1,
+                    "minimumToSelect": 1,
+                    "forced": True,
+                    "overrideKind": "EyrieExhaustDecreeCard",
+                }
+            ]
+        },
+        forced=True,
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Move",
+    )
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=1, plan=["suit:Bird", "clearing:3"])
+    assert matched is True
+    assert msg["selection"]["entityID"] == "c3"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["card_vizier"]
+
+    # Verifica che `suit:Fox` non abbini una radura volpe (`c0` ha 500001=Fox)
+    s["c0"].attrs[500001] = "Fox"
+    req_clearings = _swtr({"c0": [], "c3": []}, forced=True, kind="EyrieResolveDecree")
+    _, msg_c, matched_c = translate_request_with_meta(req_clearings, s, root, seat=1, plan=["suit:Fox", "clearing:3"])
+    assert matched_c is True
+    assert msg_c["selection"]["entityID"] == "c3"
+
+
+def test_vagabond_damage_fallback_avoids_torch_and_sword() -> None:
+    # Law 9.2.7 / 4.3.6: se lo specchio non fornisce il piano su AssignBattleDamange, il ripiego
+    # danneggia prima oggetti esausti e a minor impatto (Sack/Boot) anziché Torch/Sword,
+    # mantenendo matched=False per onestà della metrica
+    s, root = _base_state()
+    s["item_torch"] = FakeEntity("TuberItem", "p3", {500005: "Torch", 500013: []}, [])
+    s["item_sword"] = FakeEntity("TuberItem", "p3", {500005: "Sword", 500013: []}, [])
+    s["item_sack_ex"] = FakeEntity("TuberItem", "p3", {500005: "Sack", 500013: ["Exhausted"]}, [])
+    s["item_boot_rd"] = FakeEntity("TuberItem", "p3", {500005: "Boot", 500013: []}, [])
+    req = _swtr(
+        {
+            "p3": [
+                {
+                    "validTargets": ["item_torch", "item_sword", "item_boot_rd", "item_sack_ex"],
+                    "numberToSelect": 2,
+                    "minimumToSelect": 2,
+                    "forced": True,
+                }
+            ]
+        },
+        forced=True,
+        kind="AssignBattleDamange",
+        prompt="tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
+    )
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=3, plan=[])
+    assert matched is False
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["item_sack_ex", "item_boot_rd"]
+
+
+def test_oracle_session_uses_find_decision_for_vagabond_damage() -> None:
+    # P0: su VagabondDamageActionSelections lo specchio è fermo durante BattleFight; il ponte usa
+    # `mirror.find_decision` con i dadi reali per interrogare la rete neurale
+    s, root = _base_state()
+    s["item_torch"] = FakeEntity("TuberItem", "p3", {500005: "Torch", 500013: []}, [])
+    s["item_boot_rd"] = FakeEntity("TuberItem", "p3", {500005: "Boot", 500013: []}, [])
+    s["vb_pawn"] = FakeEntity("Pawn", "c3", {500011: "Vagabond", 500009: "Pawn"}, [])
+
+    class DamageMirror(ScriptedMirror):
+        def __init__(self) -> None:
+            super().__init__(None)
+            self.calls: list[tuple[int, str, list[list[int]], int | None, int | None]] = []
+
+        def find_decision(
+            self,
+            seat: int,
+            step_prefix: str = "",
+            extra_dice: list[list[int]] | None = None,
+            clearing_hint: int | None = None,
+            hits_hint: int | None = None,
+        ) -> Any:
+            self.calls.append((seat, step_prefix, list(extra_dice or []), clearing_hint, hits_hint))
+            return ScriptedGame(["item:Boot:ready"], [0], seat)
+
+    mirror = DamageMirror()
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root = s, root
+    session.faction_to_seat = {"MarquiseDeCat": 0, "EyrieDynasties": 1, "WoodlandAlliance": 2, "Vagabond": 3}
+    session.mirror = mirror
+    session.pending_dice = [[2, 1]]
+    req = _swtr(
+        {
+            "p3": [
+                {
+                    "validTargets": ["item_torch", "item_boot_rd"],
+                    "numberToSelect": 1,
+                    "minimumToSelect": 1,
+                    "forced": True,
+                }
+            ]
+        },
+        forced=True,
+        kind="AssignBattleDamange",
+        prompt="tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
+    )
+    _, msg = session.decide(req, seat=3)
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["item_boot_rd"]
+    assert session.policy_matches == 1 and session.fallbacks == 0
+    assert mirror.calls == [(3, "VagabondDamage", [[2, 1]], 3, 1)]

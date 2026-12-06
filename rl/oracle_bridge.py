@@ -183,6 +183,26 @@ QUEST_IDS: list[str] = [
     for q in json.loads((DATA / "cards/quests.json").read_text())
 ]
 
+CARD_SUITS: dict[str, str] = {
+    str(c["id"]): str(c["suit"]).lower()
+    for c in json.loads((DATA / "cards/base.json").read_text())
+}
+CARD_SUITS["vizier"] = "bird"
+
+# Priorità di ripiego sicuro per danneggiare oggetti del Vagabondo (Law 9.2.7 / 4.3.6): usata solo
+# se lo specchio non riesce a raggiungere `Step::VagabondDamage`, così non si spaccano mai
+# `Torch` e `Sword` per primi (mantiene `matched=False` per onestà della metrica di fedeltà).
+VAGABOND_DAMAGE_FALLBACK_ORDER: dict[str, int] = {
+    "sack": 0,
+    "boot": 1,
+    "goldstack": 2,
+    "teapot": 3,
+    "crossbow": 4,
+    "hammer": 5,
+    "sword": 6,
+    "torch": 7,
+}
+
 
 def _seat_order(state: dict[str, Any], root: str) -> list[str]:
     return [c for c in state[root].children if state[c].attrs.get(500011) in ORACLE_FACTIONS]
@@ -284,6 +304,21 @@ def _entity_matches_action(
 
     if action.startswith("card:"):
         return _entity_card_kind(state, eid) == action.split(":", 1)[1]
+
+    if action.startswith("suit:"):
+        # Law 7.5.2: match per seme SOLO su entità carta (es. Decreto Eyrie, incluso Visir -> bird),
+        # mai sulle radure
+        card_kind = _entity_card_kind(state, eid)
+        if card_kind is None:
+            return False
+        want_suit = action.split(":", 1)[1].lower()
+        card_suit = CARD_SUITS.get(card_kind)
+        if card_suit is not None:
+            return card_suit == want_suit
+        raw_suit = str(a.get(500001, "")).lower()
+        if raw_suit == "bunny":
+            raw_suit = "rabbit"
+        return raw_suit == want_suit
 
     if action.startswith("quest:"):
         idx = int(action.split(":", 1)[1])
@@ -387,6 +422,7 @@ def _pick_targets(
     need: int,
     min_sel: int,
     forced_ti: bool,
+    item_fallback_mode: str = "",
 ) -> tuple[list[str], bool]:
     """Sceglie `need` (o `min_sel..need`) bersagli da `valid_targets` seguendo `plan`.
     Restituisce `(chosen, matched_policy)` dove `matched_policy` è False se almeno uno slot
@@ -441,7 +477,34 @@ def _pick_targets(
         min_required = target_count
     matched_from_plan = len(chosen)
     filled_by_fallback = 0
-    for vt in valid_targets:
+    fallback_candidates = valid_targets
+    if len(chosen) < min_required and item_fallback_mode in ("damage", "refresh"):
+        item_tags = [(vt, _entity_item_tag(state, vt)) for vt in valid_targets]
+        if item_tags and all(tag is not None for _, tag in item_tags):
+            if item_fallback_mode == "damage":
+                # Danneggia prima oggetti esausti e a minor impatto (Sack/Boot prima di Sword/Torch)
+                fallback_candidates = [
+                    vt
+                    for vt, _ in sorted(
+                        item_tags,
+                        key=lambda pair: (
+                            0 if pair[1] and pair[1][1] == "exhausted" else 1,
+                            VAGABOND_DAMAGE_FALLBACK_ORDER.get(pair[1][0] if pair[1] else "", 99),
+                        ),
+                    )
+                ]
+            else:
+                # Ripristina prima oggetti ad alto impatto (Torch/Sword/Boot/Hammer prima di Sack)
+                fallback_candidates = [
+                    vt
+                    for vt, _ in sorted(
+                        item_tags,
+                        key=lambda pair: -VAGABOND_DAMAGE_FALLBACK_ORDER.get(
+                            pair[1][0] if pair[1] else "", -1
+                        ),
+                    )
+                ]
+    for vt in fallback_candidates:
         if len(chosen) >= min_required:
             break
         if vt not in used:
@@ -695,6 +758,12 @@ def translate_request_with_meta(
         tis = tm[k] or []
         tlists = []
         all_matched = True
+        if kind == "AssignBattleDamange" or prompt.endswith("VagabondDamageActionSelections"):
+            item_fb = "damage"
+        elif kind == "RefreshChoice" or "Refresh" in prompt:
+            item_fb = "refresh"
+        else:
+            item_fb = ""
         for ti in tis:
             vts = ti.get("validTargets") or []
             if not vts:
@@ -709,6 +778,7 @@ def translate_request_with_meta(
                 int(ti.get("numberToSelect", 1)),
                 int(ti.get("minimumToSelect", 1)),
                 bool(ti.get("forced", False)) or forced,
+                item_fallback_mode=item_fb,
             )
             all_matched = all_matched and ok_t
             if not picked and not forced and int(ti.get("minimumToSelect", 1)) <= 0:
@@ -1051,6 +1121,68 @@ class OracleSession:
             self.consecutive_sync_errors += 1
             return False
 
+    def _vagabond_clearing(self, seat: int) -> int | None:
+        """Radura corrente della pedina del Vagabondo di `seat` nello stato live (None se in foresta)."""
+        if self.state is None:
+            return None
+        # Trova il nome fazione del seggio
+        fac_name = next((f for f, s in self.faction_to_seat.items() if s == seat), None)
+        if fac_name is None:
+            return None
+        for eid, ent in self.state.items():
+            if ent.attrs.get(500011) == fac_name and ent.attrs.get(500009) == "Pawn":
+                kind, idx = _entity_node(self.state, eid)
+                return idx if kind == "clearing" else None
+        return None
+
+    def _infer_interrupt_step(self, req: dict[str, Any], seat: int) -> tuple[str | None, int | None, int | None]:
+        """Deduce `(step_prefix, clearing_hint, hits_hint)` per prompt intermedi o fuori turno
+        (danni Vagabondo, imboscate, carte di battaglia, Ospedali da campo, Oltraggio)."""
+        rval = req.get("value", {})
+        prompt = str((rval.get("prompt") or {}).get("id") or "")
+        kind = str(rval.get("kind") or rval.get("targetType") or "")
+        raw_tm: dict[str, list[dict[str, Any]]] = rval.get("targetMap") or {}
+
+        # 1. Danni al Vagabondo durante BattleFight (Law 9.2.7 / 4.3.6)
+        if prompt == "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections" or kind == "AssignBattleDamange":
+            hits: int | None = None
+            for tis in raw_tm.values():
+                for ti in tis or []:
+                    n = int(ti.get("numberToSelect", 0))
+                    if n > 0:
+                        hits = n
+                        break
+                if hits is not None:
+                    break
+            return "VagabondDamage", self._vagabond_clearing(seat), hits
+
+        # 2. Ospedali da campo (Law 6.2.3)
+        if "FieldHospital" in prompt or "FieldHospital" in kind:
+            return "FieldHospital", None, None
+
+        # 3. Oltraggio (Law 8.2.6)
+        if "Outrage" in prompt or kind == "OutrageSelection":
+            return "Outrage", None, None
+
+        # 4. Carte di interruzione in battaglia: Imboscata (Law 4.3.1) o Armerie/Genieri (Law 4.3.4)
+        if "ChooseInterruptCards" in prompt or "Ambush" in prompt or "Ambush" in kind:
+            if self.state is not None:
+                for k, tis in raw_tm.items():
+                    cand_ids = [k]
+                    for ti in tis or []:
+                        cand_ids.extend(ti.get("validTargets") or [])
+                    for eid in cand_ids:
+                        if eid in self.state:
+                            ent = self.state[eid]
+                            if ent.name in ("ArmorersAbility", "SappersAbility", "BrutalTacticsAbility"):
+                                return "BattleEffects", None, None
+                            ck = _entity_card_kind(self.state, eid) or ""
+                            if "ambush" in ck:
+                                return "BattleAmbush", None, None
+            return ("BattleEffects" if self.rolled_in_battle else "BattleAmbush"), None, None
+
+        return None, None, None
+
     def decide(self, req: dict[str, Any], seat: int) -> tuple[str, dict[str, Any]]:
         """Sincronizza lo specchio, interroga la policy sul seggio `seat` e traduce la scelta."""
         assert self.state is not None and self.mirror is not None
@@ -1066,15 +1198,37 @@ class OracleSession:
             self.sync_to_current()
         game = self.mirror.state(seat)
         plan: list[str] = []
-        if game is not None and game.decider == seat:
+        step_prefix, clearing_hint, hits_hint = self._infer_interrupt_step(req, seat)
+        if step_prefix == "VagabondDamage":
+            # P0: avanza un clone dello specchio usando i dadi reali fino a `Step::VagabondDamage`
+            # così la rete neurale sceglie davvero quali oggetti danneggiare (Law 9.2.7)
+            dmg_game = self.mirror.find_decision(
+                seat, "VagabondDamage", self.pending_dice, clearing_hint, hits_hint
+            )
+            if dmg_game is not None:
+                plan = plan_rust_actions(dmg_game, seat, self.policy_fn)
+                if plan:
+                    self.plan_hits += 1
+        elif game is not None and game.decider == seat:
             aligned = align_game_to_prompt(game, seat, req)
             plan = plan_rust_actions(aligned, seat, self.policy_fn)
             if plan:
                 self.plan_hits += 1
+        elif step_prefix is not None:
+            # Prompt di interruzione fuori turno (imboscate, Armerie/Genieri, Ospedali, Oltraggio):
+            # avanza un clone fino alla decisione di `seat` senza mutare lo specchio
+            int_game = self.mirror.find_decision(
+                seat, step_prefix, self.pending_dice, clearing_hint, hits_hint
+            )
+            if int_game is not None:
+                plan = plan_rust_actions(int_game, seat, self.policy_fn)
+                if plan:
+                    self.plan_hits += 1
         # Prima il piano residuo della decisione precedente (lo specchio non è avanzato), poi
-        # quello nuovo
+        # quello nuovo (non usiamo `plan_rest` su `VagabondDamage`, che ha appena calcolato il piano
+        # sullo stato esatto post-tiro)
         continued = False
-        if self.plan_rest:
+        if self.plan_rest and step_prefix != "VagabondDamage":
             kind, payload, continued = translate_request_with_meta(
                 req, self.state, self.root, seat, self.plan_rest, continued=True
             )

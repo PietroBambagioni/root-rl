@@ -6,7 +6,7 @@ use std::sync::Arc;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use root_ai::search::{rollout_values, RolloutConfig};
+use root_ai::search::{rollout_matrix, rollout_values, RolloutConfig};
 use root_ai::{agreement::replay_agreement, AiDifficulty, TuberAi as RustTuberAi};
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
@@ -149,6 +149,18 @@ impl Game {
         Ok(self.g.vp(player))
     }
 
+    /// True se `player` ha attivato una carta Dominio (Law 3.3.1: fuori dal tracciato VP).
+    fn has_dominance(&self, player: usize) -> PyResult<bool> {
+        self.check_player(player)?;
+        Ok(self.g.active_dominance(player).is_some())
+    }
+
+    /// Seggio del partner di Coalizione del Vagabondo `player` (Law 9.2.8), o None.
+    fn coalition_partner(&self, player: usize) -> PyResult<Option<usize>> {
+        self.check_player(player)?;
+        Ok(self.g.vagabond_coalition(player))
+    }
+
     fn action_mask<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<u8>> {
         self.g.action_mask().into_pyarray(py)
     }
@@ -228,8 +240,8 @@ impl Game {
 
     /// Ricerca al tavolo (T4.5): quota di vittoria media di chi decide per ogni indice in
     /// `candidates`, su `rollouts` mondi compatibili con quello che sa, giocati fino in fondo da
-    /// `tuber-canis` di livello `level`. Senza GIL: i thread girano in parallelo.
-    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000))]
+    /// `tuber-canis` (avversari a livello `level`, nostro seggio a `viewer_level` se indicato).
+    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000, viewer_level = None))]
     #[allow(clippy::too_many_arguments)]
     fn rollout_values(
         &self,
@@ -240,15 +252,43 @@ impl Game {
         seed: u64,
         threads: usize,
         max_steps: usize,
+        viewer_level: Option<&str>,
     ) -> PyResult<Vec<f64>> {
         let cfg = RolloutConfig {
             rollouts,
             difficulty: parse_difficulty(level)?,
+            viewer_difficulty: viewer_level.map(parse_difficulty).transpose()?,
             seed,
             max_steps,
             threads,
         };
         py.allow_threads(|| rollout_values(&self.g, &candidates, cfg))
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Matrice `(rollouts × candidates)` dei singoli rollout CRN (per test statistici appaiati).
+    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000, viewer_level = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn rollout_matrix(
+        &self,
+        py: Python<'_>,
+        candidates: Vec<usize>,
+        rollouts: usize,
+        level: &str,
+        seed: u64,
+        threads: usize,
+        max_steps: usize,
+        viewer_level: Option<&str>,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        let cfg = RolloutConfig {
+            rollouts,
+            difficulty: parse_difficulty(level)?,
+            viewer_difficulty: viewer_level.map(parse_difficulty).transpose()?,
+            seed,
+            max_steps,
+            threads,
+        };
+        py.allow_threads(|| rollout_matrix(&self.g, &candidates, cfg))
             .map_err(PyValueError::new_err)
     }
 }
@@ -434,6 +474,24 @@ impl OracleMirror {
 
     fn candidate_deciders(&self) -> Vec<Option<usize>> {
         self.inner.candidate_deciders()
+    }
+
+    #[pyo3(signature = (seat, step_prefix = "", extra_dice = Vec::new(), clearing_hint = None, hits_hint = None))]
+    fn find_decision(
+        &self,
+        py: Python<'_>,
+        seat: usize,
+        step_prefix: &str,
+        extra_dice: Vec<[u8; 2]>,
+        clearing_hint: Option<usize>,
+        hits_hint: Option<u8>,
+    ) -> Option<Game> {
+        let prefix = step_prefix.to_string();
+        py.allow_threads(|| {
+            self.inner
+                .find_decision(seat, &prefix, extra_dice, clearing_hint, hits_hint)
+        })
+        .map(|g| Game { g })
     }
 
     fn adjust_vp(&mut self, player: usize, delta: i32) {
