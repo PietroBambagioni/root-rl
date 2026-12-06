@@ -19,6 +19,7 @@ class SearchConfig:
     rollouts: int = 32
     top_k: int = 4
     level: str = "hard"
+    viewer_level: str | None = None
     threads: int = 2
     seed: int = 0
     # scarto minimo di quota di vittoria perché i rollout cambino la mossa preferita dalla rete:
@@ -35,7 +36,12 @@ def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int) -
     order = legal[np.argsort(-logits[legal], kind="stable")][: cfg.top_k]
     if len(order) == 1:
         return int(order[0])
-    values = game.rollout_values([int(i) for i in order], cfg.rollouts, cfg.level, seed, cfg.threads)
+    if cfg.viewer_level is not None and cfg.viewer_level != cfg.level:
+        values = game.rollout_values(
+            [int(i) for i in order], cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level
+        )
+    else:
+        values = game.rollout_values([int(i) for i in order], cfg.rollouts, cfg.level, seed, cfg.threads)
     best = int(np.argmax(values))
     return int(order[best] if values[best] - values[0] > cfg.margin else order[0])
 

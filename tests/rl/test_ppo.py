@@ -342,3 +342,28 @@ def test_training_with_the_tuber_ai_selects_best_on_it(tmp_path):
     best = torch.load(tmp_path / "best.pt", weights_only=True)["iteration"]
     means = [np.mean(r["vs_tuber"]) for r in rows]
     assert best == 1 + int(np.argmax(means))
+
+
+def test_mixed_opponents_and_train_factions_specialist(tmp_path):
+    cfg = Config(
+        factions=FOUR,
+        train_factions="vagabond",
+        envs=4,
+        steps=32,
+        iterations=2,
+        eval_every=2,
+        minibatches=2,
+        hidden=16,
+        eval_games=1,
+        max_decisions=200,
+        tuber_opponent="mix",
+        tuber_share=0.5,
+        mixed_opponents=True,
+        lr_min_frac=0.2,
+    )
+    train(cfg, tmp_path)
+    assert (tmp_path / "best.pt").is_file()
+    assert (tmp_path / "best_vagabond.pt").is_file()
+    assert not (tmp_path / "best_marquise.pt").is_file()
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert len(rows[-1]["vs_tuber"]) == 1

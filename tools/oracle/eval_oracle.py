@@ -154,6 +154,7 @@ def _run_worker(
     keep_logs: bool,
     timeout_s: int,
     search: dict[str, Any] | None = None,
+    checkpoints_by_faction: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Esegue un lotto di partite in una bottle Wine persistente (startup pagato 1 volta),
     riavviandola se si blocca (`run_with_restarts`). Con `search` la rete gioca con la ricerca
@@ -171,12 +172,27 @@ def _run_worker(
     metrics_path = Path(metrics_file)
     map_json = (ROOT / "data/maps/fall.json").read_text()
     cards_json = (ROOT / "data/cards/base.json").read_text()
-    if search:
-        from rl.search import SearchConfig, make_search_policy_fn
+    fac_ckpts = checkpoints_by_faction or {}
+    policy_cache: dict[tuple[str, str], Any] = {}
 
-        policy_fn = make_search_policy_fn(Path(checkpoint), SearchConfig(**search, seed=bottle_idx), threads=1)
-    else:
-        policy_fn = make_ppo_policy_fn(Path(checkpoint), threads=1)
+    def _get_policy(oracle_fac: str, job_level: str) -> Any:
+        ckpt_path = fac_ckpts.get(oracle_fac, checkpoint)
+        eff_level = job_level if (search and search.get("level") == "auto") else (search.get("level", "") if search else "")
+        key = (ckpt_path, eff_level)
+        if key not in policy_cache:
+            if search:
+                from rl.search import SearchConfig, make_search_policy_fn
+
+                s_cfg = dict(search)
+                if s_cfg.get("level") == "auto":
+                    s_cfg["level"] = job_level
+                policy_cache[key] = make_search_policy_fn(
+                    Path(ckpt_path), SearchConfig(**s_cfg, seed=bottle_idx), threads=1
+                )
+            else:
+                policy_cache[key] = make_ppo_policy_fn(Path(ckpt_path), threads=1)
+        return policy_cache[key]
+
     results: list[dict[str, Any]] = []
     # sessione e inizio della partita in corso, per registrare come stallo quella di una bottle bloccata
     live: dict[str, Any] = {}
@@ -272,7 +288,7 @@ def _run_worker(
                     "agent_faction": fac,
                     "seat_order": job["seat_order"],
                 }
-                session = OracleSession(policy_fn=policy_fn)
+                session = OracleSession(policy_fn=_get_policy(fac, str(job["level"])))
                 live.update(session=session, t0=time.perf_counter())
                 started(job)
                 wfile.write(json.dumps(cmd) + "\n")
@@ -600,6 +616,10 @@ i seggi sono ruotati in modo bilanciato e i risultati vanno letti entro l'interv
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--checkpoint-marquise", type=Path, default=None)
+    parser.add_argument("--checkpoint-eyrie", type=Path, default=None)
+    parser.add_argument("--checkpoint-alliance", type=Path, default=None)
+    parser.add_argument("--checkpoint-vagabond", type=Path, default=None)
     parser.add_argument("--games-per-level", type=int, default=128, help="Partite per livello (multiplo di 16: ogni fazione in ogni seggio)")
     parser.add_argument("--levels", type=str, default="easy,medium,hard")
     parser.add_argument("--bottles", type=int, default=4)
@@ -611,16 +631,29 @@ def main() -> None:
     parser.add_argument("--search-rollouts", type=int, default=0,
                         help="T4.5: rollout per candidata della ricerca al tavolo (0 = solo la rete)")
     parser.add_argument("--search-top-k", type=int, default=4, help="candidate della rete valutate dai rollout")
-    parser.add_argument("--search-level", type=str, default="hard", help="livello di tuber-canis nei rollout")
+    parser.add_argument("--search-level", type=str, default="hard",
+                        help="livello di tuber-canis per gli avversari nei rollout ('easy', 'medium', 'hard', o 'auto')")
+    parser.add_argument("--search-viewer-level", type=str, default="",
+                        help="livello di tuber-canis per il nostro seggio nei rollout (vuoto = uguale a --search-level)")
     parser.add_argument("--search-threads", type=int, default=2, help="thread dei rollout per bottle")
     parser.add_argument("--search-margin", type=float, default=0.1,
                         help="scarto minimo dei rollout per cambiare la mossa della rete")
     args = parser.parse_args()
     search = (
         {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
+         "viewer_level": args.search_viewer_level or None,
          "threads": args.search_threads, "margin": args.search_margin}
         if args.search_rollouts > 0 else None
     )
+    checkpoints_by_faction: dict[str, str] = {}
+    for oracle_fac, p in (
+        ("MarquiseDeCat", args.checkpoint_marquise),
+        ("EyrieDynasties", args.checkpoint_eyrie),
+        ("WoodlandAlliance", args.checkpoint_alliance),
+        ("Vagabond", args.checkpoint_vagabond),
+    ):
+        if p is not None:
+            checkpoints_by_faction[oracle_fac] = str(p)
 
     import torch
 
@@ -673,6 +706,7 @@ def main() -> None:
                 args.keep_logs,
                 args.timeout,
                 search,
+                checkpoints_by_faction or None,
             ): b + 1
             for b in range(args.bottles)
             if shards[b]

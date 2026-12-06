@@ -56,6 +56,7 @@ fn cfg(threads: usize) -> RolloutConfig {
     RolloutConfig {
         rollouts: 8,
         difficulty: AiDifficulty::Hard,
+        viewer_difficulty: None,
         seed: 5,
         max_steps: 5000,
         threads,
