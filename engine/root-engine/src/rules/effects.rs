@@ -165,8 +165,11 @@ impl GameState {
     /// edificio o segnalino (Law 3.2.1), le reazioni alla rimozione; il Vagabondo rende Ostili
     /// le fazioni di cui toglie guerrieri (Law 9.2.9.III). `pawn_damage`: danneggia subito il
     /// Vagabondo nemico nella radura (Law 9.2.3).
-    /// Law 1.1.3: in pila i guerrieri (es. Ospedali da campo) vanno sotto le reazioni a edifici e
-    /// segnalini (es. Oltraggio, oracolo `25c59342`).
+    /// Law 1.1.3: l'ordine degli effetti simultanei lo sceglierebbe chi è di turno; il motore usa
+    /// l'ordine fisso del gioco digitale (oracolo `25c59342`, deciso il 06/12/2026), che non chiede
+    /// la scelta e che lo specchio dovrebbe altrimenti indovinare. I guerrieri si tolgono per
+    /// primi, quindi le loro reazioni (es. Ospedali da campo) vanno in pila sotto quelle a edifici
+    /// e segnalini (es. Oltraggio), che si risolvono prima.
     pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize, pawn_damage: bool) {
         for enemy in self.enemies(player) {
             let w = std::mem::take(&mut self.board[c].warriors[enemy]);
