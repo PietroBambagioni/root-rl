@@ -537,28 +537,24 @@ def test_eval_oracle_summary_and_html_report(tmp_path: Path) -> None:
             "level": "easy", "faction": "Marquise", "seat": 0, "seed": 1, "winner": "Marquise",
             "won": True, "stalled": False, "seconds": 5.0, "decisions": 40, "plan_hits": 39,
             "policy_matches": 38, "fallbacks": 2, "sync_ok": 120, "sync_errors": 0,
-            "law842_vp_adjustments": 0,
             "replay_ok": True, "replay_truncated": False, "replay_error": None,
         },
         {
             "level": "easy", "faction": "Eyrie", "seat": 1, "seed": 2, "winner": "",
             "won": False, "stalled": True, "seconds": 45.0, "decisions": 50, "plan_hits": 20,
             "policy_matches": 18, "fallbacks": 32, "sync_ok": 40, "sync_errors": 6,
-            "law842_vp_adjustments": 0,
             "replay_ok": False, "replay_truncated": False, "replay_error": "stalled",
         },
         {
             "level": "hard", "faction": "Alliance", "seat": 2, "seed": 3, "winner": "Alliance",
             "won": True, "stalled": False, "seconds": 7.0, "decisions": 35, "plan_hits": 35,
             "policy_matches": 35, "fallbacks": 0, "sync_ok": 110, "sync_errors": 0,
-            "law842_vp_adjustments": 1,
             "replay_ok": True, "replay_truncated": False, "replay_error": None,
         },
         {
             "level": "hard", "faction": "Vagabond", "seat": 3, "seed": 4, "winner": "Eyrie",
             "won": False, "stalled": False, "seconds": 8.0, "decisions": 60, "plan_hits": 58,
             "policy_matches": 55, "fallbacks": 5, "sync_ok": 140, "sync_errors": 2,
-            "law842_vp_adjustments": 0,
             "replay_ok": True, "replay_truncated": True, "replay_error": None,
         },
     ]
@@ -578,7 +574,7 @@ def test_eval_oracle_summary_and_html_report(tmp_path: Path) -> None:
     assert summary["total_replay_clean"] == 2
     assert summary["total_replay_truncated"] == 1
     assert "total_law21_reconciles" not in summary  # rimescolamento come il gioco (T4.7)
-    assert summary["total_law842_vp_adjustments"] == 1
+    assert "total_law842_vp_adjustments" not in summary  # punti Simpatia come il gioco (T4.10)
     assert summary["levels"]["easy"]["games"] == 2
     assert summary["levels"]["easy"]["stalled"] == 1
     assert summary["levels"]["easy"]["win_rate"] == 0.5
@@ -590,7 +586,7 @@ def test_eval_oracle_summary_and_html_report(tmp_path: Path) -> None:
     md = format_markdown_table(summary)
     assert "| Easy |" in md and "| Hard |" in md and "Fedeltà" in md
     doc = render_html(summary, rows)
-    assert "Valutazione contro le IA" in doc and "0-diff (tronc.)" in doc and "Law 8.4.2.III" in doc
+    assert "Valutazione contro le IA" in doc and "0-diff (tronc.)" in doc
 
 
 def _eval_oracle() -> Any:

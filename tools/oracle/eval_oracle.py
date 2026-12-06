@@ -225,7 +225,6 @@ def _run_worker(
             "policy_fidelity": fidelity,
             "sync_ok": session.sync_ok,
             "sync_errors": len(session.sync_errors),
-            "law842_vp_adjustments": session.law842_vp_adjustments,
             "replay_ok": replay_ok,
             "replay_truncated": replay_truncated,
             "replay_trunc_reason": replay_trunc_reason,
@@ -499,7 +498,6 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
         fallbacks = sum(int(r.get("fallbacks", max(0, int(r.get("decisions", 0)) - int(r.get("plan_hits", 0))))) for r in sub)
         sync_errs = sum(int(r.get("sync_errors", 0)) for r in sub)
         games_sync_err = sum(1 for r in sub if int(r.get("sync_errors", 0)) > 0)
-        l842 = sum(int(r.get("law842_vp_adjustments", 0)) for r in sub)
         by_level[lv] = {
             "games": len(sub),
             "completed": len(completed),
@@ -520,7 +518,6 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
             "policy_fidelity": round(matches / decs, 4) if decs else 1.0,
             "sync_errors": sync_errs,
             "games_with_sync_errors": games_sync_err,
-            "law842_vp_adjustments": l842,
             "replay_clean": replay_clean,
             "replay_truncated": replay_truncated,
             "replay_diffs": diffs,
@@ -553,7 +550,6 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
         "policy_fidelity": round(total_matches / total_decs, 4) if total_decs else 1.0,
         "total_sync_errors": sum(v["sync_errors"] for v in by_level.values()),
         "total_games_with_sync_errors": sum(v["games_with_sync_errors"] for v in by_level.values()),
-        "total_law842_vp_adjustments": sum(v["law842_vp_adjustments"] for v in by_level.values()),
         "levels": by_level,
     }
 
@@ -625,12 +621,11 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         decs = int(r.get("decisions", 0))
         fid_txt = f"{pm}/{decs} ({pm / decs * 100:.0f}%)" if decs else "-"
         se = int(r.get("sync_errors", 0))
-        rec_txt = f"VP:{r.get('law842_vp_adjustments', 0)}"
         game_rows.append(
             f"<tr class='{badge}'><td>{html.escape(r['level'])}</td><td>{html.escape(r['faction'])}</td>"
             f"<td>S{r['seat']}</td><td>{r['seed']}</td><td>{html.escape(r['winner'])}</td>"
             f"<td>{outcome}</td><td>{r['seconds']:.1f}s</td>"
-            f"<td>{fid_txt}</td><td>{se}</td><td>{rec_txt}</td><td>{diff_txt}</td></tr>"
+            f"<td>{fid_txt}</td><td>{se}</td><td>{diff_txt}</td></tr>"
         )
     by_faction = summary.get("checkpoints_by_faction") or {}
     ckpt_txt = (
@@ -657,7 +652,6 @@ Partite: <b>{summary['total_games']}</b> (completate: {summary['total_completed'
 Vittorie: <b>{summary['win_rate'] * 100:.1f}%</b> ({summary['total_wins']}), con le Coalizioni (<code>didWin</code>) <b>{summary['did_win_rate'] * 100:.1f}%</b> ({summary['total_did_wins']})<br>
 Fedeltà policy: <b>{summary['policy_fidelity'] * 100:.1f}%</b> ({summary['total_policy_matches']}/{summary['total_decisions']}, fallback: {summary['total_fallbacks']})<br>
 Errori sync specchio: <b>{summary['total_sync_errors']}</b> ({summary['total_games_with_sync_errors']} partite) ·
-Riconciliazioni live: <b>Law 8.4.2.III={summary['total_law842_vp_adjustments']}</b> ·
 Verifica offline: <b>{summary['total_replay_clean']}</b> pulite, <b>{summary['total_replay_truncated']}</b> troncate, <b>{summary['total_replay_diffs']}</b> differenze</p>
 <h2>Win-rate per livello, fazione e seggio (parità a 4 giocatori = 25,0%; totale con IC95 di Wilson)</h2>
 <p class="meta">Il gioco digitale non è deterministico (ordine di turno, rovine e IA non dipendono dal seed):
@@ -668,7 +662,7 @@ i seggi sono ruotati in modo bilanciato e i risultati vanno letti entro l'interv
 </table>
 <h2>Ultime partite (fino a 200)</h2>
 <table>
-<thead><tr><th>Livello</th><th>Fazione</th><th>Seggio</th><th>Seed</th><th>Vincitore</th><th>Esito</th><th>Tempo</th><th>Fedeltà PPO</th><th>Sync err</th><th>Riconcil.</th><th>Verifica</th></tr></thead>
+<thead><tr><th>Livello</th><th>Fazione</th><th>Seggio</th><th>Seed</th><th>Vincitore</th><th>Esito</th><th>Tempo</th><th>Fedeltà PPO</th><th>Sync err</th><th>Verifica</th></tr></thead>
 <tbody>{''.join(game_rows)}</tbody>
 </table>
 </body></html>"""
@@ -812,7 +806,6 @@ def main() -> None:
     print(
         f"\nTempo totale: {summary['elapsed_seconds']}s | "
         f"Fedeltà policy: {summary['policy_fidelity'] * 100:.1f}% | "
-        f"Riconciliazioni: Law 8.4.2.III={summary['total_law842_vp_adjustments']} | "
         f"Differenze motore/gioco: {summary['total_replay_diffs']} | "
         f"Worker errori: {len(worker_errors)} | "
         f"Report: {args.out / 'report.html'}"

@@ -26,14 +26,12 @@ if str(ROOT / "tools" / "oracle") not in sys.path:
 from oracle_replay import _state_value, apply_in_place, flatten  # noqa: E402
 from oracle_to_replay import (  # noqa: E402
     FACTIONS as ORACLE_FACTIONS,
-    WINNING_VP,
     battle_roll,
     project,
     quest_setup,
     ruin_items,
     seats,
     suits as oracle_suits,
-    sympathy_bonus,
 )
 
 PolicyFn = Callable[[Any], int]
@@ -952,7 +950,6 @@ class OracleSession:
     pending_refills: list[list[str]] = field(default_factory=list)
     drawn_since_sync: list[str] = field(default_factory=list)
     seen_refill: bool = False
-    sympathy_vp_bonus: int = 0
     rolled_in_battle: bool = False
     vagabond_quests_set: bool = False
     vagabond_ruins_set: bool = False
@@ -975,20 +972,6 @@ class OracleSession:
     @property
     def ready(self) -> bool:
         return self.state is not None and self.mirror is not None
-
-    @property
-    def law842_vp_adjustments(self) -> int:
-        return int(self.mirror.vp_adjustments) if self.mirror is not None else 0
-
-    def _on_map_sympathy(self, owner: str) -> int:
-        assert self.state is not None
-        return sum(
-            1
-            for e in self.state.values()
-            if e.attrs.get(500010) == "Sympathy"
-            and e.attrs.get(500011) == owner
-            and self.state[e.parent].attrs.get(500000) == "Clearing"
-        )
 
     def feed_message(self, raw_msg: dict[str, Any]) -> None:
         """Applica un messaggio osservatore (`to == ""`) allo stato locale e traccia dadi/pescate."""
@@ -1040,11 +1023,6 @@ class OracleSession:
                     kind = _entity_card_kind(self.state, eid)
                     if kind is not None:
                         self.drawn_since_sync.append(kind)
-                # Law 8.4.2.III: compensazione punti Simpatia tra gioco digitale e Law
-                if self.state[eid].attrs.get(500010) == "Sympathy" and self.state[dst].attrs.get(500000) == "Clearing":
-                    extra = sympathy_bonus(self._on_map_sympathy(self.state[eid].attrs[500011]))
-                    if extra is not None:
-                        self.sympathy_vp_bonus += extra
         elif mname == "GameResults":
             results = msg["value"].get("results") or []
             self.game_results = {str(r.get("faction")): r for r in results if isinstance(r, dict)}
@@ -1060,17 +1038,6 @@ class OracleSession:
         assert self.state is not None
         proj = project(self.state, self.root)
         proj["rolls"] = self.total_rolls
-        if self.sympathy_vp_bonus and "Alliance" in self.factions:
-            a = self.factions.index("Alliance")
-            # Evita che lo specchio live dichiari GameOver a 30 VP Law quando l'Alleanza nel gioco
-            # digitale è ancora < 30 VP (Law 8.4.2.III): riallinea i VP dello specchio ai VP digitali
-            # quando ci si avvicina a 30 così l'Alleanza continua a giocare fino alla vittoria reale!
-            if proj["vp"][a] + self.sympathy_vp_bonus >= WINNING_VP - 2 and proj["vp"][a] < WINNING_VP:
-                if self.mirror is not None:
-                    self.mirror.adjust_vp(a, -self.sympathy_vp_bonus)
-                self.sympathy_vp_bonus = 0
-            else:
-                proj["vp"][a] = min(WINNING_VP, proj["vp"][a] + self.sympathy_vp_bonus)
         if "Vagabond" in self.factions and self.mirror is not None:
             q = quest_setup(self.state, self.root) if not self.vagabond_quests_set else None
             r = ruin_items(self.state, self.root, self.factions.count("Vagabond")) if not self.vagabond_ruins_set else None
@@ -1090,9 +1057,9 @@ class OracleSession:
         """Sincronizza `OracleMirror` allo stato corrente; True se agganciato."""
         if not self.ready or self.rolled_in_battle:
             return False
-        # Se il motore ha già chiuso per la Law (es. Alleanza a 30 con punti Simpatia Law), evita
-        # ricerche inutili. Dopo un errore si riprova sempre: lo specchio è passato allo stato più
-        # vicino (`OracleMirror.sync`) e può riagganciarsi più avanti
+        # Se il motore ha già chiuso la partita, evita ricerche inutili. Dopo un errore si riprova
+        # sempre: lo specchio è passato allo stato più vicino (`OracleMirror.sync`) e può
+        # riagganciarsi più avanti
         st = self.mirror.state(None)
         if st is not None and st.winner is not None:
             return False

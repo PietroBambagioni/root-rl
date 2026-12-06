@@ -31,9 +31,9 @@ Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tro
   senza Tumulto, la Law 7.8.2 ne vuole due.
 
 Punti dell'Alleanza: il gioco digitale dà per la n-esima simpatia i punti della casella n-1 della
-plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Il
-convertitore aggiunge la differenza a ogni simpatia piazzata; se con questi punti l'Alleanza arriva
-a 30 prima che nel gioco, la partita per la Law è sua (Law 3.1) e il replay si tronca lì.
+plancia (la prima vale 0), la Law 8.4.2.III quelli della casella scoperta (la prima vale 1). Le
+proiezioni tengono i punti del gioco e il motore del replay fa lo stesso (`digital_sympathy_vp`,
+T4.10).
 
 Uso: uv run python tools/oracle/oracle_to_replay.py <log.jsonl>... --out extracted/oracle_replays
 """
@@ -79,19 +79,6 @@ HOSTILE_LOG = "Log.Relationship.Hostile"
 # "Log.Charasmatic.Power" (o il Tumulto se nella riserva ne resta uno)
 EYRIE_RECRUIT_SINGLE = ("Log.Recruit.single", "eyrieWithColor")
 CHARISMATIC_TRUNCATION = "il Carismatico recluta un solo guerriero (Law 7.8.2)"
-# Law 8.4.2.III: punti delle caselle Simpatia (plancia) e quelli che dà il gioco digitale (dai
-# log; la decima casella non si è mai vista)
-SYMPATHY_VP_LAW = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]
-SYMPATHY_VP_DIGITAL = [0, 1, 1, 1, 2, 2, 3, 4, 4]
-WINNING_VP = 30
-
-
-def sympathy_bonus(on_map: int) -> int | None:
-    """Punti da aggiungere a quelli del gioco per una simpatia piazzata con `on_map` già sulla
-    mappa; None se il gioco digitale non è noto per quella casella."""
-    if on_map >= len(SYMPATHY_VP_DIGITAL):
-        return None
-    return SYMPATHY_VP_LAW[on_map] - SYMPATHY_VP_DIGITAL[on_map]
 
 
 def _children(s: State, eid: str, name: str | None = None) -> list[str]:
@@ -326,7 +313,6 @@ def convert(path: Path) -> dict[str, Any]:
     rolled = False  # battaglia fra il tiro e la fine (Law 4.3.3)
     arbiter = False  # Arbitro arruolato nella battaglia in corso (Law V.5.2)
     arbiter_roll: list[int] | None = None  # dadi della battaglia con l'Arbitro, da confrontare
-    bonus = 0  # punti della Law in più per l'Alleanza (vedi `sympathy_bonus`)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
 
     def close_refill() -> None:
@@ -338,23 +324,10 @@ def convert(path: Path) -> dict[str, Any]:
             rest.remove(c)
         refills[-1] = drawn + rest
 
-    def checkpoint(seq: int) -> bool:
-        """Registra lo stato; True se per la Law l'Alleanza ha appena vinto (Law 3.1)."""
+    def checkpoint(seq: int) -> None:
+        """Registra lo stato."""
         proj = project(state, root)
         proj["rolls"] = len(out["dice"])
-        if bonus:
-            a = out["factions"].index("Alliance")
-            proj["vp"][a] += bonus
-            if proj["vp"][a] >= WINNING_VP > proj["vp"][a] - bonus:
-                out["winner"] = a
-                out["truncated"] = {"seq": seq, "reason": "l'Alleanza arriva a 30 con i punti Simpatia della Law"}
-        for i, v in enumerate(proj["vagabond"]):
-            # Law 9.2.8: il partner ha meno punti di ogni altro giocatore, contati con la Law
-            if v and v["coalition"] is not None and checkpoints and checkpoints[-1]["state"]["vagabond"][i]["coalition"] is None:
-                fewest = min(vp for j, vp in enumerate(proj["vp"]) if j != i)
-                if proj["vp"][v["coalition"]] != fewest:
-                    out["truncated"] = {"seq": seq, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
-                    return True
         if "Vagabond" in out["factions"]:
             # il caso del setup del Vagabondo, appena il gioco l'ha preparato
             if out.get("quests") is None:
@@ -363,11 +336,6 @@ def convert(path: Path) -> dict[str, Any]:
                 out["ruin_items"] = ruin_items(state, root, out["factions"].count("Vagabond"))
         if not checkpoints or checkpoints[-1]["state"] != proj:
             checkpoints.append({"seq": seq, "state": proj})
-        return out["truncated"] is not None
-
-    def on_map(owner: str) -> int:
-        return sum(1 for e in state.values() if e.attrs.get(500010) == "Sympathy"
-                   and e.attrs.get(500011) == owner and state[e.parent].attrs.get(500000) == "Clearing")
 
     for raw in path.read_text().splitlines():
         row = json.loads(raw)
@@ -380,8 +348,8 @@ def convert(path: Path) -> dict[str, Any]:
             elif damage_due and not prompt.endswith(FIELD_HOSPITAL):
                 out["truncated"] = {"seq": seq, "reason": "rivolta nella radura del Vagabondo senza danni (Law 9.2.3.I)"}
                 break
-            if prompt != VAGABOND_DAMAGE and not rolled and checkpoint(seq):
-                break
+            if prompt != VAGABOND_DAMAGE and not rolled:
+                checkpoint(seq)
             eyrie = any(a["name"] == 500011 and a["value"] == "EyrieDynasties" for a in req.get("attributes", []))
             if prompt != NUMBER_TO_MOVE and not prompt.endswith("SelectDestination"):
                 decree_move = prompt.endswith(DECREE_MOVE)
@@ -479,14 +447,6 @@ def convert(path: Path) -> dict[str, Any]:
             out["winner"] = raw.index(won[0]) if won else None
         if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
             drawn.append(_kind(state, msg["value"]["entityID"]))
-        if msg["name"] == "EntityMoved":
-            piece = state[msg["value"]["entityID"]].attrs
-            if piece.get(500010) == "Sympathy" and state[msg["value"]["destinationID"]].attrs.get(500000) == "Clearing":
-                extra = sympathy_bonus(on_map(piece[500011]))
-                if extra is None:
-                    out["truncated"] = {"seq": seq, "reason": "decima simpatia: punti del gioco digitale non noti"}
-                    break
-                bonus += extra
         apply_in_place(state, [msg])
         if msg["name"] == "StopSequence" and msg["value"]["name"].startswith("Refill"):
             refill = project(state, root)["deck"]

@@ -521,15 +521,6 @@ impl OracleMirror {
         })
         .map(|g| Game { g })
     }
-
-    fn adjust_vp(&mut self, player: usize, delta: i32) {
-        self.inner.adjust_vp(player, delta);
-    }
-
-    #[getter]
-    fn vp_adjustments(&self) -> usize {
-        self.inner.vp_adjustments()
-    }
 }
 
 #[pymodule]

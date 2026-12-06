@@ -921,6 +921,8 @@ fn setup_initial_game(
     }
     // il gioco digitale rimescola gli scarti alla pescata successiva, non subito (Law 2.1)
     game.delayed_refill = true;
+    // e dà alla n-esima Simpatia i punti della casella n-1 (Law 8.4.2.III, T4.10)
+    game.digital_sympathy_vp = true;
     Ok(game)
 }
 
@@ -1172,8 +1174,6 @@ pub struct OracleMirror {
     nodes: Vec<Node>,
     history: Vec<Vec<Node>>,
     luck: Luck,
-    /// Numero di riallineamenti live dei VP (Law 8.4.2.III, punti Simpatia Alleanza).
-    vp_adjustments: usize,
 }
 
 impl OracleMirror {
@@ -1222,7 +1222,6 @@ impl OracleMirror {
                 quests,
                 ruins,
             },
-            vp_adjustments: 0,
         })
     }
 
@@ -1327,29 +1326,6 @@ impl OracleMirror {
             }
         }
         self.nodes.first().map(|n| n.game.clone())
-    }
-
-    /// Riduce i VP di un giocatore in tutti i candidati live (solo per `OracleMirror`, T4.7):
-    /// evita che il motore chiuda prematuramente a 30 VP quando il gioco digitale assegna meno VP
-    /// alla Simpatia dell'Alleanza (Law 8.4.2.III), così l'agente continua a giocare fino a 30 VP.
-    pub fn adjust_vp(&mut self, player: usize, delta: i32) {
-        let apply = |nodes: &mut [Node]| {
-            for n in nodes {
-                if let Some(p) = n.game.players.get_mut(player) {
-                    p.vp = p.vp.saturating_add_signed(delta);
-                }
-            }
-        };
-        apply(&mut self.nodes);
-        for prev in &mut self.history {
-            apply(prev);
-        }
-        self.vp_adjustments += 1;
-    }
-
-    /// Numero di riallineamenti live dei VP eseguiti (Law 8.4.2.III).
-    pub fn vp_adjustments(&self) -> usize {
-        self.vp_adjustments
     }
 
     /// Giocatori in attesa di decisione tra i candidati correnti (diagnostica).
@@ -1555,8 +1531,10 @@ mod tests {
             random_suits: false,
         };
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
-        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7)
+        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7) e
+        // conta i punti Simpatia del gioco (Law 8.4.2.III, T4.10)
         g.delayed_refill = true;
+        g.digital_sympathy_vp = true;
         let mut pick = Rng::new(seed);
         let mut shuffles = Vec::new();
         let (mut quests, mut ruin_items) = (None, None);
@@ -2064,11 +2042,13 @@ mod tests {
     }
 
     #[test]
-    fn oracle_mirror_adjust_vp_tracks_counter_and_clamps_at_zero() {
+    fn oracle_mirror_scores_sympathy_like_the_digital_game() {
+        // T4.10: specchio e replay contano i punti Simpatia del gioco digitale, non quelli della
+        // Law 8.4.2.III, così il motore chiude a 30 punti insieme al gioco
         let r = record_random_game(3);
         let map_json = data(&format!("maps/{}.json", r.map));
         let cards_json = data("cards/base.json");
-        let mut mirror = OracleMirror::new(
+        let mirror = OracleMirror::new(
             &map_json,
             &cards_json,
             &r.factions,
@@ -2078,15 +2058,7 @@ mod tests {
             None,
         )
         .unwrap();
-        mirror
-            .sync(&r.checkpoints[0].state, Vec::new(), r.refills.clone(), &[])
-            .unwrap();
-        assert_eq!(mirror.vp_adjustments(), 0);
-        mirror.adjust_vp(0, 5);
-        assert_eq!(mirror.state(None).unwrap().players[0].vp, 5);
-        mirror.adjust_vp(0, -100);
-        assert_eq!(mirror.state(None).unwrap().players[0].vp, 0);
-        assert_eq!(mirror.vp_adjustments(), 2);
+        assert!(mirror.state(None).unwrap().digital_sympathy_vp());
     }
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:

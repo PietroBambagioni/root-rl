@@ -6,7 +6,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "oracle"))
 from oracle_replay import Entity  # noqa: E402
-from oracle_to_replay import canonical_items, convert, project, suits, sympathy_bonus  # noqa: E402
+from oracle_to_replay import canonical_items, convert, project, suits  # noqa: E402
+from replay_corpus import replay_log  # noqa: E402
 
 LOG = Path(__file__).resolve().parents[2] / "extracted/oracle_logs/a3fedc4c-23fe-461c-82f9-9d0df39efdd9.jsonl"
 
@@ -243,29 +244,38 @@ COALITION_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond4/7402b975-13f
 
 
 @pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
-def test_coalition_chosen_with_digital_sympathy_points_truncates():
-    # Law 9.2.8: l'Alleanza ha 8 punti nel gioco, 10 con la Law (8.4.2.III): per la Law il partner
-    # è la Marchesa con 9
-    r = convert(COALITION_LOG)
-    assert r["truncated"] == {"seq": 24805, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
-
-
-def test_sympathy_bonus_is_law_minus_digital_track():
-    # Law 8.4.2.III + plancia: 1,1,1,2,2,3,4,4,4,4; gioco digitale: 0,1,1,1,2,2,3,4,4
-    assert [sympathy_bonus(n) for n in range(9)] == [1, 0, 0, 1, 0, 1, 1, 0, 0]
-    assert sympathy_bonus(9) is None  # decima casella del gioco digitale mai vista
+def test_coalition_partner_is_chosen_with_the_digital_sympathy_points():
+    # Law 9.2.8: il partner è chi ha meno punti; al seq 24805 l'Alleanza ne ha 8 nel gioco e 10 con
+    # la Law (8.4.2.III). Replay e motore contano i punti del gioco (T4.10): niente troncatura
+    out = replay_log(COALITION_LOG)
+    assert out.error is None and out.truncation is None
 
 
 ALLIANCE_LOG = LOG.parent.parent / "oracle_logs_alliance/10e9b7c6-ac9f-46ef-b715-886000cbc7c2.jsonl"
 
 
 @pytest.mark.skipif(not ALLIANCE_LOG.exists(), reason="log solo in locale")
-def test_alliance_vp_follow_the_law_track():
-    # la prima simpatia (seq 988) vale 1 per la Law, 0 nel gioco digitale
+def test_alliance_vp_are_those_of_the_digital_game():
+    # la prima simpatia (seq 988) vale 1 per la Law, 0 nel gioco digitale: il replay usa i punti
+    # del gioco, che il motore riproduce con `digital_sympathy_vp` (T4.10)
     r = convert(ALLIANCE_LOG)
     a = r["factions"].index("Alliance")
     first = next(c for c in r["checkpoints"] if any(t == ["Sympathy", a] for b in c["state"]["board"] for t in b["tokens"]))
-    assert first["seq"] == 1016 and first["state"]["vp"][a] == 1
+    assert first["seq"] == 1016 and first["state"]["vp"][a] == 0
+
+
+T49_LOGS = LOG.parents[2] / "checkpoints/eval_oracle_t49_combined/raw_logs"
+LAW_30_LOG = T49_LOGS / "bottle_2/98fa0300-da53-451a-8797-c70567d9b2e2.jsonl"
+TENTH_SYMPATHY_LOG = T49_LOGS / "bottle_6/7d06cb17-42ce-4b37-aae8-f8e4faea4a23.jsonl"
+
+
+@pytest.mark.skipif(not LAW_30_LOG.exists() or not TENTH_SYMPATHY_LOG.exists(), reason="log solo in locale")
+def test_digital_sympathy_points_replay_past_30_law_points_and_the_tenth_sympathy():
+    # T4.10: con i punti della Law l'Alleanza arrivava a 30 prima del gioco (98fa0300) e la decima
+    # Simpatia (7d06cb17) non era nota; con quelli del gioco il motore arriva in fondo
+    for path in (LAW_30_LOG, TENTH_SYMPATHY_LOG):
+        out = replay_log(path)
+        assert out.error is None and out.truncation is None, (path.name, out)
 
 
 VAGRANT_LOG = VAGABOND_LOG.parent / "3c0fe085-189e-478a-ad03-b4f226aa5b5a.jsonl"
@@ -314,7 +324,7 @@ def test_revolt_on_the_vagabond_without_damage_truncates():
 @pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
 def test_revolt_on_the_vagabond_with_damage_does_not_truncate():
     # Law 9.2.3.I: qui il gioco chiede il danno subito dopo la rivolta (seq 17820)
-    assert convert(COALITION_LOG)["truncated"]["seq"] == 24805
+    assert convert(COALITION_LOG)["truncated"] is None
 
 
 def test_ruin_flag_goes_to_the_first_copies_of_its_type():
