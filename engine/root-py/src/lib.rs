@@ -7,7 +7,10 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use root_ai::search::{rollout_matrix, rollout_values, RolloutConfig};
-use root_ai::{agreement::replay_agreement, AiDifficulty, TuberAi as RustTuberAi};
+use root_ai::{
+    agreement::{replay_agreement, replay_agreement_details},
+    AiDifficulty, TuberAi as RustTuberAi,
+};
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
     OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS,
@@ -414,6 +417,22 @@ fn replay_ai_agreement(
         .collect())
 }
 
+#[pyfunction]
+#[pyo3(signature = (replay_json, map_json, cards_json, level = "hard", seed = 0))]
+#[allow(clippy::type_complexity)]
+fn replay_ai_agreement_details(
+    py: Python<'_>,
+    replay_json: &str,
+    map_json: &str,
+    cards_json: &str,
+    level: &str,
+    seed: u64,
+) -> PyResult<Vec<(usize, String, String, String, String, bool)>> {
+    let diff = parse_difficulty(level)?;
+    py.allow_threads(|| replay_agreement_details(replay_json, map_json, cards_json, diff, seed))
+        .map_err(PyValueError::new_err)
+}
+
 /// Specchio incrementale del motore contro una partita live del gioco digitale (T4.7).
 #[pyclass(module = "root_rs")]
 struct OracleMirror {
@@ -511,5 +530,6 @@ fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TuberAi>()?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
     m.add_function(wrap_pyfunction!(replay_ai_agreement, m)?)?;
+    m.add_function(wrap_pyfunction!(replay_ai_agreement_details, m)?)?;
     Ok(())
 }
