@@ -983,8 +983,10 @@ fn setup_initial_game(
     }
     // il gioco digitale rimescola gli scarti alla pescata successiva, non subito (Law 2.1)
     game.delayed_refill = true;
-    // e dà alla n-esima Simpatia i punti della casella n-1 (Law 8.4.2.III, T4.10)
+    // dà alla n-esima Simpatia i punti della casella n-1 (Law 8.4.2.III, T4.10)
     game.digital_sympathy_vp = true;
+    // e non aggiunge le S dell'Arbitro arruolato ai colpi del difensore (Law V.5.2)
+    game.digital_arbiter = true;
     Ok(game)
 }
 
@@ -1604,10 +1606,12 @@ mod tests {
             random_suits: false,
         };
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
-        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7) e
-        // conta i punti Simpatia del gioco (Law 8.4.2.III, T4.10)
+        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7),
+        // conta i punti Simpatia del gioco (Law 8.4.2.III, T4.10) e l'Arbitro non aggiunge le sue
+        // S ai colpi (Law V.5.2, T4.10)
         g.delayed_refill = true;
         g.digital_sympathy_vp = true;
+        g.digital_arbiter = true;
         let mut pick = Rng::new(seed);
         let mut shuffles = Vec::new();
         let (mut quests, mut ruin_items) = (None, None);
@@ -2151,6 +2155,22 @@ mod tests {
         let card = moved.discard.remove(0);
         moved.players[0].hand.push(card);
         assert!(!same_state(&a, &moved));
+    }
+
+    #[test]
+    fn replay_and_mirror_give_no_arbiter_swords_like_the_digital_game() {
+        // Law V.5.2: il gioco digitale non aggiunge le S dell'Arbitro ai colpi del difensore
+        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+        let g = setup_initial_game(
+            map,
+            cards,
+            &["Eyrie".into(), "Vagabond".into()],
+            &[],
+            "test",
+        )
+        .unwrap();
+        assert!(g.digital_arbiter);
     }
 
     #[test]
