@@ -64,6 +64,8 @@ class Config:
     shaping: float = 0.5
     max_decisions: int = 3_000  # oltre, la partita si tronca (tempo scaduto, non un pareggio)
     hidden: int = 128
+    arch: str = "v1"  # "v1" (Policy) | "v2" (PolicyV2 residuale + LayerNorm + FiLM, T4.4)
+    gnn_rounds: int = 2  # default 2 per compatibilità v1; i run v2 passano --gnn-rounds 4
     eval_every: int = 10
     eval_games: int = 100
     seed: int = 0
@@ -232,8 +234,123 @@ class Policy(nn.Module):
         return logits.masked_fill(~mask, -1e9), value
 
 
-def make_policy(game: root_rs.Game, hidden: int, heads: int = 1) -> Policy:
-    return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden, heads=heads)
+# Canali d'arco fissi per PolicyV2 (T4.4): 0 sentieri aperti (Law 2.2.1), 1 foreste (Law 2.4.1),
+# 2 sentieri chiusi (Montagna, Law M.4.2), 3 fiumi/lago (Law M.3.2/M.3.5 e futuro T3.9).
+V2_EDGE_CHANNELS = 4
+
+
+def pad_adj_4ch(adjacency: np.ndarray | torch.Tensor) -> torch.Tensor:
+    """Porta un'adiacenza `(C, N, N)` a `(4, N, N)` float32 paddando con zeri i canali mancanti."""
+    adj = torch.as_tensor(adjacency, dtype=torch.float32)
+    assert adj.ndim == 3 and 1 <= adj.shape[0] <= V2_EDGE_CHANNELS, (
+        f"attesa adiacenza (C, N, N) con 1 <= C <= {V2_EDGE_CHANNELS}, ricevuto {tuple(adj.shape)}"
+    )
+    if adj.shape[0] == V2_EDGE_CHANNELS:
+        return adj
+    out = adj.new_zeros((V2_EDGE_CHANNELS, adj.shape[1], adj.shape[2]))
+    out[: adj.shape[0]] = adj
+    return out
+
+
+class PolicyV2(nn.Module):
+    """GNN residuale con LayerNorm, condizionamento FiLM dal contesto globale e pooling mascherato
+    (T4.4, rete condivisa). Nasce sempre a 4 canali d'arco per evitare migrazioni fra mappe;
+    fuori dai blocchi GNN (`glob`, `trunk`, teste) mantiene `ReLU` come `Policy` v1."""
+
+    def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int,
+                 rounds: int = 4):
+        super().__init__()
+        # Fallback non persistente per le Fasi 1-3 (Autunno): non entra nei checkpoint e viene
+        # rimosso in Fase 4 quando `adj` diventa obbligatorio su tutte le mappe.
+        self.register_buffer("default_adj", pad_adj_4ch(adjacency), persistent=False)
+        self.embed = nn.Sequential(
+            nn.Linear(root_rs.Game.CLEARING_FEATURES, hidden),
+            nn.LayerNorm(hidden),
+            nn.SiLU(),
+        )
+        self.glob = nn.Sequential(nn.Linear(global_features, 2 * hidden), nn.ReLU())
+        self.own = nn.ModuleList(nn.Linear(hidden, hidden) for _ in range(rounds))
+        self.near = nn.ModuleList(
+            nn.ModuleList(nn.Linear(hidden, hidden, bias=False) for _ in range(V2_EDGE_CHANNELS))
+            for _ in range(rounds)
+        )
+        # Canali extra (sentieri chiusi e fiumi/lago) a zero: su Autunno restano nulli, su Lago e
+        # Montagna partono senza perturbazioni casuali e ricevono gradiente pieno allo step 1.
+        for round_near in self.near:
+            for ch in range(2, V2_EDGE_CHANNELS):
+                nn.init.zeros_(round_near[ch].weight)
+        self.norm = nn.ModuleList(nn.LayerNorm(hidden) for _ in range(rounds))
+        self.film = nn.ModuleList(nn.Linear(2 * hidden, 2 * hidden) for _ in range(rounds))
+        # Inizializzazione identità per FiLM: allo step 0 (1 + gamma) = 1 e beta = 0.
+        for film in self.film:
+            nn.init.zeros_(film.weight)
+            nn.init.zeros_(film.bias)
+        self.trunk = nn.Sequential(
+            nn.Linear(4 * hidden, 2 * hidden), nn.ReLU(), nn.Linear(2 * hidden, 2 * hidden), nn.ReLU()
+        )
+        self.logits = nn.Linear(2 * hidden, n_actions)
+        # Non lineare (PLAN.md §3.1): evita che il contributo globale si cancelli nel softmax.
+        self.clearing_logit = nn.Sequential(nn.Linear(3 * hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
+        # Nome `self.value` richiesto da `update(..., value_only=True)` per il `critic_warmup`.
+        self.value = nn.Linear(2 * hidden, 1)
+
+    def encode_nodes(
+        self,
+        clearings: torch.Tensor,
+        global_: torch.Tensor,
+        adj: torch.Tensor | None = None,
+        return_trace: bool = False,
+    ):
+        if adj is None:
+            adj_t = self.default_adj.unsqueeze(0).expand(len(clearings), -1, -1, -1).to(dtype=clearings.dtype)
+        else:
+            assert adj.ndim == 4 and adj.shape[1] == V2_EDGE_CHANNELS, (
+                f"PolicyV2 richiede adj (B, {V2_EDGE_CHANNELS}, N, N), ricevuto {tuple(adj.shape)}"
+            )
+            adj_t = adj.to(dtype=clearings.dtype)
+        a_norm = adj_t / adj_t.sum(-1, keepdim=True).clamp(min=1)
+        valid = clearings.abs().sum(-1) > 0
+        vf = valid.unsqueeze(-1).to(clearings.dtype)
+        g_emb = self.glob(global_)
+        h = self.embed(clearings) * vf
+        trace = [h] if return_trace else None
+        for own, near, norm, film in zip(self.own, self.near, self.norm, self.film):
+            msg = own(h)
+            for ch, lin in enumerate(near):
+                msg = msg + lin(torch.bmm(a_norm[:, ch], h))
+            gamma, beta = film(g_emb).chunk(2, dim=-1)
+            h_new = norm(msg) * (1.0 + gamma.unsqueeze(1)) + beta.unsqueeze(1)
+            h = (h + torch.nn.functional.silu(h_new)) * vf
+            if trace is not None:
+                trace.append(h)
+        h_mean = h.sum(1) / vf.sum(1).clamp(min=1)
+        h_max = h.masked_fill(~valid.unsqueeze(-1), -1e9).amax(1)
+        h_max = h_max.masked_fill(~valid.any(1, keepdim=True), 0.0)
+        if trace is not None:
+            return h, valid, h_mean, h_max, g_emb, trace
+        return h, valid, h_mean, h_max, g_emb
+
+    def forward(
+        self,
+        clearings: torch.Tensor,
+        global_: torch.Tensor,
+        mask: torch.Tensor,
+        adj: torch.Tensor | None = None,
+    ):
+        h, _, h_mean, h_max, g_emb = self.encode_nodes(clearings, global_, adj)
+        z = self.trunk(torch.cat([h_mean, h_max, g_emb], -1))
+        hz = torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1)
+        per_clearing = self.clearing_logit(hz).squeeze(-1)
+        logits = self.logits(z)
+        value = self.value(z).squeeze(-1)
+        c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
+        logits = torch.cat([logits[:, :c], per_clearing, logits[:, c + n:]], -1)
+        return logits.masked_fill(~mask, -1e9), value
+
+
+def make_policy(game: root_rs.Game, hidden: int, heads: int = 1, rounds: int = 2) -> Policy:
+    return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden,
+                  rounds=rounds, heads=heads)
 
 
 class FactionNets(nn.Module):
@@ -254,11 +371,23 @@ class FactionNets(nn.Module):
         return logits, value
 
 
-def make_model(game: root_rs.Game, cfg: Config) -> Policy | FactionNets:
+def make_model(game: root_rs.Game, cfg: Config) -> Policy | PolicyV2 | FactionNets:
     assert not (cfg.faction_heads and cfg.faction_nets), "faction_heads e faction_nets si escludono"
+    if cfg.arch == "v2":
+        assert not (cfg.faction_heads or cfg.faction_nets), (
+            "PolicyV2 supporta solo la rete condivisa (T4.6)"
+        )
+        return PolicyV2(
+            game.global_features,
+            game.action_space_size,
+            game.adjacency(),
+            cfg.hidden,
+            rounds=cfg.gnn_rounds,
+        )
+    assert cfg.arch == "v1", f"architettura sconosciuta: {cfg.arch}"
     if cfg.faction_nets:
-        return FactionNets([make_policy(game, cfg.hidden) for _ in FACTIONS])
-    return make_policy(game, cfg.hidden, len(FACTIONS) if cfg.faction_heads else 1)
+        return FactionNets([make_policy(game, cfg.hidden, rounds=cfg.gnn_rounds) for _ in FACTIONS])
+    return make_policy(game, cfg.hidden, len(FACTIONS) if cfg.faction_heads else 1, rounds=cfg.gnn_rounds)
 
 
 def potential(game: root_rs.Game, player: int, coef: float) -> float:
@@ -835,7 +964,7 @@ def train(cfg: Config, out: Path) -> Policy:
     return model
 
 
-def load(path: Path) -> tuple[Policy, Config]:
+def load(path: Path) -> tuple[Policy | PolicyV2 | FactionNets, Config]:
     ckpt = torch.load(path, weights_only=True)
     raw = {k: v for k, v in ckpt["config"].items() if k in Config.__dataclass_fields__}
     cfg = Config(**raw)

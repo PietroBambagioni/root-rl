@@ -597,3 +597,243 @@ def test_recorded_games_replay_with_the_assigned_vagabond_character():
         assert assigned == [False]
         assert g.winner == game["winner"] and g.winners == game["winners"]
         assert [g.vp(p) for p in range(g.num_players)] == game["vp"]
+
+
+def test_policy_v2_never_samples_masked_action():
+    from rl.ppo import PolicyV2, make_model
+
+    for map_name in ("fall", "winter", "lake", "mountain"):
+        cfg = Config(map_name=map_name, arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
+        g = SelfPlay(cfg).games[0]
+        model = make_model(g, cfg)
+        assert isinstance(model, PolicyV2)
+        clearings, global_ = g.observe(g.decider)
+        mask = g.action_mask()
+        logits, value = model(
+            torch.as_tensor(clearings)[None],
+            torch.as_tensor(global_)[None],
+            torch.as_tensor(mask)[None].bool(),
+        )
+        assert torch.isfinite(value).all()
+        samples = torch.distributions.Categorical(logits=logits).sample((500,)).flatten().numpy()
+        assert mask[samples].all(), f"azione mascherata campionata su {map_name}"
+
+
+def test_policy_v2_padding_nodes_stay_zero_and_masked_pool_exact():
+    from rl.ppo import make_model
+
+    # Su Autunno ci sono 12 radure + 7 foreste = 19 nodi validi e 3 nodi padding a 0
+    cfg = Config(map_name="fall", arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
+    g = SelfPlay(cfg).games[0]
+    model = make_model(g, cfg)
+    c, gl = g.observe(g.decider)
+    c_t = torch.as_tensor(c)[None]
+    g_t = torch.as_tensor(gl)[None]
+    m_t = torch.as_tensor(g.action_mask())[None].bool()
+
+    # Randomizza FiLM così beta/bias non sono nulli e verifichiamo che il re-masking tenga 0 il padding
+    torch.manual_seed(7)
+    for film in model.film:
+        torch.nn.init.normal_(film.weight, std=0.5)
+        torch.nn.init.normal_(film.bias, std=0.5)
+
+    with torch.no_grad():
+        h_final, valid, h_mean, h_max, _, trace = model.encode_nodes(c_t, g_t, return_trace=True)
+        assert int(valid.sum()) == 19
+        assert len(trace) == cfg.gnn_rounds + 1  # dopo embed + dopo ciascun blocco GNN
+        for h_step in trace:
+            assert torch.equal(h_step[:, ~valid[0]], torch.zeros_like(h_step[:, ~valid[0]]))
+        h_valid = h_final[0, valid[0]]
+        assert torch.allclose(h_mean[0], h_valid.mean(0), atol=1e-6)
+        assert torch.allclose(h_max[0], h_valid.amax(0), atol=1e-6)
+
+        # Guardia riga tutta a zero: h_max vale 0.0 (non -1e9) e nessun NaN in logits/value
+        z_c = torch.zeros_like(c_t)
+        _, z_valid, z_mean, z_max, _ = model.encode_nodes(z_c, g_t)
+        assert not z_valid.any()
+        assert torch.equal(z_mean, torch.zeros_like(z_mean))
+        assert torch.equal(z_max, torch.zeros_like(z_max))
+        logits, val = model(z_c, g_t, m_t)
+        assert not torch.isnan(logits).any() and torch.isfinite(val).all()
+
+
+def test_policy_v2_film_init_and_global_conditioning():
+    from rl.ppo import make_model
+
+    cfg = Config(map_name="fall", arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
+    g = SelfPlay(cfg).games[0]
+    c, gl = g.observe(g.decider)
+    c_t = torch.as_tensor(c)[None]
+    g_a = torch.as_tensor(gl)[None]
+    g_b = torch.as_tensor(np.random.default_rng(123).random(gl.shape, np.float32))[None]
+    m_all = torch.ones(1, g.action_space_size, dtype=torch.bool)
+
+    # (a) A init identità (film_r weight=0, bias=0), gli embedding dei nodi h non dipendono da global_
+    torch.manual_seed(0)
+    model = make_model(g, cfg)
+    with torch.no_grad():
+        h_a, *_ = model.encode_nodes(c_t, g_a)
+        h_b, *_ = model.encode_nodes(c_t, g_b)
+    assert torch.equal(h_a, h_b)
+
+    # Un passo di ottimizzazione produce gradienti non nulli su film_r (nessuna trappola di simmetria)
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    logits, val = model(c_t, g_a, m_all)
+    loss = val.pow(2).mean() + logits[:, :10].pow(2).mean()
+    opt.zero_grad()
+    loss.backward()
+    assert any(film.weight.grad is not None and film.weight.grad.abs().max() > 0 for film in model.film)
+    opt.step()
+
+    # (b) Dopo l'aggiornamento (e con FiLM non nullo), sia h sia l'ordine relativo di clearing_logit dipendono da global_
+    c0, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
+    with torch.no_grad():
+        h_a2, *_ = model.encode_nodes(c_t, g_a)
+        h_b2, *_ = model.encode_nodes(c_t, g_b)
+        assert float((h_a2 - h_b2).abs().max()) > 1e-6
+        la, _ = model(c_t, g_a, m_all)
+        lb, _ = model(c_t, g_b, m_all)
+        pa = la[0, c0:c0 + n] - la[0, c0:c0 + n].mean()
+        pb = lb[0, c0:c0 + n] - lb[0, c0:c0 + n].mean()
+        assert float((pa - pb).abs().max()) > 1e-6
+
+
+def test_policy_v2_respects_dynamic_adjacency():
+    # Law M.4.3: apertura di un sentiero chiuso su Montagna nel canale 0 cambia logits e value
+    from rl.ppo import make_model, pad_adj_4ch
+
+    torch.manual_seed(3)
+    cfg = Config(map_name="mountain", arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
+    g = SelfPlay(cfg).games[0]
+    model = make_model(g, cfg)
+    c, gl = g.observe(g.decider)
+    c_t = torch.as_tensor(c)[None]
+    g_t = torch.as_tensor(gl)[None]
+    m_all = torch.ones(1, g.action_space_size, dtype=torch.bool)
+    adj_a = pad_adj_4ch(g.adjacency())[None]
+    adj_b = adj_a.clone()
+    # Trova due radure reali (0..12) non adiacenti e aggiungi un arco simmetrico nel canale 0
+    found = False
+    for u in range(12):
+        for v in range(u + 1, 12):
+            if adj_b[0, 0, u, v] == 0.0:
+                adj_b[0, 0, u, v] = 1.0
+                adj_b[0, 0, v, u] = 1.0
+                found = True
+                break
+        if found:
+            break
+    assert found
+    with torch.no_grad():
+        la, va = model(c_t, g_t, m_all, adj_a)
+        lb, vb = model(c_t, g_t, m_all, adj_b)
+    assert float((la - lb).abs().max()) > 1e-6
+    assert float((va - vb).abs().max()) > 1e-6
+
+
+def test_policy_v2_four_channels_and_non_persistent_default_adj():
+    import pytest
+    from rl.ppo import V2_EDGE_CHANNELS, make_model, pad_adj_4ch
+
+    assert V2_EDGE_CHANNELS == 4
+    cfg = Config(map_name="fall", arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
+    g = SelfPlay(cfg).games[0]
+    model = make_model(g, cfg)
+    sd = model.state_dict()
+    assert "default_adj" not in sd
+    for r in range(cfg.gnn_rounds):
+        for ch in range(4):
+            assert f"near.{r}.{ch}.weight" in sd
+        assert torch.equal(sd[f"near.{r}.2.weight"], torch.zeros_like(sd[f"near.{r}.2.weight"]))
+        assert torch.equal(sd[f"near.{r}.3.weight"], torch.zeros_like(sd[f"near.{r}.3.weight"]))
+
+    c, gl = g.observe(g.decider)
+    c_t = torch.as_tensor(c)[None]
+    g_t = torch.as_tensor(gl)[None]
+    m_t = torch.as_tensor(g.action_mask())[None].bool()
+    adj4 = pad_adj_4ch(g.adjacency())[None]
+    with torch.no_grad():
+        l_def, v_def = model(c_t, g_t, m_t)
+        l_exp, v_exp = model(c_t, g_t, m_t, adj4)
+    assert torch.equal(l_def, l_exp)
+    assert torch.equal(v_def, v_exp)
+
+    adj2 = torch.as_tensor(g.adjacency(), dtype=torch.float32)[None]
+    with pytest.raises((AssertionError, ValueError)):
+        model(c_t, g_t, m_t, adj2)
+
+
+def test_policy_v2_rejects_faction_heads_and_nets():
+    import pytest
+    from rl.ppo import make_model
+
+    g = SelfPlay(Config(envs=1, steps=1, hidden=16)).games[0]
+    with pytest.raises(AssertionError):
+        make_model(g, Config(arch="v2", gnn_rounds=4, hidden=16, faction_heads=True))
+    with pytest.raises(AssertionError):
+        make_model(g, Config(arch="v2", gnn_rounds=4, hidden=16, faction_nets=True))
+
+
+def test_policy_v2_checkpoint_roundtrip_and_v1_compat(tmp_path):
+    from rl.ppo import Policy, PolicyV2, make_model
+
+    cfg_v2 = Config(arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
+    g = SelfPlay(cfg_v2).games[0]
+    m_v2 = make_model(g, cfg_v2)
+    p_v2 = tmp_path / "v2.pt"
+    from dataclasses import asdict
+    torch.save({"model": m_v2.state_dict(), "config": asdict(cfg_v2), "iteration": 1}, p_v2)
+    loaded_v2, lcfg_v2 = load(p_v2)
+    assert isinstance(loaded_v2, PolicyV2)
+    assert lcfg_v2.arch == "v2" and lcfg_v2.gnn_rounds == 4
+    c, gl = g.observe(g.decider)
+    c_t, g_t, m_t = torch.as_tensor(c)[None], torch.as_tensor(gl)[None], torch.as_tensor(g.action_mask())[None].bool()
+    with torch.no_grad():
+        assert torch.equal(m_v2(c_t, g_t, m_t)[0], loaded_v2(c_t, g_t, m_t)[0])
+
+    # Vecchio checkpoint v1 senza i campi `arch` né `gnn_rounds` nel config
+    m_v1 = make_policy(g, hidden=16)
+    p_v1 = tmp_path / "v1_legacy.pt"
+    legacy_cfg = {k: v for k, v in asdict(Config(hidden=16)).items() if k not in ("arch", "gnn_rounds")}
+    torch.save({"model": m_v1.state_dict(), "config": legacy_cfg, "iteration": 1}, p_v1)
+    loaded_v1, lcfg_v1 = load(p_v1)
+    assert isinstance(loaded_v1, Policy)
+    assert lcfg_v1.arch == "v1" and lcfg_v1.gnn_rounds == 2
+    with torch.no_grad():
+        assert torch.equal(m_v1(c_t, g_t, m_t)[0], loaded_v1(c_t, g_t, m_t)[0])
+
+
+def test_policy_v2_trains_one_ppo_iteration_with_critic_warmup(tmp_path):
+    cfg = Config(
+        factions=FOUR,
+        arch="v2",
+        gnn_rounds=4,
+        hidden=32,
+        random_vagabond_character=True,
+        envs=2,
+        steps=16,
+        iterations=2,
+        critic_warmup=1,
+        epochs=1,
+        minibatches=2,
+        eval_every=2,
+        eval_games=1,
+        record_games=0,
+        max_decisions=120,
+    )
+    play = SelfPlay(cfg)
+    from rl.ppo import make_model
+    m = make_model(play.games[0], cfg)
+    b = play.collect(m)
+    sc, sg, sm = (torch.as_tensor(b[k][:4]) for k in ("clearings", "global", "mask"))
+    with torch.no_grad():
+        lb, vb = m(sc, sg, sm)
+    update(m, torch.optim.Adam(m.parameters(), lr=1e-2), b, cfg, value_only=True)
+    with torch.no_grad():
+        la, va = m(sc, sg, sm)
+    assert torch.equal(lb, la) and not torch.equal(vb, va)
+
+    train(cfg, tmp_path)
+    assert (tmp_path / "latest.pt").is_file()
+    _, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg == cfg

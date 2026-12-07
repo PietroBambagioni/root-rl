@@ -25,7 +25,8 @@ import torch.nn.functional as F
 
 from rl.baselines import greedy_bot
 from rl.env import DATA
-from rl.ppo import FACTIONS, Config, Policy, evaluate, make_model, new_game, playing, random_opponent
+from rl.ppo import (FACTIONS, Config, Policy, PolicyV2, evaluate, make_model, new_game, playing,
+                    random_opponent)
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = ROOT / "tools" / "oracle"
@@ -39,6 +40,8 @@ class BCConfig:
     factions: str = ",".join(FACTIONS)
     random_suits: bool = True
     hidden: int = 128
+    arch: str = "v1"
+    gnn_rounds: int = 2
     epochs: int = 10
     batch_size: int = 512
     lr: float = 1e-3
@@ -151,7 +154,7 @@ def _load_shard(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndar
 
 
 def _eval_split(
-    model: Policy,
+    model: Policy | PolicyV2,
     shards: list[Path],
     batch_size: int,
     internal_slice: slice | None = None,
@@ -197,8 +200,8 @@ def train_bc(
     out_dir: Path,
     cfg: BCConfig,
     run_eval: bool = True,
-) -> tuple[Policy, dict[str, object]]:
-    """Addestra `Policy` in streaming sugli shard `.npz` con cross-entropy mascherata."""
+) -> tuple[Policy | PolicyV2, dict[str, object]]:
+    """Addestra `Policy` o `PolicyV2` in streaming sugli shard `.npz` con cross-entropy mascherata."""
     assert shards, "serve almeno uno shard .npz"
     if cfg.threads > 0:
         torch.set_num_threads(cfg.threads)
@@ -210,13 +213,15 @@ def train_bc(
         factions=cfg.factions,
         random_suits=cfg.random_suits,
         hidden=cfg.hidden,
+        arch=cfg.arch,
+        gnn_rounds=cfg.gnn_rounds,
         seed=cfg.seed,
     )
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     sample_game = new_game(map_json, cards_json, cfg.seed, cfg.random_suits, playing(ppo_cfg))
     model = make_model(sample_game, ppo_cfg)
-    assert isinstance(model, Policy)
+    assert isinstance(model, (Policy, PolicyV2))
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
     shards = sorted(shards)
@@ -335,6 +340,8 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--hidden", type=int, default=128)
+    parser.add_argument("--arch", type=str, default="v1")
+    parser.add_argument("--gnn-rounds", type=int, default=2)
     parser.add_argument("--eval-games", type=int, default=200)
     parser.add_argument("--eval-random-games", type=int, default=100)
     parser.add_argument("--seed", type=int, default=0)
@@ -348,6 +355,8 @@ def main() -> None:
     cfg = BCConfig(
         random_suits=args.random_suits,
         hidden=args.hidden,
+        arch=args.arch,
+        gnn_rounds=args.gnn_rounds,
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,

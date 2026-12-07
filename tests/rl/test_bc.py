@@ -129,3 +129,34 @@ def test_ppo_warmstart_critic_warmup_and_kl_anchor(tmp_path: Path) -> None:
     )
     train(ws_cfg, ppo_dir)
     assert (ppo_dir / "latest.pt").exists()
+
+
+def test_bc_trains_and_loads_policy_v2(tmp_path: Path) -> None:
+    from rl.ppo import PolicyV2
+
+    shards_dir = tmp_path / "shards"
+    shards_dir.mkdir()
+    _synthetic_shard(shards_dir / "shard_00000.npz", samples=96)
+    out_dir = tmp_path / "out_v2"
+    cfg = BCConfig(
+        arch="v2",
+        gnn_rounds=4,
+        random_suits=True,
+        hidden=32,
+        epochs=3,
+        batch_size=32,
+        lr=3e-3,
+        eval_games=0,
+        eval_random_games=0,
+        seed=0,
+    )
+    model, summary = train_bc(sorted(shards_dir.glob("shard_*.npz")), out_dir, cfg, run_eval=False)
+    assert isinstance(model, PolicyV2)
+    assert (out_dir / "bc_best.pt").exists()
+    assert summary["train_acc"] > 0.0  # type: ignore[operator]
+    loaded, ppo_cfg = load(out_dir / "bc_best.pt")
+    assert isinstance(loaded, PolicyV2)
+    assert ppo_cfg.arch == "v2" and ppo_cfg.gnn_rounds == 4
+    with torch.no_grad():
+        rates = evaluate(loaded, ppo_cfg, random_opponent, games=1)
+    assert len(rates) == len(FACTIONS)
