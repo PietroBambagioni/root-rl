@@ -327,8 +327,9 @@ def collect_dagger_round(
                 continue
             obs_list = [(c, gl) for _, c, gl, _, _ in items]
             mask_list = [m for _, _, _, m, _ in items]
-            ct, gt, mt = tensors(obs_list, mask_list)
-            t_logits, t_val = teachers[FACTIONS[fac_i]](ct, gt, mt)
+            adj_list = [s["game"].adjacency() for s, _, _, _, _ in items]
+            ct, gt, mt, at_adj = tensors(obs_list, mask_list, adj_list)
+            t_logits, t_val = teachers[FACTIONS[fac_i]](ct, gt, mt, at_adj)
 
             c_np = ct.numpy().astype(np.float16)
             g_np = gt.numpy().astype(np.float16)
@@ -372,8 +373,9 @@ def collect_dagger_round(
             assert student is not None
             obs_s = [(c, gl) for _, c, gl, _ in student_query]
             mask_s = [m for _, _, _, m in student_query]
-            ct_s, gt_s, mt_s = tensors(obs_s, mask_s)
-            s_logits, _ = student(ct_s, gt_s, mt_s)
+            adj_s = [s["game"].adjacency() for s, _, _, _ in student_query]
+            ct_s, gt_s, mt_s, at_s = tensors(obs_s, mask_s, adj_s)
+            s_logits, _ = student(ct_s, gt_s, mt_s, at_s)
             sampled_s, greedy_s = _sample_actions(s_logits, mt_s, gen)
             legal_s = mt_s.numpy().sum(axis=-1)
             for (s, _, _, _), a, ga, lc in zip(student_query, sampled_s, greedy_s, legal_s):
@@ -448,6 +450,7 @@ def _load_distill_shard(
 def _eval_distill(
     model: nn.Module,
     val_items: Sequence[tuple[Path, slice | None]],
+    adj_fall: torch.Tensor,
     batch_size: int,
     tau: float,
     alpha: float,
@@ -474,7 +477,7 @@ def _eval_distill(
             mt = torch.from_numpy(m[start:end]).bool().to(dev)
             tlt = torch.from_numpy(tl[start:end].astype(np.float32)).to(dev)
             tvt = torch.from_numpy(tv[start:end].astype(np.float32)).to(dev)
-            sl_out, sv_out = model(ct, gt, mt)
+            sl_out, sv_out = model(ct, gt, mt, adj_fall.expand(len(mt), -1, -1, -1))
             lo, kl, vf = distill_loss(sl_out, sv_out, tlt, tvt, mt, tau=tau, alpha=alpha)
             bs = end - start
             loss_sum += float(lo.item()) * bs
@@ -534,6 +537,7 @@ def train_distill(cfg: DistillConfig, out_dir: Path) -> tuple[Policy | PolicyV2,
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     probe = new_game(map_json, cards_json, cfg.seed, cfg.random_suits, playing(ppo_cfg))
+    adj_fall = torch.as_tensor(probe.adjacency(), dtype=torch.float32, device=dev).unsqueeze(0)
     student_cpu = make_model(probe, ppo_cfg)
     assert isinstance(student_cpu, (Policy, PolicyV2))
     train_model = student_cpu if dev.type == "cpu" else copy.deepcopy(student_cpu).to(dev)
@@ -639,7 +643,7 @@ def train_distill(cfg: DistillConfig, out_dir: Path) -> tuple[Policy | PolicyV2,
                         mt = torch.from_numpy(m[bidx]).bool().to(dev)
                         tlt = torch.from_numpy(tl[bidx].astype(np.float32)).to(dev)
                         tvt = torch.from_numpy(tv[bidx].astype(np.float32)).to(dev)
-                        s_logits, s_val = train_model(ct, gt, mt)
+                        s_logits, s_val = train_model(ct, gt, mt, adj_fall.expand(len(mt), -1, -1, -1))
                         loss, kl, vf = distill_loss(s_logits, s_val, tlt, tvt, mt, tau=cfg.tau, alpha=cfg.alpha)
                         opt.zero_grad(set_to_none=True)
                         loss.backward()
@@ -654,7 +658,7 @@ def train_distill(cfg: DistillConfig, out_dir: Path) -> tuple[Policy | PolicyV2,
                             tr_ok += int((s_logits.argmax(dim=-1) == t_arg).sum().item())
                             tr_tot += bs
 
-                val_m = _eval_distill(train_model, val_items, cfg.batch_size * 2, cfg.tau, cfg.alpha, dev)
+                val_m = _eval_distill(train_model, val_items, adj_fall, cfg.batch_size * 2, cfg.tau, cfg.alpha, dev)
                 if train_model is not student_cpu:
                     _sync_cpu_model(train_model, student_cpu)
                 dt = time.perf_counter() - t_ep

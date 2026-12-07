@@ -412,7 +412,8 @@ def evaluate_candidate(
                     if cand_wait:
                         obs = [s["game"].observe(s["seat"]) for s in cand_wait]
                         masks = [s["game"].action_mask() for s in cand_wait]
-                        logits, _ = cand_model(*tensors(obs, masks))
+                        adjs = [s["game"].adjacency() for s in cand_wait]
+                        logits, _ = cand_model(*tensors(obs, masks, adjs))
                         actions = logits.argmax(dim=-1).tolist()
                         for s, a in zip(cand_wait, actions):
                             _advance_slot(s, int(a), char_actions, max_decisions)
@@ -421,7 +422,8 @@ def evaluate_candidate(
                         assert bc_model is not None
                         obs = [s["game"].observe(s["game"].decider) for s in bc_wait]
                         masks = [s["game"].action_mask() for s in bc_wait]
-                        logits, _ = bc_model(*tensors(obs, masks))
+                        adjs = [s["game"].adjacency() for s in bc_wait]
+                        logits, _ = bc_model(*tensors(obs, masks, adjs))
                         actions = logits.argmax(dim=-1).tolist()
                         for s, a in zip(bc_wait, actions):
                             _advance_slot(s, int(a), char_actions, max_decisions)

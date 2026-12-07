@@ -25,7 +25,7 @@ import torch.nn.functional as F
 
 from rl.baselines import greedy_bot
 from rl.env import DATA
-from rl.ppo import (FACTIONS, Config, Policy, PolicyV2, evaluate, make_model, new_game, playing,
+from rl.ppo import (FACTIONS, Config, Policy, PolicyV2, evaluate, make_model, model_state, new_game, playing,
                     random_opponent)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -156,6 +156,7 @@ def _load_shard(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndar
 def _eval_split(
     model: Policy | PolicyV2,
     shards: list[Path],
+    adj: torch.Tensor,
     batch_size: int,
     internal_slice: slice | None = None,
 ) -> tuple[float, float, dict[str, float]]:
@@ -177,7 +178,7 @@ def _eval_split(
                 gt = torch.from_numpy(g[start:end].astype(np.float32))
                 mt = torch.from_numpy(m[start:end]).bool()
                 at = torch.from_numpy(a[start:end])
-                logits, _ = model(ct, gt, mt)
+                logits, _ = model(ct, gt, mt, adj.expand(len(at), -1, -1, -1))
                 loss_sum += float(F.cross_entropy(logits, at, reduction="sum").item())
                 pred = logits.argmax(dim=-1).numpy()
                 hit = pred == a[start:end]
@@ -222,6 +223,8 @@ def train_bc(
     sample_game = new_game(map_json, cards_json, cfg.seed, cfg.random_suits, playing(ppo_cfg))
     model = make_model(sample_game, ppo_cfg)
     assert isinstance(model, (Policy, PolicyV2))
+    # gli shard BC non salvano l'adiacenza per campione: si usa quella iniziale di `map_name`
+    adj = torch.as_tensor(sample_game.adjacency(), dtype=torch.float32).unsqueeze(0)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
     shards = sorted(shards)
@@ -266,7 +269,7 @@ def train_bc(
                     gt = torch.from_numpy(g[bidx].astype(np.float32))
                     mt = torch.from_numpy(m[bidx]).bool()
                     at = torch.from_numpy(a[bidx])
-                    logits, _ = model(ct, gt, mt)
+                    logits, _ = model(ct, gt, mt, adj.expand(len(at), -1, -1, -1))
                     loss = F.cross_entropy(logits, at)
                     opt.zero_grad()
                     loss.backward()
@@ -278,7 +281,7 @@ def train_bc(
                         tr_correct += int((logits.argmax(dim=-1) == at).sum().item())
                         tr_total += bs
 
-            val_loss, val_acc, val_by_fac = _eval_split(model, val_shards, cfg.batch_size, val_slice)
+            val_loss, val_acc, val_by_fac = _eval_split(model, val_shards, adj, cfg.batch_size, val_slice)
             elapsed = time.perf_counter() - t0
             mean_fac_acc = float(np.mean([v for v in val_by_fac.values() if v > 0] or [val_acc]))
             row: dict[str, object] = {
@@ -311,7 +314,7 @@ def train_bc(
 
     # Carica il miglior checkpoint per la valutazione finale
     best_ckpt = torch.load(out_dir / "bc_best.pt", weights_only=True)
-    model.load_state_dict(best_ckpt["model"])
+    model.load_state_dict(model_state(best_ckpt))
     model.eval()
     if run_eval:
         if cfg.eval_random_games > 0:

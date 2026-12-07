@@ -34,7 +34,7 @@ def test_policy_never_samples_a_masked_action():
     clearings, global_ = g.observe(g.decider)
     mask = g.action_mask()
     logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(global_)[None],
-                      torch.as_tensor(mask)[None].bool())
+                      torch.as_tensor(mask)[None].bool(), torch.as_tensor(g.adjacency())[None])
     samples = torch.distributions.Categorical(logits=logits).sample((1000,)).flatten().numpy()
     assert mask[samples].all()
 
@@ -53,8 +53,9 @@ def test_clearing_choice_depends_on_the_global_features():
         c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
         mask = torch.ones(1, g.action_space_size, dtype=torch.bool)
         rows = []
+        adj = torch.as_tensor(g.adjacency())[None]
         for glob in (global_, np.random.default_rng(0).random(global_.shape, np.float32)):
-            logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(glob)[None], mask)
+            logits, _ = model(torch.as_tensor(clearings)[None], torch.as_tensor(glob)[None], mask, adj)
             per_clearing = logits[0, c:c + n]
             rows.append(per_clearing - per_clearing.mean())
         gaps.append(float((rows[0] - rows[1]).abs().max()))
@@ -252,12 +253,13 @@ def test_faction_heads_are_separate():
     clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
     global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
     mask = torch.ones(len(obs), g.action_space_size, dtype=torch.bool)
-    before = model(clearings, global_, mask)
+    adj = torch.as_tensor(np.stack([g.adjacency()] * len(obs)))
+    before = model(clearings, global_, mask, adj)
     with torch.no_grad():
         for head in (model.logits[1], model.clearing_logit[1], model.value[1]):
             for param in head.parameters():
                 param.add_(1.0)
-    after = model(clearings, global_, mask)
+    after = model(clearings, global_, mask, adj)
     for out_before, out_after in zip(before, after):
         assert torch.equal(out_before[0], out_after[0])
         assert not torch.allclose(out_before[1], out_after[1])
@@ -294,12 +296,13 @@ def test_faction_nets_share_no_parameters():
     clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
     global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
     mask = torch.ones(len(obs), g.action_space_size, dtype=torch.bool)
+    adj = torch.as_tensor(np.stack([g.adjacency()] * len(obs)))
     for f, net in enumerate(model.nets):
-        logits, value = net(clearings[f:f + 1], global_[f:f + 1], mask[f:f + 1])
-        out = model(clearings, global_, mask)
+        logits, value = net(clearings[f:f + 1], global_[f:f + 1], mask[f:f + 1], adj[f:f + 1])
+        out = model(clearings, global_, mask, adj)
         assert torch.allclose(out[0][f], logits[0]) and torch.allclose(out[1][f], value[0])
     model.zero_grad()
-    logits, value = model(clearings[:1], global_[:1], mask[:1])  # solo la Marquise
+    logits, value = model(clearings[:1], global_[:1], mask[:1], adj[:1])  # solo la Marquise
     (logits.sum() + value.sum()).backward()
     assert all(p.grad is not None for p in model.nets[0].parameters())
     assert all(p.grad is None for p in model.nets[1].parameters())
@@ -613,6 +616,7 @@ def test_policy_v2_never_samples_masked_action():
             torch.as_tensor(clearings)[None],
             torch.as_tensor(global_)[None],
             torch.as_tensor(mask)[None].bool(),
+            torch.as_tensor(g.adjacency())[None],
         )
         assert torch.isfinite(value).all()
         samples = torch.distributions.Categorical(logits=logits).sample((500,)).flatten().numpy()
@@ -630,6 +634,7 @@ def test_policy_v2_padding_nodes_stay_zero_and_masked_pool_exact():
     c_t = torch.as_tensor(c)[None]
     g_t = torch.as_tensor(gl)[None]
     m_t = torch.as_tensor(g.action_mask())[None].bool()
+    a_t = torch.as_tensor(g.adjacency())[None]
 
     # Randomizza FiLM così beta/bias non sono nulli e verifichiamo che il re-masking tenga 0 il padding
     torch.manual_seed(7)
@@ -638,7 +643,7 @@ def test_policy_v2_padding_nodes_stay_zero_and_masked_pool_exact():
         torch.nn.init.normal_(film.bias, std=0.5)
 
     with torch.no_grad():
-        h_final, valid, h_mean, h_max, _, trace = model.encode_nodes(c_t, g_t, return_trace=True)
+        h_final, valid, h_mean, h_max, _, trace = model.encode_nodes(c_t, g_t, a_t, return_trace=True)
         assert int(valid.sum()) == 19
         assert len(trace) == cfg.gnn_rounds + 1  # dopo embed + dopo ciascun blocco GNN
         for h_step in trace:
@@ -649,11 +654,11 @@ def test_policy_v2_padding_nodes_stay_zero_and_masked_pool_exact():
 
         # Guardia riga tutta a zero: h_max vale 0.0 (non -1e9) e nessun NaN in logits/value
         z_c = torch.zeros_like(c_t)
-        _, z_valid, z_mean, z_max, _ = model.encode_nodes(z_c, g_t)
+        _, z_valid, z_mean, z_max, _ = model.encode_nodes(z_c, g_t, a_t)
         assert not z_valid.any()
         assert torch.equal(z_mean, torch.zeros_like(z_mean))
         assert torch.equal(z_max, torch.zeros_like(z_max))
-        logits, val = model(z_c, g_t, m_t)
+        logits, val = model(z_c, g_t, m_t, a_t)
         assert not torch.isnan(logits).any() and torch.isfinite(val).all()
 
 
@@ -667,18 +672,19 @@ def test_policy_v2_film_init_and_global_conditioning():
     g_a = torch.as_tensor(gl)[None]
     g_b = torch.as_tensor(np.random.default_rng(123).random(gl.shape, np.float32))[None]
     m_all = torch.ones(1, g.action_space_size, dtype=torch.bool)
+    a_t = torch.as_tensor(g.adjacency())[None]
 
     # (a) A init identità (film_r weight=0, bias=0), gli embedding dei nodi h non dipendono da global_
     torch.manual_seed(0)
     model = make_model(g, cfg)
     with torch.no_grad():
-        h_a, *_ = model.encode_nodes(c_t, g_a)
-        h_b, *_ = model.encode_nodes(c_t, g_b)
+        h_a, *_ = model.encode_nodes(c_t, g_a, a_t)
+        h_b, *_ = model.encode_nodes(c_t, g_b, a_t)
     assert torch.equal(h_a, h_b)
 
     # Un passo di ottimizzazione produce gradienti non nulli su film_r (nessuna trappola di simmetria)
     opt = torch.optim.Adam(model.parameters(), lr=1e-2)
-    logits, val = model(c_t, g_a, m_all)
+    logits, val = model(c_t, g_a, m_all, a_t)
     loss = val.pow(2).mean() + logits[:, :10].pow(2).mean()
     opt.zero_grad()
     loss.backward()
@@ -688,11 +694,11 @@ def test_policy_v2_film_init_and_global_conditioning():
     # (b) Dopo l'aggiornamento (e con FiLM non nullo), sia h sia l'ordine relativo di clearing_logit dipendono da global_
     c0, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
     with torch.no_grad():
-        h_a2, *_ = model.encode_nodes(c_t, g_a)
-        h_b2, *_ = model.encode_nodes(c_t, g_b)
+        h_a2, *_ = model.encode_nodes(c_t, g_a, a_t)
+        h_b2, *_ = model.encode_nodes(c_t, g_b, a_t)
         assert float((h_a2 - h_b2).abs().max()) > 1e-6
-        la, _ = model(c_t, g_a, m_all)
-        lb, _ = model(c_t, g_b, m_all)
+        la, _ = model(c_t, g_a, m_all, a_t)
+        lb, _ = model(c_t, g_b, m_all, a_t)
         pa = la[0, c0:c0 + n] - la[0, c0:c0 + n].mean()
         pb = lb[0, c0:c0 + n] - lb[0, c0:c0 + n].mean()
         assert float((pa - pb).abs().max()) > 1e-6
@@ -700,7 +706,7 @@ def test_policy_v2_film_init_and_global_conditioning():
 
 def test_policy_v2_respects_dynamic_adjacency():
     # Law M.4.3: apertura di un sentiero chiuso su Montagna nel canale 0 cambia logits e value
-    from rl.ppo import make_model, pad_adj_4ch
+    from rl.ppo import make_model
 
     torch.manual_seed(3)
     cfg = Config(map_name="mountain", arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
@@ -710,7 +716,8 @@ def test_policy_v2_respects_dynamic_adjacency():
     c_t = torch.as_tensor(c)[None]
     g_t = torch.as_tensor(gl)[None]
     m_all = torch.ones(1, g.action_space_size, dtype=torch.bool)
-    adj_a = pad_adj_4ch(g.adjacency())[None]
+    adj_a = torch.as_tensor(g.adjacency())[None]
+    assert adj_a.shape == (1, 4, root_rs.Game.MAX_NODES, root_rs.Game.MAX_NODES)
     adj_b = adj_a.clone()
     # Trova due radure reali (0..12) non adiacenti e aggiungi un arco simmetrico nel canale 0
     found = False
@@ -731,14 +738,16 @@ def test_policy_v2_respects_dynamic_adjacency():
     assert float((va - vb).abs().max()) > 1e-6
 
 
-def test_policy_v2_four_channels_and_non_persistent_default_adj():
+def test_policy_v2_four_channels_mandatory_adj_and_no_default_adj():
     import pytest
-    from rl.ppo import V2_EDGE_CHANNELS, make_model, pad_adj_4ch
+    from rl.ppo import V2_EDGE_CHANNELS, make_model
 
+    assert root_rs.Game.EDGE_CHANNELS == 4
     assert V2_EDGE_CHANNELS == 4
     cfg = Config(map_name="fall", arch="v2", gnn_rounds=4, hidden=16, envs=1, steps=1)
     g = SelfPlay(cfg).games[0]
     model = make_model(g, cfg)
+    assert not hasattr(model, "default_adj")
     sd = model.state_dict()
     assert "default_adj" not in sd
     for r in range(cfg.gnn_rounds):
@@ -751,16 +760,33 @@ def test_policy_v2_four_channels_and_non_persistent_default_adj():
     c_t = torch.as_tensor(c)[None]
     g_t = torch.as_tensor(gl)[None]
     m_t = torch.as_tensor(g.action_mask())[None].bool()
-    adj4 = pad_adj_4ch(g.adjacency())[None]
-    with torch.no_grad():
-        l_def, v_def = model(c_t, g_t, m_t)
-        l_exp, v_exp = model(c_t, g_t, m_t, adj4)
-    assert torch.equal(l_def, l_exp)
-    assert torch.equal(v_def, v_exp)
+    adj4 = torch.as_tensor(g.adjacency())[None]
+    # Fase 4: `adj` è obbligatorio sia su PolicyV2 sia su Policy v1
+    with pytest.raises(TypeError):
+        model(c_t, g_t, m_t)  # type: ignore[call-arg]
+    m_v1 = make_policy(g, hidden=16)
+    assert not hasattr(m_v1, "adj") and "adj" not in m_v1.state_dict()
+    with pytest.raises(TypeError):
+        m_v1(c_t, g_t, m_t)  # type: ignore[call-arg]
 
-    adj2 = torch.as_tensor(g.adjacency(), dtype=torch.float32)[None]
+    # PolicyV2 rifiuta adj con solo 2 canali; accetta 4 canali
+    with torch.no_grad():
+        lo, va = model(c_t, g_t, m_t, adj4)
+    assert torch.isfinite(va).all() and lo.shape == m_t.shape
     with pytest.raises((AssertionError, ValueError)):
-        model(c_t, g_t, m_t, adj2)
+        model(c_t, g_t, m_t, adj4[:, :2])
+
+    # Policy v1 accetta 4 canali (legge i primi 2) e risponde all'adiacenza per campione (Law M.4.3)
+    opened = adj4.clone()
+    opened[0, 0, 0, 5] = opened[0, 0, 5, 0] = 1.0
+    with torch.no_grad():
+        l1, _ = m_v1(
+            c_t.expand(2, -1, -1), g_t.expand(2, -1),
+            torch.ones(2, g.action_space_size, dtype=torch.bool),
+            torch.cat([adj4, opened], dim=0),
+        )
+    c0, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
+    assert not torch.allclose(l1[0, c0:c0 + n], l1[1, c0:c0 + n])
 
 
 def test_policy_v2_rejects_faction_heads_and_nets():
@@ -788,19 +814,21 @@ def test_policy_v2_checkpoint_roundtrip_and_v1_compat(tmp_path):
     assert lcfg_v2.arch == "v2" and lcfg_v2.gnn_rounds == 4
     c, gl = g.observe(g.decider)
     c_t, g_t, m_t = torch.as_tensor(c)[None], torch.as_tensor(gl)[None], torch.as_tensor(g.action_mask())[None].bool()
+    a_t = torch.as_tensor(g.adjacency())[None]
     with torch.no_grad():
-        assert torch.equal(m_v2(c_t, g_t, m_t)[0], loaded_v2(c_t, g_t, m_t)[0])
+        assert torch.equal(m_v2(c_t, g_t, m_t, a_t)[0], loaded_v2(c_t, g_t, m_t, a_t)[0])
 
-    # Vecchio checkpoint v1 senza i campi `arch` né `gnn_rounds` nel config
+    # Vecchio checkpoint v1 senza `arch`/`gnn_rounds` E con il vecchio buffer `adj` (2 canali)
     m_v1 = make_policy(g, hidden=16)
     p_v1 = tmp_path / "v1_legacy.pt"
     legacy_cfg = {k: v for k, v in asdict(Config(hidden=16)).items() if k not in ("arch", "gnn_rounds")}
-    torch.save({"model": m_v1.state_dict(), "config": legacy_cfg, "iteration": 1}, p_v1)
+    legacy_sd = {**m_v1.state_dict(), "adj": torch.zeros(2, root_rs.Game.MAX_NODES, root_rs.Game.MAX_NODES)}
+    torch.save({"model": legacy_sd, "config": legacy_cfg, "iteration": 1}, p_v1)
     loaded_v1, lcfg_v1 = load(p_v1)
     assert isinstance(loaded_v1, Policy)
     assert lcfg_v1.arch == "v1" and lcfg_v1.gnn_rounds == 2
     with torch.no_grad():
-        assert torch.equal(m_v1(c_t, g_t, m_t)[0], loaded_v1(c_t, g_t, m_t)[0])
+        assert torch.equal(m_v1(c_t, g_t, m_t, a_t)[0], loaded_v1(c_t, g_t, m_t, a_t)[0])
 
 
 def test_policy_v2_trains_one_ppo_iteration_with_critic_warmup(tmp_path):
@@ -825,12 +853,14 @@ def test_policy_v2_trains_one_ppo_iteration_with_critic_warmup(tmp_path):
     from rl.ppo import make_model
     m = make_model(play.games[0], cfg)
     b = play.collect(m)
+    assert "adj_table" in b and "adj_index" in b
     sc, sg, sm = (torch.as_tensor(b[k][:4]) for k in ("clearings", "global", "mask"))
+    sa = torch.as_tensor(b["adj_table"][b["adj_index"][:4]])
     with torch.no_grad():
-        lb, vb = m(sc, sg, sm)
+        lb, vb = m(sc, sg, sm, sa)
     update(m, torch.optim.Adam(m.parameters(), lr=1e-2), b, cfg, value_only=True)
     with torch.no_grad():
-        la, va = m(sc, sg, sm)
+        la, va = m(sc, sg, sm, sa)
     assert torch.equal(lb, la) and not torch.equal(vb, va)
 
     train(cfg, tmp_path)
@@ -971,6 +1001,7 @@ def test_train_update_device_auto_keeps_cpu_boundary_and_persistent_adam(monkeyp
     c_t = torch.as_tensor(c, device=expected_dev)[None]
     g_t = torch.as_tensor(gl, device=expected_dev)[None]
     m_t = torch.as_tensor(g_h.action_mask(), device=expected_dev)[None].bool()
+    a_t = torch.as_tensor(g_h.adjacency(), device=expected_dev)[None]
     with torch.no_grad():
-        lo, va = m_heads(c_t, g_t, m_t)
+        lo, va = m_heads(c_t, g_t, m_t, a_t)
     assert lo.device.type == expected_dev.type and va.device.type == expected_dev.type

@@ -13,8 +13,8 @@ use root_ai::{
 };
 use root_engine::{
     clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
-    OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_CLEARINGS,
-    MAX_NODES,
+    OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, EDGE_CHANNELS,
+    MAX_CLEARINGS, MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -86,6 +86,9 @@ impl Game {
     const MAX_NODES: usize = MAX_NODES;
     #[classattr]
     const CLEARING_ACTIONS: usize = CLEARING_ACTIONS;
+    /// Canali dell'adiacenza restituita da `Game.adjacency()` (sentieri, foreste, chiusi, lago/fiumi).
+    #[classattr]
+    const EDGE_CHANNELS: usize = EDGE_CHANNELS;
 
     /// Nome di ogni colonna delle radure in `observe` (es. `p1:warriors`, `p2:token:Sympathy`).
     #[classattr]
@@ -211,13 +214,13 @@ impl Game {
         Ok((clearings, o.global.into_pyarray(py)))
     }
 
-    /// Adiacenza fra i nodi (`2 × MAX_NODES × MAX_NODES`): canale 0 i sentieri fra radure,
-    /// canale 1 le foreste (`GameState::node_adjacency`).
+    /// Adiacenza fra i nodi (`EDGE_CHANNELS × MAX_NODES × MAX_NODES`): canale 0 sentieri aperti,
+    /// canale 1 foreste, canale 2 sentieri chiusi, canale 3 lago/fiumi (`GameState::node_adjacency`).
     fn adjacency<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
         self.g
             .node_adjacency()
             .into_pyarray(py)
-            .reshape([2, MAX_NODES, MAX_NODES])
+            .reshape([EDGE_CHANNELS, MAX_NODES, MAX_NODES])
     }
 
     /// Le azioni legali in chiaro (per il debug).

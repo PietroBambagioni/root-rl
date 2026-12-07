@@ -53,10 +53,10 @@ def test_grid_slots_is_a_permutation_that_groups_similar_profiles() -> None:
 def test_layer_activations_match_policy_forward() -> None:
     game = _game()
     model = make_policy(game, hidden=8)
-    clearings, global_, mask = tensors([game.observe(game.decider)], [game.action_mask()])
+    clearings, global_, mask, adj = tensors([game.observe(game.decider)], [game.action_mask()], [game.adjacency()])
     with torch.no_grad():
-        acts = layer_activations(model, clearings, global_)
-        logits, value = model(clearings, global_, mask)
+        acts = layer_activations(model, clearings, global_, adj)
+        logits, value = model(clearings, global_, mask, adj)
     c, n = root_rs.Game.CLEARING_ACTIONS, root_rs.Game.MAX_NODES
     legal = mask[0]
     raw = torch.cat([acts["logits"][0, :c], acts["clearing_out"][0, :, 0], acts["logits"][0, c + n:]])

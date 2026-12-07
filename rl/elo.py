@@ -32,7 +32,7 @@ def policy_bot(model: Policy) -> Opponent:
 
     @torch.no_grad()
     def act(game, rng: np.random.Generator) -> int:
-        logits, _ = model(*tensors([game.observe(game.decider)], [game.action_mask()]))
+        logits, _ = model(*tensors([game.observe(game.decider)], [game.action_mask()], [game.adjacency()]))
         return int(logits.argmax())
 
     return act

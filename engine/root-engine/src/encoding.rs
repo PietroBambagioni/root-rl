@@ -14,6 +14,10 @@ use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
 /// Numeri che si possono chiedere: da 0 a 25 (i guerrieri della Marquise).
 pub const MAX_NUMBER: u32 = 25;
+/// Canali di `GameState::node_adjacency` (T4.4):
+/// 0 = sentieri aperti (Law 2.2.1), 1 = foreste (Law 2.4.1),
+/// 2 = sentieri chiusi (Law M.4.2), 3 = lago/fiumi navigabili col Traghetto (Law M.3.2 / M.3.5).
+pub const EDGE_CHANNELS: usize = 4;
 
 const BUILDING_KINDS: [BuildingKind; 7] = [
     BuildingKind::Sawmill,
@@ -144,12 +148,16 @@ impl GameState {
         CARD + self.cards.kinds
     }
 
-    /// Adiacenza fra i nodi della mappa, `2 × MAX_NODES × MAX_NODES` per righe: canale 0 i
-    /// sentieri aperti fra radure (Law 2.2.1), canale 1 le foreste con le radure che le
-    /// circondano e con le foreste vicine (Law 2.4.1).
+    /// Adiacenza fra i nodi della mappa, `EDGE_CHANNELS × MAX_NODES × MAX_NODES` per righe:
+    /// - canale 0: sentieri aperti fra radure (Law 2.2.1);
+    /// - canale 1: foreste con le radure che le circondano e con le foreste vicine (Law 2.4.1);
+    /// - canale 2: sentieri chiusi ancora coperti su Montagna (Law M.4.2);
+    /// - canale 3: fiumi/lago, popolato solo quando il Traghetto è presente (Law M.3.2 / M.3.5;
+    ///   in T3.9 con la Compagnia del Fiume si popolerà su tutte le mappe).
     pub fn node_adjacency(&self) -> Vec<f32> {
         let n = MAX_NODES;
-        let mut a = vec![0.0; 2 * n * n];
+        let stride = n * n;
+        let mut a = vec![0.0; EDGE_CHANNELS * stride];
         for (c, near) in self.map.adjacent.iter().enumerate() {
             for &d in near {
                 a[c * n + d] = 1.0;
@@ -158,11 +166,21 @@ impl GameState {
         for (i, forest) in self.map.forests.iter().enumerate() {
             let v = MAX_CLEARINGS + i;
             for &c in &forest.clearings {
-                a[(n + v) * n + c] = 1.0;
-                a[(n + c) * n + v] = 1.0;
+                a[stride + v * n + c] = 1.0;
+                a[stride + c * n + v] = 1.0;
             }
             for &other in &forest.adjacent {
-                a[(n + v) * n + MAX_CLEARINGS + other] = 1.0;
+                a[stride + v * n + MAX_CLEARINGS + other] = 1.0;
+            }
+        }
+        for &[u, v] in &self.map.closed_paths {
+            a[2 * stride + u * n + v] = 1.0;
+            a[2 * stride + v * n + u] = 1.0;
+        }
+        if self.map.ferry.is_some() {
+            for &[u, v] in &self.map.rivers {
+                a[3 * stride + u * n + v] = 1.0;
+                a[3 * stride + v * n + u] = 1.0;
             }
         }
         a
@@ -960,7 +978,7 @@ mod tests {
         assert_eq!(names[CLEARING_ACTIONS + MAX_CLEARINGS], "forest:0");
 
         let a = g.node_adjacency();
-        assert_eq!(a.len(), 2 * MAX_NODES * MAX_NODES);
+        assert_eq!(a.len(), super::EDGE_CHANNELS * MAX_NODES * MAX_NODES);
         let at = |channel: usize, u: usize, v: usize| a[(channel * MAX_NODES + u) * MAX_NODES + v];
         let paths: usize = g.map().adjacent.iter().map(Vec::len).sum();
         let channel0: f32 = a[..MAX_NODES * MAX_NODES].iter().sum();
@@ -979,6 +997,55 @@ mod tests {
             for &other in &f.adjacent {
                 assert_eq!(at(1, v, MAX_CLEARINGS + other), 1.0);
             }
+        }
+    }
+
+    #[test]
+    fn node_adjacency_four_channels_mountain_lake_and_fall() {
+        let at = |a: &[f32], ch: usize, u: usize, v: usize| a[(ch * MAX_NODES + u) * MAX_NODES + v];
+        let ch_sum = |a: &[f32], ch: usize| -> f32 {
+            a[ch * MAX_NODES * MAX_NODES..(ch + 1) * MAX_NODES * MAX_NODES]
+                .iter()
+                .sum()
+        };
+
+        // Montagna: sentieri chiusi sul canale 2 (Law M.4.2), spostati sul canale 0 all'apertura (Law M.4.3)
+        let mut mountain = new_game_on("mountain", 0);
+        let closed_before = mountain.map().closed_paths.clone();
+        assert!(!closed_before.is_empty());
+        let a_before = mountain.node_adjacency();
+        assert_eq!(a_before.len(), super::EDGE_CHANNELS * MAX_NODES * MAX_NODES);
+        assert_eq!(ch_sum(&a_before, 2) as usize, 2 * closed_before.len());
+        assert_eq!(ch_sum(&a_before, 3), 0.0);
+        let [u, v] = closed_before[0];
+        assert_eq!((at(&a_before, 0, u, v), at(&a_before, 0, v, u)), (0.0, 0.0));
+        assert_eq!((at(&a_before, 2, u, v), at(&a_before, 2, v, u)), (1.0, 1.0));
+
+        std::sync::Arc::make_mut(&mut mountain.map).open_path(0);
+        let a_after = mountain.node_adjacency();
+        assert_eq!((at(&a_after, 0, u, v), at(&a_after, 0, v, u)), (1.0, 1.0));
+        assert_eq!((at(&a_after, 2, u, v), at(&a_after, 2, v, u)), (0.0, 0.0));
+        assert_eq!(ch_sum(&a_after, 2) as usize, 2 * (closed_before.len() - 1));
+
+        // Lago: canale 3 è la cricca 4-5-8-11 del lago con Traghetto (Law M.3.2 / M.3.5)
+        let lake = new_game_on("lake", 0);
+        let a_lake = lake.node_adjacency();
+        assert_eq!(ch_sum(&a_lake, 2), 0.0);
+        assert_eq!(ch_sum(&a_lake, 3) as usize, 12); // 6 archi non orientati della cricca {4,5,8,11}
+        let coastal = [4usize, 5, 8, 11];
+        for &x in &coastal {
+            for &y in &coastal {
+                let expected = if x == y { 0.0 } else { 1.0 };
+                assert_eq!(at(&a_lake, 3, x, y), expected);
+            }
+        }
+
+        // Autunno e Inverno: nessun sentiero chiuso né Traghetto -> canali 2 e 3 a zero
+        for map_name in ["fall", "winter"] {
+            let g = new_game_on(map_name, 0);
+            let a = g.node_adjacency();
+            assert_eq!(ch_sum(&a, 2), 0.0);
+            assert_eq!(ch_sum(&a, 3), 0.0);
         }
     }
 

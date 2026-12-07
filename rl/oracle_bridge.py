@@ -1364,7 +1364,7 @@ def make_ppo_policy_fn(checkpoint_path: Path, threads: int = 1) -> PolicyFn:
     def act(game: Any) -> int:
         seat = game.decider
         assert seat is not None
-        logits, _ = model(*tensors([game.observe(seat)], [game.action_mask()]))
+        logits, _ = model(*tensors([game.observe(seat)], [game.action_mask()], [game.adjacency()]))
         return int(logits.argmax())
 
     return act

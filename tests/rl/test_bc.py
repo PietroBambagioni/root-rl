@@ -99,12 +99,13 @@ def test_ppo_warmstart_critic_warmup_and_kl_anchor(tmp_path: Path) -> None:
     sample_c = torch.as_tensor(b["clearings"][:4])
     sample_g = torch.as_tensor(b["global"][:4])
     sample_m = torch.as_tensor(b["mask"][:4])
+    sample_a = torch.as_tensor(b["adj_table"][b["adj_index"][:4]])
     with torch.no_grad():
-        logits_before, val_before = bc_model(sample_c, sample_g, sample_m)
+        logits_before, val_before = bc_model(sample_c, sample_g, sample_m, sample_a)
     opt = torch.optim.Adam(bc_model.parameters(), lr=1e-2)
     update(bc_model, opt, b, cfg, value_only=True)
     with torch.no_grad():
-        logits_after, val_after = bc_model(sample_c, sample_g, sample_m)
+        logits_after, val_after = bc_model(sample_c, sample_g, sample_m, sample_a)
     assert torch.equal(logits_before, logits_after)
     assert not torch.equal(val_before, val_after)
 

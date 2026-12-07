@@ -33,7 +33,7 @@ import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import FACTIONS, Policy, make_policy, new_game, tensors
+from rl.ppo import FACTIONS, Policy, make_policy, model_state, new_game, tensors
 
 GAP: float = 36.0  # distanza fra due strati lungo l'asse x
 # canali di `Game.adjacency()` (engine/root-py/src/lib.rs), uno strato `near` per canale in `Policy`
@@ -63,13 +63,17 @@ def grid_slots(profile: np.ndarray) -> list[int]:
     return slots.tolist()
 
 
-def layer_activations(model: Policy, clearings: torch.Tensor, global_: torch.Tensor) -> dict[str, torch.Tensor]:
+def layer_activations(model: Policy, clearings: torch.Tensor, global_: torch.Tensor,
+                      adj: torch.Tensor) -> dict[str, torch.Tensor]:
     """Uscita di ogni strato, come in `Policy.forward` (rl/ppo.py): (B, radure, n) per gli strati di
     radura, (B, n) per gli altri. I logit sono quelli grezzi, prima della maschera."""
+    n_ch = len(model.near[0])
+    a_norm = adj[:, :n_ch].to(dtype=clearings.dtype)
+    a_norm = a_norm / a_norm.sum(-1, keepdim=True).clamp(min=1)
     a = {"clearing_in": clearings, "glob_in": global_}
     h = a["h0"] = torch.relu(model.embed(clearings))
     for i, (own, near) in enumerate(zip(model.own, model.near)):
-        h = a[f"h{i + 1}"] = torch.relu(own(h) + sum(lin(adj @ h) for lin, adj in zip(near, model.adj)))
+        h = a[f"h{i + 1}"] = torch.relu(own(h) + sum(lin(torch.bmm(a_norm[:, k], h)) for k, lin in enumerate(near)))
     a["mean"], a["max"] = h.mean(1), h.amax(1)
     a["glob"] = model.glob(global_)
     a["trunk1"] = torch.relu(model.trunk[0](torch.cat([a["mean"], a["max"], a["glob"]], -1)))
@@ -186,6 +190,7 @@ def collect_states(model: Policy, games: list[dict[str, Any]]) -> tuple[list[dic
     infos: list[dict[str, Any]] = []
     obs: list[Any] = []
     masks: list[np.ndarray] = []
+    adjs: list[np.ndarray] = []
     legal: list[dict[int, str]] = []
     for gi, rec in enumerate(games):
         factions = list(rec["factions"])  # in ordine di turno, come le scrive `evaluate` in rl/ppo.py
@@ -198,15 +203,16 @@ def collect_states(model: Policy, games: list[dict[str, Any]]) -> tuple[list[dic
                 legal.append(dict(g.describe_legal()))
                 obs.append(g.observe(g.decider))
                 masks.append(g.action_mask())
+                adjs.append(g.adjacency())
                 infos.append({"game": gi, "step": k, "faction": factions[g.decider],
                               "pending": g.describe_pending(), "action": int(s["action"]),
                               "vp": [g.vp(p) for p in range(g.num_players)]})
             g.step(int(s["action"]))
             g.resolve_chances()
     with torch.no_grad():
-        clearings, global_, mask = tensors(obs, masks)
-        acts = layer_activations(model, clearings, global_)
-        logits, value = model(clearings, global_, mask)
+        clearings, global_, mask, adj = tensors(obs, masks, adjs)
+        acts = layer_activations(model, clearings, global_, adj)
+        logits, value = model(clearings, global_, mask, adj)
         probs = torch.softmax(logits, -1)
     for i, info in enumerate(infos):
         top = probs[i].topk(min(5, len(legal[i])))
@@ -221,7 +227,8 @@ def check_supported_policy(sd: dict[str, torch.Tensor]) -> None:
     """Accetta solo la `Policy` attuale di rl/ppo.py con una testa (`faction_heads` e `faction_nets` spenti)."""
     if any(k.startswith("nets.") for k in sd) or "value.1.weight" in sd:
         raise SystemExit("il checkpoint ha una testa o una rete per fazione: il visualizzatore ne disegna una sola")
-    if "logits.0.weight" not in sd or sd["adj"].shape[0] != len(ADJACENCY_CHANNELS):
+    n_near = sum(1 for k in sd if k.startswith("near.0.") and k.endswith(".weight"))
+    if "logits.0.weight" not in sd or n_near != len(ADJACENCY_CHANNELS):
         raise SystemExit("checkpoint di una versione precedente di `Policy` (rl/ppo.py): non supportato")
 
 
@@ -241,7 +248,7 @@ def build_viewer(ckpt_path: Path, out_path: Path, n_games: int = 0) -> None:
             raise SystemExit(f"il motore installato osserva {engine} (feature radura, globali, azioni), il "
                              f"checkpoint vuole {trained}: usa il motore del commit su cui è stato addestrato")
         model = make_policy(game, sd["embed.weight"].shape[0])
-        model.load_state_dict(sd)
+        model.load_state_dict(model_state(ckpt))
         model.eval()
         infos, acts = collect_states(model, [rec for _, rec in games])
         states = {"games": [name for name, _ in games], "list": infos,

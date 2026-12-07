@@ -212,19 +212,27 @@ def normalize_advantages(adv: torch.Tensor, faction: torch.Tensor, by_faction: b
     return out
 
 
+# Canali d'arco: Policy v1 resta a 2 (retro-compatibilità con i checkpoint esistenti);
+# PolicyV2 usa tutti i 4 canali esposti dal motore (`Game.EDGE_CHANNELS`, T4.4).
+V1_EDGE_CHANNELS = 2
+V2_EDGE_CHANNELS = root_rs.Game.EDGE_CHANNELS
+
+
+def model_state(ckpt: dict[str, Any]) -> dict[str, torch.Tensor]:
+    """Scarta i vecchi buffer `adj` salvati nei checkpoint v1 precedenti alla Fase 4."""
+    return {k: v for k, v in ckpt["model"].items() if k != "adj" and not k.endswith(".adj")}
+
+
 class Policy(nn.Module):
     """Con `heads > 1`, una testa per fazione (scelta da `viewer_faction`) sopra un tronco condiviso."""
 
-    def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int, rounds: int = 2,
+    def __init__(self, global_features: int, n_actions: int, channels: int, hidden: int, rounds: int = 2,
                  heads: int = 1):
         super().__init__()
-        # un canale per tipo di arco (sentieri, foreste): media dei vicini in ciascuno
-        adj = torch.as_tensor(adjacency, dtype=torch.float32)
-        self.register_buffer("adj", adj / adj.sum(2, keepdim=True).clamp(min=1))
         self.embed = nn.Linear(root_rs.Game.CLEARING_FEATURES, hidden)
         self.own = nn.ModuleList(nn.Linear(hidden, hidden) for _ in range(rounds))
         self.near = nn.ModuleList(
-            nn.ModuleList(nn.Linear(hidden, hidden, bias=False) for _ in range(adj.shape[0])) for _ in range(rounds)
+            nn.ModuleList(nn.Linear(hidden, hidden, bias=False) for _ in range(channels)) for _ in range(rounds)
         )
         self.glob = nn.Sequential(nn.Linear(global_features, 2 * hidden), nn.ReLU())
         self.trunk = nn.Sequential(
@@ -238,10 +246,19 @@ class Policy(nn.Module):
         )
         self.value = nn.ModuleList(nn.Linear(2 * hidden, 1) for _ in range(heads))
 
-    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
+    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor, adj: torch.Tensor):
+        """`adj` (`batch × canali × nodi × nodi`) è l'adiacenza di ogni campione (`Game.adjacency`):
+        cambia a metà partita quando si apre un sentiero (Law M.4.3) e da una mappa all'altra.
+        Per retro-compatibilità con i checkpoint v1 (2 canali) legge i primi `len(self.near[0])` canali."""
+        n_ch = len(self.near[0])
+        assert adj.ndim == 4 and adj.shape[1] >= n_ch, (
+            f"Policy richiede adj (B, >={n_ch}, N, N), ricevuto {tuple(adj.shape)}"
+        )
+        a_norm = adj[:, :n_ch].to(dtype=clearings.dtype)
+        a_norm = a_norm / a_norm.sum(-1, keepdim=True).clamp(min=1)
         h = torch.relu(self.embed(clearings))
         for own, near in zip(self.own, self.near):
-            h = torch.relu(own(h) + sum(lin(a @ h) for lin, a in zip(near, self.adj)))
+            h = torch.relu(own(h) + sum(lin(torch.bmm(a_norm[:, k], h)) for k, lin in enumerate(near)))
         z = self.trunk(torch.cat([h.mean(1), h.amax(1), self.glob(global_)], -1))
         hz = torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1)
         # tutte le teste su tutto il batch, poi per ogni riga quella della sua fazione
@@ -255,35 +272,13 @@ class Policy(nn.Module):
         return logits.masked_fill(~mask, -1e9), value
 
 
-# Canali d'arco fissi per PolicyV2 (T4.4): 0 sentieri aperti (Law 2.2.1), 1 foreste (Law 2.4.1),
-# 2 sentieri chiusi (Montagna, Law M.4.2), 3 fiumi/lago (Law M.3.2/M.3.5 e futuro T3.9).
-V2_EDGE_CHANNELS = 4
-
-
-def pad_adj_4ch(adjacency: np.ndarray | torch.Tensor) -> torch.Tensor:
-    """Porta un'adiacenza `(C, N, N)` a `(4, N, N)` float32 paddando con zeri i canali mancanti."""
-    adj = torch.as_tensor(adjacency, dtype=torch.float32)
-    assert adj.ndim == 3 and 1 <= adj.shape[0] <= V2_EDGE_CHANNELS, (
-        f"attesa adiacenza (C, N, N) con 1 <= C <= {V2_EDGE_CHANNELS}, ricevuto {tuple(adj.shape)}"
-    )
-    if adj.shape[0] == V2_EDGE_CHANNELS:
-        return adj
-    out = adj.new_zeros((V2_EDGE_CHANNELS, adj.shape[1], adj.shape[2]))
-    out[: adj.shape[0]] = adj
-    return out
-
-
 class PolicyV2(nn.Module):
     """GNN residuale con LayerNorm, condizionamento FiLM dal contesto globale e pooling mascherato
-    (T4.4, rete condivisa). Nasce sempre a 4 canali d'arco per evitare migrazioni fra mappe;
+    (T4.4, rete condivisa). Usa sempre `V2_EDGE_CHANNELS = 4` canali d'arco passati per campione;
     fuori dai blocchi GNN (`glob`, `trunk`, teste) mantiene `ReLU` come `Policy` v1."""
 
-    def __init__(self, global_features: int, n_actions: int, adjacency: np.ndarray, hidden: int,
-                 rounds: int = 4):
+    def __init__(self, global_features: int, n_actions: int, hidden: int, rounds: int = 4):
         super().__init__()
-        # Fallback non persistente per le Fasi 1-3 (Autunno): non entra nei checkpoint e viene
-        # rimosso in Fase 4 quando `adj` diventa obbligatorio su tutte le mappe.
-        self.register_buffer("default_adj", pad_adj_4ch(adjacency), persistent=False)
         self.embed = nn.Sequential(
             nn.Linear(root_rs.Game.CLEARING_FEATURES, hidden),
             nn.LayerNorm(hidden),
@@ -319,16 +314,13 @@ class PolicyV2(nn.Module):
         self,
         clearings: torch.Tensor,
         global_: torch.Tensor,
-        adj: torch.Tensor | None = None,
+        adj: torch.Tensor,
         return_trace: bool = False,
     ):
-        if adj is None:
-            adj_t = self.default_adj.unsqueeze(0).expand(len(clearings), -1, -1, -1).to(dtype=clearings.dtype)
-        else:
-            assert adj.ndim == 4 and adj.shape[1] == V2_EDGE_CHANNELS, (
-                f"PolicyV2 richiede adj (B, {V2_EDGE_CHANNELS}, N, N), ricevuto {tuple(adj.shape)}"
-            )
-            adj_t = adj.to(dtype=clearings.dtype)
+        assert adj.ndim == 4 and adj.shape[1] == V2_EDGE_CHANNELS, (
+            f"PolicyV2 richiede adj (B, {V2_EDGE_CHANNELS}, N, N), ricevuto {tuple(adj.shape)}"
+        )
+        adj_t = adj.to(dtype=clearings.dtype)
         a_norm = adj_t / adj_t.sum(-1, keepdim=True).clamp(min=1)
         valid = clearings.abs().sum(-1) > 0
         vf = valid.unsqueeze(-1).to(clearings.dtype)
@@ -356,7 +348,7 @@ class PolicyV2(nn.Module):
         clearings: torch.Tensor,
         global_: torch.Tensor,
         mask: torch.Tensor,
-        adj: torch.Tensor | None = None,
+        adj: torch.Tensor,
     ):
         h, _, h_mean, h_max, g_emb = self.encode_nodes(clearings, global_, adj)
         z = self.trunk(torch.cat([h_mean, h_max, g_emb], -1))
@@ -369,8 +361,14 @@ class PolicyV2(nn.Module):
         return logits.masked_fill(~mask, -1e9), value
 
 
-def make_policy(game: root_rs.Game, hidden: int, heads: int = 1, rounds: int = 2) -> Policy:
-    return Policy(game.global_features, game.action_space_size, game.adjacency(), hidden,
+def make_policy(
+    game: root_rs.Game,
+    hidden: int,
+    heads: int = 1,
+    rounds: int = 2,
+    channels: int = V1_EDGE_CHANNELS,
+) -> Policy:
+    return Policy(game.global_features, game.action_space_size, channels, hidden,
                   rounds=rounds, heads=heads)
 
 
@@ -382,13 +380,13 @@ class FactionNets(nn.Module):
         super().__init__()
         self.nets = nn.ModuleList(nets)
 
-    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
+    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor, adj: torch.Tensor):
         faction = viewer_faction(global_)
         logits, value = clearings.new_empty(mask.shape), clearings.new_empty(len(mask))
         for f, net in enumerate(self.nets):
             sel = faction == f
             if sel.any():
-                logits[sel], value[sel] = net(clearings[sel], global_[sel], mask[sel])
+                logits[sel], value[sel] = net(clearings[sel], global_[sel], mask[sel], adj[sel])
         return logits, value
 
 
@@ -401,7 +399,6 @@ def make_model(game: root_rs.Game, cfg: Config) -> Policy | PolicyV2 | FactionNe
         return PolicyV2(
             game.global_features,
             game.action_space_size,
-            game.adjacency(),
             cfg.hidden,
             rounds=cfg.gnn_rounds,
         )
@@ -443,10 +440,11 @@ def gae(reward, value, next_, done, boot, gamma: float, lam: float):
     return adv, adv + value
 
 
-def tensors(obs: list, masks: list):
+def tensors(obs: list, masks: list, adjs: list):
     clearings = torch.as_tensor(np.stack([o[0] for o in obs]))
     global_ = torch.as_tensor(np.stack([o[1] for o in obs]))
-    return clearings, global_, torch.as_tensor(np.stack(masks)).bool()
+    adj = torch.as_tensor(np.stack(adjs), dtype=torch.float32)
+    return clearings, global_, torch.as_tensor(np.stack(masks)).bool(), adj
 
 
 Opponent = Callable[[root_rs.Game, np.random.Generator], int]
@@ -607,7 +605,7 @@ class SelfPlay:
                 if isinstance(opp, nn.Module):  # snapshot/BC/extra: una forward per tutte le sue partite
                     games = [self.games[i] for i in idx]
                     obs = [g.observe(g.decider) for g in games]
-                    logits, _ = opp(*tensors(obs, [g.action_mask() for g in games]))
+                    logits, _ = opp(*tensors(obs, [g.action_mask() for g in games], [g.adjacency() for g in games]))
                     actions = Categorical(logits=logits).sample().tolist()
                 else:
                     actions = [opp(self.games[i], self.rng) for i in idx]
@@ -622,9 +620,12 @@ class SelfPlay:
             "action": np.zeros(size, np.int64), "logp": np.zeros(size, np.float32),
             "value": np.zeros(size, np.float32), "reward": np.zeros(size, np.float32),
             "done": np.zeros(size, bool), "next": np.full(size, -1), "boot": np.zeros(size, np.float32),
-            "phi": np.zeros(size, np.float32),
+            "phi": np.zeros(size, np.float32), "adj_index": np.zeros(size, np.int64),
         }
         obs_all, mask_all = [], []
+        # deduplica le matrici di adiacenza nel batch: poche distinte anche su 4 mappe + sentieri aperti
+        adj_table: list[np.ndarray] = []
+        adj_ids: dict[bytes, int] = {}
         players = games[0].num_players
         last = [[-1] * players for _ in games]
         # catene da stimare col valore: (partita, giocatore, ultima decisione)
@@ -677,7 +678,8 @@ class SelfPlay:
             deciders = [g.decider for g in games]
             obs = [g.observe(d) for g, d in zip(games, deciders)]
             masks = [g.action_mask() for g in games]
-            logits, value = model(*tensors(obs, masks))
+            adjs = [g.adjacency() for g in games]
+            logits, value = model(*tensors(obs, masks, adjs))
             dist = Categorical(logits=logits)
             action = dist.sample()
             logp = dist.log_prob(action)
@@ -685,6 +687,10 @@ class SelfPlay:
                 j = t * len(games) + i
                 b["action"][j], b["logp"][j], b["value"][j] = action[i], logp[i], value[i]
                 b["phi"][j] = potential(g, d, cfg.shaping)
+                idx_a = adj_ids.setdefault(adjs[i].tobytes(), len(adj_ids))
+                if idx_a == len(adj_table):
+                    adj_table.append(adjs[i])
+                b["adj_index"][j] = idx_a
                 if (k := last[i][d]) >= 0:
                     b["next"][k] = j
                     b["reward"][k] += cfg.gamma * b["phi"][j] - b["phi"][k]
@@ -697,12 +703,15 @@ class SelfPlay:
         if open_:
             obs = [g.observe(p) for g, p, _ in open_]
             zero = np.zeros(games[0].action_space_size, np.uint8)
-            _, value = model(*tensors(obs, [zero] * len(obs)))
+            _, value = model(*tensors(obs, [zero] * len(obs), [g.adjacency() for g, _, _ in open_]))
             for (g, p, k), v in zip(open_, value.numpy()):
                 b["boot"][k] = v
                 b["reward"][k] += cfg.gamma * potential(g, p, cfg.shaping) - b["phi"][k]
         b["adv"], b["ret"] = gae(b["reward"], b["value"], b["next"], b["done"], b["boot"], cfg.gamma, cfg.lam)
-        b["clearings"], b["global"], b["mask"] = (t.numpy() for t in tensors(obs_all, mask_all))
+        b["clearings"] = np.stack([o[0] for o in obs_all])
+        b["global"] = np.stack([o[1] for o in obs_all])
+        b["mask"] = np.stack(mask_all).astype(bool)
+        b["adj_table"] = np.stack(adj_table)
         return b
 
 
@@ -710,7 +719,7 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
            ref: Policy | None = None, kl_coef: float = 0.0, value_only: bool = False) -> dict[str, float]:
     dev = next(model.parameters()).device
     t = {k: torch.as_tensor(v, device=dev) for k, v in b.items()
-         if k in ("clearings", "global", "mask", "action", "logp", "adv", "ret")}
+         if k in ("clearings", "global", "mask", "action", "logp", "adv", "ret", "adj_index", "adj_table")}
     size = len(b["action"])
     mb = size // cfg.minibatches
     stats: dict[str, list[float]] = {"pg": [], "vf": [], "entropy": [], "kl": [], "clipfrac": []}
@@ -727,7 +736,8 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
             for start in range(0, size - mb + 1, mb):
                 idx = perm[start:start + mb]
                 c_mb, g_mb, m_mb = t["clearings"][idx], t["global"][idx], t["mask"][idx]
-                logits, value = model(c_mb, g_mb, m_mb)
+                a_mb = t["adj_table"][t["adj_index"][idx]]
+                logits, value = model(c_mb, g_mb, m_mb, a_mb)
                 dist = Categorical(logits=logits)
                 log_ratio = dist.log_prob(t["action"][idx]) - t["logp"][idx]
                 ratio = log_ratio.exp()
@@ -742,7 +752,7 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
                     loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy
                     if ref is not None and kl_coef > 0:
                         with torch.no_grad():
-                            ref_logits, _ = ref(c_mb, g_mb, m_mb)
+                            ref_logits, _ = ref(c_mb, g_mb, m_mb, a_mb)
                             log_q = torch.log_softmax(ref_logits, dim=-1)
                         log_p = torch.log_softmax(logits, dim=-1)
                         # usa log_softmax diretto sulle sole azioni legali: evita +inf di kl_divergence
@@ -808,7 +818,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
                 if g.winner is not None:
                     break
                 if g.decider == seat:
-                    logits, value = model(*tensors([g.observe(seat)], [g.action_mask()]))
+                    logits, value = model(*tensors([g.observe(seat)], [g.action_mask()], [g.adjacency()]))
                     action = int(logits.argmax())
                     if steps is not None:
                         probs = torch.softmax(logits[0], -1)
@@ -817,7 +827,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
                                       "top": [[int(a), round(float(p), 4)] for p, a in zip(*top)]})
                 else:
                     if isinstance(opponent, nn.Module):
-                        logits, _ = opponent(*tensors([g.observe(g.decider)], [g.action_mask()]))
+                        logits, _ = opponent(*tensors([g.observe(g.decider)], [g.action_mask()], [g.adjacency()]))
                         action = int(logits.argmax())
                     else:
                         action = opponent(g, rng)
@@ -858,7 +868,7 @@ def train(cfg: Config, out: Path) -> Policy:
     ref: Policy | FactionNets | None = None
     if cfg.init_from:
         ckpt = torch.load(Path(cfg.init_from), weights_only=True)
-        model.load_state_dict(ckpt["model"])
+        model.load_state_dict(model_state(ckpt))
         ref = copy.deepcopy(model).requires_grad_(False)
         if cfg.bc_opponent and not cfg.bc_checkpoint:
             play.bc_model = ref
@@ -1007,7 +1017,7 @@ def load(path: Path) -> tuple[Policy | PolicyV2 | FactionNets, Config]:
     raw = {k: v for k, v in ckpt["config"].items() if k in Config.__dataclass_fields__}
     cfg = Config(**raw)
     model = make_model(SelfPlay(Config(**{**raw, "envs": 1})).games[0], cfg)
-    model.load_state_dict(ckpt["model"])
+    model.load_state_dict(model_state(ckpt))
     return model, cfg
 
 

@@ -20,7 +20,8 @@ pub use board::{
 };
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
 pub use encoding::{
-    clearing_feature_names, Observation, CLEARING_ACTIONS, CLEARING_FEATURES, MAX_NUMBER,
+    clearing_feature_names, Observation, CLEARING_ACTIONS, CLEARING_FEATURES, EDGE_CHANNELS,
+    MAX_NUMBER,
 };
 pub use factions::eyrie::{DecreeAction, DecreeCard, Leader, DECREE_COLUMNS, LEADERS};
 pub use factions::marquise::Placement;

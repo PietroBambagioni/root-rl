@@ -102,7 +102,7 @@ def make_search_policy_fn(checkpoint_path: Path, cfg: SearchConfig, threads: int
         obs, mask = game.observe(seat), game.action_mask()
         key = state_key(seat, obs, mask)
         if key not in cache:
-            logits, _ = model(*tensors([obs], [mask]))
+            logits, _ = model(*tensors([obs], [mask], [game.adjacency()]))
             seed = cfg.seed ^ int.from_bytes(key[:8], "little")
             if len(cache) >= CACHE_SIZE:
                 cache.clear()

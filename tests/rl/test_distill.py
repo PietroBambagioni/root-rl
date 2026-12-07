@@ -31,7 +31,7 @@ class _FactionSpy(nn.Module):
         self.calls = 0
         self.samples = 0
 
-    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor):
+    def forward(self, clearings: torch.Tensor, global_: torch.Tensor, mask: torch.Tensor, adj: torch.Tensor):
         if self.expected_faction is not None:
             facs = viewer_faction(global_).tolist()
             assert all(f == self.expected_faction for f in facs), (
@@ -39,7 +39,7 @@ class _FactionSpy(nn.Module):
             )
         self.calls += 1
         self.samples += len(clearings)
-        logits, val = self.inner(clearings, global_, mask)
+        logits, val = self.inner(clearings, global_, mask, adj)
         return logits, val + self.bias_value
 
 
