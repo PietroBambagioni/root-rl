@@ -198,6 +198,11 @@ def test_train_distill_end_to_end_v1_v2_reuse_round0_and_overfit(tmp_path):
     assert isinstance(m_v1, Policy)
     assert all(p.device.type == "cpu" for p in m_v1.parameters())
     assert len(summary_v1["rounds"]) == 2
+    # La validazione cresce ad ogni round DAgger (include anche gli stati del round 1)
+    assert summary_v1["rounds"][1]["epochs"][-1]["val"]["n"] > summary_v1["rounds"][0]["epochs"][-1]["val"]["n"]
+    # `student_best.pt` proviene sempre dall'ultimo round (non regredisce al round 0)
+    raw_best_v1 = torch.load(out_v1 / "student_best.pt", weights_only=True)
+    assert raw_best_v1["iteration"] > cfg_s1.epochs_per_round
     r0_dir = out_v1 / "shards" / "round_00"
     assert list(r0_dir.glob("shard_*.npz"))
 

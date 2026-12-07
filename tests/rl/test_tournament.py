@@ -89,12 +89,30 @@ def test_compare_arms_non_inferiority_overall_and_per_faction():
     assert worse_cmp["overall"]["z"] < -2.0
     assert worse_cmp["non_inferior"] is False
 
-    # Disallineamento chiavi o numero seed
+    # Disallineamento chiavi, seed o numero seed
     with pytest.raises(ValueError):
         compare_arms([make_run(base)], [make_run(base), make_run(base)])
     shifted = summarize_records("x", [_make_record("marquise", "easy", 0, 1.0)])
     with pytest.raises(ValueError):
         compare_arms([shifted], [make_run(base)])
+
+    # Stesse chiavi `(faction, opponent, game_idx)` ma `seed` diverso -> DEVE sollevare ValueError
+    rec_a = [_make_record("marquise", "hard", 0, 1.0)]
+    rec_b_diff_seed = [
+        GameRecord(
+            faction="marquise", opponent="hard", game_idx=0, seat=0, vag_char="thief",
+            seed=99999, score=0.0, coalition=False, truncated=False, decisions=50,
+        )
+    ]
+    with pytest.raises(ValueError, match="seed"):
+        compare_arms([summarize_records("a", rec_a)], [summarize_records("b", rec_b_diff_seed)])
+
+    # Delta per singolo seed esposto in `per_seed`
+    assert len(tie_cmp["per_seed"]) == 2
+    assert tie_cmp["per_seed"][0]["seed_idx"] == 0
+    assert tie_cmp["per_seed"][1]["seed_idx"] == 1
+    assert tie_cmp["per_seed"][0]["overall"]["delta"] == 0.0
+    assert set(tie_cmp["per_seed"][0]["by_faction"].keys()) == set(FACTIONS)
 
 
 def test_check_distillation_ratio_threshold():

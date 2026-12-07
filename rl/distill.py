@@ -586,22 +586,22 @@ def train_distill(cfg: DistillConfig, out_dir: Path) -> tuple[Policy | PolicyV2,
                     skip_forced=cfg.skip_forced,
                 )
 
-            if r_idx == 0:
-                if len(r_shards) >= 2:
-                    n_val = max(1, int(round(len(r_shards) * cfg.val_frac)))
-                    for p in r_shards[:-n_val]:
-                        train_items.append((p, None))
-                    for p in r_shards[-n_val:]:
-                        val_items.append((p, None))
-                else:
-                    with np.load(r_shards[0]) as d:
-                        n0 = int(len(d["faction"]))
-                    cut = max(1, min(n0 - 1, int(n0 * (1.0 - cfg.val_frac)))) if n0 >= 2 else n0
-                    train_items.append((r_shards[0], slice(0, cut)))
-                    val_items.append((r_shards[0], slice(cut, n0) if cut < n0 else slice(0, n0)))
-            else:
-                for p in r_shards:
+            # Split di validazione su OGNI round DAgger (così `val` copre anche gli stati dello
+            # studente) e reset di `best_val_loss` per round così `student_best.pt` non regredisce
+            # mai a un round precedente; per `--init-from` resta comunque consigliato `student_latest.pt`.
+            if len(r_shards) >= 2:
+                n_val = max(1, int(round(len(r_shards) * cfg.val_frac)))
+                for p in r_shards[:-n_val]:
                     train_items.append((p, None))
+                for p in r_shards[-n_val:]:
+                    val_items.append((p, None))
+            else:
+                with np.load(r_shards[0]) as d:
+                    n0 = int(len(d["faction"]))
+                cut = max(1, min(n0 - 1, int(n0 * (1.0 - cfg.val_frac)))) if n0 >= 2 else n0
+                train_items.append((r_shards[0], slice(0, cut)))
+                val_items.append((r_shards[0], slice(cut, n0) if cut < n0 else slice(0, n0)))
+            best_val_loss = float("inf")
 
             print(
                 f"[round {r_idx}] share={s_share:.2f} shards={len(r_shards)} "

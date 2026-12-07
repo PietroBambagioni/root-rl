@@ -186,20 +186,43 @@ def compare_arms(
     opp_a: dict[str, list[float]] = {}
     opp_b: dict[str, list[float]] = {}
 
-    for ra, rb in zip(runs_a, runs_b):
-        map_a = {r.pair_key: r.score for r in ra.records}
-        map_b = {r.pair_key: r.score for r in rb.records}
+    per_seed: list[dict[str, Any]] = []
+    for seed_idx, (ra, rb) in enumerate(zip(runs_a, runs_b)):
+        map_a = {r.pair_key: r for r in ra.records}
+        map_b = {r.pair_key: r for r in rb.records}
         if map_a.keys() != map_b.keys():
             raise ValueError(f"chiavi partita diverse tra {ra.name!r} e {rb.name!r}")
+        s_all_a: list[float] = []
+        s_all_b: list[float] = []
+        s_fac_a: dict[str, list[float]] = {}
+        s_fac_b: dict[str, list[float]] = {}
         for key in sorted(map_a):
             fac, opp, _idx = key
-            sa, sb = map_a[key], map_b[key]
+            rec_a, rec_b = map_a[key], map_b[key]
+            if rec_a.seed != rec_b.seed or rec_a.seat != rec_b.seat or rec_a.vag_char != rec_b.vag_char:
+                raise ValueError(
+                    f"seed/setup diversi su {key} tra {ra.name!r} "
+                    f"(seed={rec_a.seed}, seat={rec_a.seat}, char={rec_a.vag_char}) e {rb.name!r} "
+                    f"(seed={rec_b.seed}, seat={rec_b.seat}, char={rec_b.vag_char})"
+                )
+            sa, sb = rec_a.score, rec_b.score
             all_a.append(sa)
             all_b.append(sb)
             fac_a.setdefault(fac, []).append(sa)
             fac_b.setdefault(fac, []).append(sb)
             opp_a.setdefault(opp, []).append(sa)
             opp_b.setdefault(opp, []).append(sb)
+            s_all_a.append(sa)
+            s_all_b.append(sb)
+            s_fac_a.setdefault(fac, []).append(sa)
+            s_fac_b.setdefault(fac, []).append(sb)
+        per_seed.append({
+            "seed_idx": seed_idx,
+            "name_a": ra.name,
+            "name_b": rb.name,
+            "overall": paired_z(s_all_a, s_all_b),
+            "by_faction": {f: paired_z(s_fac_a[f], s_fac_b[f]) for f in sorted(s_fac_a)},
+        })
 
     overall = paired_z(all_a, all_b)
     by_faction = {f: paired_z(fac_a[f], fac_b[f]) for f in sorted(fac_a)}
@@ -217,6 +240,7 @@ def compare_arms(
         "overall": overall,
         "by_faction": by_faction,
         "by_opponent": by_opponent,
+        "per_seed": per_seed,
         "non_inferior": non_inferior,
         "superior": superior,
     }
@@ -536,6 +560,19 @@ def main() -> None:
                 f"(Δ={st['delta']*100:+.2f} pt, z={st['z']:+.2f})",
                 flush=True,
             )
+        if len(cmp_res["per_seed"]) > 1:
+            print("  Per seed:", flush=True)
+            for ps in cmp_res["per_seed"]:
+                pso = ps["overall"]
+                f_str = " ".join(
+                    f"{f[:1].upper()}{st['delta']*100:+.1f}"
+                    for f, st in ps["by_faction"].items()
+                )
+                print(
+                    f"    seed {ps['seed_idx']}: {pso['mean_a']*100:.2f}% vs {pso['mean_b']*100:.2f}% "
+                    f"(Δ={pso['delta']*100:+.2f} pt, z={pso['z']:+.2f} | {f_str})",
+                    flush=True,
+                )
         if args.min_ratio is not None and len(runs_a) == 1 and len(runs_b) == 1:
             ret = check_distillation_ratio(runs_a[0], runs_b[0], min_ratio=args.min_ratio)
             payload["distillation_ratio"] = ret
