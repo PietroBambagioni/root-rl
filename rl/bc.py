@@ -221,10 +221,18 @@ def train_bc(
     map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
     sample_game = new_game(map_json, cards_json, cfg.seed, cfg.random_suits, playing(ppo_cfg))
+    raw_adj = sample_game.adjacency()
+    # Law M.4.3: su mappe con sentieri chiusi (canale 2, es. Montagna) l'adiacenza cambia in partita,
+    # ma gli shard BC non la salvano per campione: rifiuta invece di addestrare con grafo sbagliato.
+    if raw_adj[2].any():
+        raise ValueError(
+            f"BC non supporta la mappa {cfg.map_name!r}: ha sentieri chiusi (Law M.4.3) che "
+            "cambiano l'adiacenza durante la partita, mentre gli shard BC non salvano `adj` per campione"
+        )
     model = make_model(sample_game, ppo_cfg)
     assert isinstance(model, (Policy, PolicyV2))
-    # gli shard BC non salvano l'adiacenza per campione: si usa quella iniziale di `map_name`
-    adj = torch.as_tensor(sample_game.adjacency(), dtype=torch.float32).unsqueeze(0)
+    # Su mappe senza sentieri chiusi (Autunno/Inverno/Lago) l'adiacenza resta costante in partita
+    adj = torch.as_tensor(raw_adj, dtype=torch.float32).unsqueeze(0)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
     shards = sorted(shards)

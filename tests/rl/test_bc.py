@@ -161,3 +161,12 @@ def test_bc_trains_and_loads_policy_v2(tmp_path: Path) -> None:
     with torch.no_grad():
         rates = evaluate(loaded, ppo_cfg, random_opponent, games=1)
     assert len(rates) == len(FACTIONS)
+
+
+def test_bc_rejects_mountain_dynamic_adjacency(tmp_path: Path) -> None:
+    import pytest
+
+    shard = tmp_path / "shard_00000.npz"
+    _synthetic_shard(shard, samples=32)
+    with pytest.raises(ValueError, match="sentieri chiusi|mountain"):
+        train_bc([shard], tmp_path / "out_mtn", BCConfig(map_name="mountain", epochs=1), run_eval=False)
