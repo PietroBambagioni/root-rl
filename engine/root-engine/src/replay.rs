@@ -13,10 +13,11 @@ use serde::Deserialize;
 
 use crate::cards::{CardDb, CardId, Item};
 use crate::factions::vagabond::{ItemState, Relationship, RUIN_ITEMS};
-use crate::factions::Faction;
+use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
 use crate::state::{
-    Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step, SUIT_MARKERS,
+    Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Player, Question, Step,
+    SUIT_MARKERS,
 };
 
 /// Indice = `Item as usize`.
@@ -793,7 +794,7 @@ fn search_with_budget(
             if *d == 0
                 && at_rest(n)
                 && crafters_distance(&n.game.project(), target) == 0
-                && !found.iter().any(|f| f.game == n.game)
+                && !found.iter().any(|f| same_state(&f.game, &n.game))
             {
                 found.push(n.clone());
             }
@@ -809,7 +810,7 @@ fn search_with_budget(
         let mut next_level: Vec<(u32, Node)> = Vec::new();
         // stessi stati raggiunti in ordini diversi (es. sei scarti della Law 9.6.4): se ne tiene
         // uno, sennò le permutazioni esauriscono il budget. Raggruppati per proiezione, poi
-        // confrontati per intero
+        // confrontati per intero a meno dell'ordine delle pile di carte (`same_state`)
         let mut seen: HashMap<Projection, Vec<usize>> = HashMap::new();
         for (_, n) in &level {
             for next in successors(n, luck) {
@@ -827,7 +828,9 @@ fn search_with_budget(
                 let same = seen.entry(projection).or_default();
                 if same.iter().any(|&i| {
                     let m = &next_level[i].1;
-                    m.dice == next.dice && m.shuffle == next.shuffle && m.game == next.game
+                    m.dice == next.dice
+                        && m.shuffle == next.shuffle
+                        && same_state(&m.game, &next.game)
                 }) {
                     continue;
                 }
@@ -860,6 +863,65 @@ fn gap(n: &Node, target: &Projection) -> u32 {
 fn gap_of(projection: &Projection, n: &Node, target: &Projection) -> u32 {
     let rolls = target.rolls.map_or(0, |r| r.abs_diff(n.dice));
     distance(projection, target).saturating_add(u32::try_from(rolls).unwrap_or(u32::MAX))
+}
+
+/// Stesso stato per le regole, a meno dell'ordine delle pile di carte che non ne hanno uno:
+/// scarti (Law 1.2.2 e 2.1: pila scoperta, che si rimescola per fare il mazzo), mani con le carte
+/// viste dagli altri, Sostenitori, carte fabbricate e Domini disponibili; la proiezione li ordina
+/// tutti. Pagare o scartare le stesse carte in ordini diversi, come i sostenitori della Law
+/// 8.4.2.II uno alla volta, dà stati diversi solo lì: tenerli tutti moltiplica i candidati
+/// (4! = 24 per una Diffusione con la Legge Marziale) e i nodi della ricerca.
+fn same_state(a: &GameState, b: &GameState) -> bool {
+    a == b || (reordered(a, b) && unordered(a) == unordered(b))
+}
+
+/// Le pile di `unordered` hanno le stesse carte e almeno una è in un altro ordine: solo allora
+/// serve confrontare le copie ordinate. Con pile uguali `a != b` dipende da altro; con carte
+/// diverse, il caso più frequente nella ricerca, gli stati sono diversi.
+fn reordered(a: &GameState, b: &GameState) -> bool {
+    fn supporters(p: &Player) -> &[CardId] {
+        p.state.alliance().map_or(&[], |s| &s.supporters)
+    }
+    let mut piles = vec![
+        permuted(&a.discard, &b.discard),
+        permuted(&a.available_dominance, &b.available_dominance),
+    ];
+    for (p, q) in a.players.iter().zip(&b.players) {
+        piles.extend([
+            permuted(&p.hand, &q.hand),
+            permuted(&p.known, &q.known),
+            permuted(&p.crafted, &q.crafted),
+            permuted(supporters(p), supporters(q)),
+        ]);
+    }
+    piles.iter().all(Option::is_some) && piles.contains(&Some(true))
+}
+
+/// Due pile: `Some(false)` uguali, `Some(true)` stesse carte in un altro ordine, `None` diverse.
+fn permuted<T: Ord + Clone>(x: &[T], y: &[T]) -> Option<bool> {
+    if x == y {
+        return Some(false);
+    }
+    let (mut x, mut y) = (x.to_vec(), y.to_vec());
+    x.sort_unstable();
+    y.sort_unstable();
+    (x == y).then_some(true)
+}
+
+/// Copia di `game` con le pile di carte senza ordine ordinate per id.
+fn unordered(game: &GameState) -> GameState {
+    let mut g = game.clone();
+    g.discard.sort_unstable();
+    g.available_dominance.sort_unstable();
+    for p in &mut g.players {
+        p.hand.sort_unstable();
+        p.known.sort_unstable();
+        p.crafted.sort_unstable();
+        if let FactionState::Alliance(a) = &mut p.state {
+            a.supporters.sort_unstable();
+        }
+    }
+    g
 }
 
 fn data(path: &str) -> String {
@@ -2014,6 +2076,70 @@ mod tests {
             let st = mirror.state(None).unwrap();
             assert_eq!(distance(&st.project(), &cp.state), 0, "checkpoint {i}");
         }
+    }
+
+    #[test]
+    fn oracle_mirror_keeps_one_candidate_for_supporters_paid_in_any_order() {
+        // Law 8.4.2.II: i sostenitori si spendono uno alla volta e vanno negli scarti in
+        // quell'ordine, che il gioco non mostra (la proiezione ordina gli scarti). Gli stessi tre
+        // sostenitori in ordini diversi sono lo stesso stato: un candidato, non 3! = 6. Con la
+        // Legge Marziale e quattro sostenitori erano 4! = 24 e la ricerca live finiva il budget
+        use crate::factions::alliance::tests::{set_up, support, sympathy};
+        let mut g = set_up();
+        let drawn = std::mem::take(&mut g.alliance_mut(2).supporters);
+        g.deck.extend(drawn);
+        for c in [0, 1, 3] {
+            sympathy(&mut g, c);
+        }
+        let paid = ["mouse_sword", "mouse_crossbow", "bird_armorers"].map(|k| support(&mut g, k));
+        support(&mut g, "mouse_scoutingparty");
+        g.start(Step::AllianceSpread { player: 2 });
+        // quarto segnalino (2) più la Legge Marziale dei sei guerrieri dell'Eyrie in 2
+        assert_eq!(g.spread_cost(2, 2), 3);
+        let mut digital = g.clone();
+        digital.apply(Action::Clearing(2)).unwrap();
+        for card in paid {
+            digital.apply(Action::Card(card)).unwrap();
+        }
+        let mut mirror = OracleMirror {
+            nodes: vec![Node {
+                game: g,
+                shuffle: 1,
+                dice: 0,
+                trace: None,
+            }],
+            history: Vec::new(),
+            luck: Luck {
+                shuffles: Vec::new(),
+                dice: Some(Vec::new()),
+                quests: None,
+                ruins: None,
+            },
+        };
+        assert_eq!(
+            mirror.sync(&digital.project(), Vec::new(), Vec::new(), &[]),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn only_the_order_of_card_piles_is_ignored() {
+        // Law 1.2.2, 2.1: l'ordine degli scarti non conta; tutto il resto sì
+        let mut a = crate::testutil::game(2);
+        let cards: Vec<CardId> = a.deck.drain(..3).collect();
+        a.discard.extend(&cards);
+        let mut reordered = a.clone();
+        reordered.discard.reverse();
+        assert!(a != reordered && same_state(&a, &reordered));
+        let mut scored = a.clone();
+        scored.players[0].vp += 1;
+        assert!(!same_state(&a, &scored));
+        scored.discard.reverse();
+        assert!(!same_state(&a, &scored));
+        let mut moved = a.clone();
+        let card = moved.discard.remove(0);
+        moved.players[0].hand.push(card);
+        assert!(!same_state(&a, &moved));
     }
 
     #[test]
