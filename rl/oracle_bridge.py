@@ -948,7 +948,9 @@ class OracleSession:
     pending_dice: list[list[int]] = field(default_factory=list)
     total_rolls: int = 0
     pending_refills: list[list[str]] = field(default_factory=list)
-    drawn_since_sync: list[str] = field(default_factory=list)
+    # Carte pescate dopo l'ultima sincronizzazione, una lista per mazzo: dal mazzo di allora, poi
+    # dal mazzo di ogni rimescolamento in `pending_refills`
+    drawn_since_sync: list[list[str]] = field(default_factory=lambda: [[]])
     seen_refill: bool = False
     rolled_in_battle: bool = False
     vagabond_quests_set: bool = False
@@ -1022,7 +1024,7 @@ class OracleSession:
                 if self.seen_refill and self.state[eid].parent == self.deck_eid and dst != self.deck_eid:
                     kind = _entity_card_kind(self.state, eid)
                     if kind is not None:
-                        self.drawn_since_sync.append(kind)
+                        self.drawn_since_sync[-1].append(kind)
         elif mname == "GameResults":
             results = msg["value"].get("results") or []
             self.game_results = {str(r.get("faction")): r for r in results if isinstance(r, dict)}
@@ -1032,6 +1034,7 @@ class OracleSession:
         if mname == "StopSequence" and str(msg["value"].get("name", "")).startswith("Refill"):
             refill_cards = project(self.state, self.root)["deck"]
             self.pending_refills.append(refill_cards)
+            self.drawn_since_sync.append([])
             self.seen_refill = True
 
     def _current_projection(self) -> dict[str, Any]:
@@ -1073,26 +1076,28 @@ class OracleSession:
         drawn = self.drawn_since_sync
         self.pending_dice = []
         self.pending_refills = []
-        self.drawn_since_sync = []
-        # Se un rimescolamento (`Refill`) è appena avvenuto e il gioco ha già pescato `drawn`
-        # carte prima del punto di controllo, mettiamole in cima al nuovo mazzo (`close_refill`).
-        if refills and drawn:
-            rest = list(refills[-1])
+        self.drawn_since_sync = [[]]
+        # Il gioco non manda l'ordine di un mazzo rimescolato (`Refill`, Law 2.1): in cima vanno le
+        # carte pescate dopo, nell'ordine (`close_refill` del convertitore). Quelle pescate prima
+        # vengono dal mazzo precedente e riallineano solo quello
+        for i, after in enumerate(drawn[1:]):
+            rest = list(refills[i])
             front: list[str] = []
-            for c in drawn:
+            for c in after:
                 if c in rest:
                     rest.remove(c)
                     front.append(c)
-            refills[-1] = front + rest
+            refills[i] = front + rest
         self._synced()
         try:
-            self.mirror.sync(json.dumps(proj), dice, refills, drawn)
+            self.mirror.sync(json.dumps(proj), dice, refills, drawn[0])
             self.last_proj = proj
             self.sync_ok += 1
             return True
         except ValueError as err:
-            # Conserva le carte pescate post-refill finché la sincronizzazione non aggancia
-            self.drawn_since_sync = drawn + self.drawn_since_sync
+            # Lo specchio passa allo stato più vicino: le carte pescate dal mazzo di adesso restano
+            # da riallineare finché la sincronizzazione non aggancia
+            self.drawn_since_sync[0] = drawn[-1] + self.drawn_since_sync[0]
             self.sync_errors.append(str(err))
             self.failed_syncs_since_reply += 1
             return False

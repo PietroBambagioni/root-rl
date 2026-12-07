@@ -942,6 +942,63 @@ def test_a_mirror_sync_drops_the_remaining_plan() -> None:
     assert session.plan_rest is None
 
 
+@dataclass
+class RecordingMirror:
+    """Specchio finto: registra rimescolamenti e carte pescate di ogni `sync`; le prime `fails`
+    falliscono."""
+
+    fails: int = 0
+    calls: list[tuple[list[list[str]], list[str]]] = field(default_factory=list)
+
+    def state(self, decider: int | None = None) -> ScriptedGame:
+        return ScriptedGame([], [], seat=0)
+
+    def sync(self, projection_json: str, dice: Any, refills: Any, drawn: Any) -> int:
+        self.calls.append(([list(r) for r in refills], list(drawn)))
+        if len(self.calls) <= self.fails:
+            raise ValueError("divergenza")
+        return 1
+
+
+def test_session_tops_a_reshuffled_deck_only_with_the_cards_drawn_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Law 2.1: fra due sincronizzazioni il gioco pesca l'ultima carta del mazzo, rimescola gli
+    # scarti e pesca dal mazzo nuovo, di cui non manda l'ordine. In cima al mazzo nuovo vanno solo
+    # le carte pescate dopo il rimescolamento, come `close_refill` del convertitore: la prima viene
+    # dal mazzo vecchio anche se nel nuovo ce n'è un'altra copia (prima finiva in cima anche lei)
+    s, root = _base_state()
+    cards = {"old_tax": "fox_taxcollector", "anvil": "fox_anvil", "tax": "fox_taxcollector", "sword": "mouse_sword"}
+    s["deck"] = FakeEntity("Deck", root, {}, ["old_tax"])
+    s["discard"] = FakeEntity("Discard", root, {}, ["anvil", "tax", "sword"])
+    for eid, kind in cards.items():
+        s[eid] = FakeEntity("Playable", "deck" if eid == "old_tax" else "discard", {10020: kind})
+    deck = lambda state, root: {"deck": [state[c].attrs[10020] for c in state["deck"].children]}  # noqa: E731
+    monkeypatch.setattr("rl.oracle_bridge.project", deck)
+    mirror = RecordingMirror(fails=1)
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state, session.root, session.mirror = s, root, mirror
+    session.deck_eid, session.discard_eid, session.seen_refill = "deck", "discard", True
+
+    def move(eid: str, dst: str, pos: int = 0) -> None:
+        value = {"entityID": eid, "sourceID": s[eid].parent, "destinationID": dst, "positionInParent": pos}
+        session.feed_message({"name": "EntityMoved", "value": value})
+
+    move("old_tax", "p0")
+    session.feed_message({"name": "StartSequence", "value": {"name": "RefillDeckFromDiscard"}})
+    for pos, eid in enumerate(["anvil", "tax", "sword"]):
+        move(eid, "deck", pos)
+    session.feed_message({"name": "StopSequence", "value": {"name": "RefillDeckFromDiscard"}})
+    move("sword", "p2")
+    assert not session.sync_to_current()
+    assert mirror.calls[-1] == ([["mouse_sword", "fox_anvil", "fox_taxcollector"]], ["fox_taxcollector"])
+    # dopo un errore lo specchio è allo stato più vicino: restano da allineare le carte pescate dal
+    # mazzo di adesso, non quella del mazzo vecchio
+    move("anvil", "p1")
+    assert session.sync_to_current()
+    assert mirror.calls[-1] == ([], ["mouse_sword", "fox_anvil"])
+
+
 def test_eval_oracle_saves_the_bepinex_log_of_a_hung_bottle(tmp_path: Path) -> None:
     # il riavvio della bottle sovrascrive LogOutput.log (AppendLog = false): lo si copia prima
     import tools.oracle.eval_oracle as eo
