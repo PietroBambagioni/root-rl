@@ -12,8 +12,9 @@ un altro ordine), quindi lo si ricostruisce dalle carte che escono dal mazzo dop
 in un ordine qualsiasi. I dadi di ogni battaglia vengono dal log (`Log.Roll`, Law 4.3.3), e ogni
 punto di controllo conta i tiri fatti fin lì: così il motore non può saltare una battaglia che non
 cambia nulla di visibile né inventarsi un tiro. Il gioco rimescola gli scarti alla pescata dopo
-che il mazzo si è svuotato, non subito (Law 2.1): il motore del replay fa lo stesso
-(`delayed_refill`).
+che il mazzo si è svuotato, non subito (Law 2.1), e l'Arbitro arruolato prende il punto ma non
+aggiunge nessuna S ai colpi massimi del difensore, né scoperta né esausta (Law V.5.2 le vuole tutte
+quelle integre): il motore del replay fa lo stesso (`delayed_refill`, `digital_arbiter`).
 
 Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tronca (`truncated`):
 - "Cancel" dell'Eyrie sul numero di guerrieri di una carta Muovi del Decreto: per il gioco la carta
@@ -25,8 +26,6 @@ Dove il gioco si allontana dalla Law (e il motore segue la Law) il replay si tro
 - rivolta dell'Alleanza nella radura del Vagabondo: per la Law 9.2.3.I danneggia tre oggetti, il
   gioco a volte non lo chiede (dopo gli Ospedali da campo della Marquise);
 - Nascondiglio del Ranger: il gioco ripara più dei tre oggetti della Law V.3.2;
-- Arbitro arruolato: il gioco aggiunge ai colpi del difensore solo le S scoperte, la Law V.5.2 tutte
-  quelle integre;
 - Carismatico rieletto dopo che i leader sono finiti: il gioco a volte recluta un solo guerriero
   senza Tumulto, la Law 7.8.2 ne vuole due.
 
@@ -65,11 +64,6 @@ DISCARD_ITEMS = "tuber.canis.actions.VagabondActions.DiscardItems"
 VAGABOND_DAMAGE = "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections"
 # Law V.4.2: log dell'Instigate (attaccante e difensore) e della nuova Ostilità
 INSTIGATE_LOG = "log.vagabond.vagrant.ability"
-# Law V.5.2: log dell'Arbitro arruolato dal difensore
-ARBITER_LOG = "log.vagabond.arbiter.ability"
-# attributo della battaglia in corso (dadi, colpi, fazioni)
-BATTLE_ATTR = 500023
-ARBITER_TRUNCATION = "Arbitro arruolato, il gioco non aggiunge le sue S ai colpi del difensore (Law V.5.2)"
 # Law V.3.2: oggetti che il Nascondiglio ripara
 HIDEOUT_REPAIRS = 3
 # Law 6.2.3: il gioco li chiede prima del danno al Vagabondo per la rivolta (Law 9.2.3.I)
@@ -324,8 +318,6 @@ def convert(path: Path) -> dict[str, Any]:
     damage_due = False  # il Vagabondo deve danneggiare tre oggetti dopo la rivolta (Law 9.2.3.I)
     hideout: int | None = None  # riparazioni del Nascondiglio in corso (Law V.3.2)
     rolled = False  # battaglia fra il tiro e la fine (Law 4.3.3)
-    arbiter = False  # Arbitro arruolato nella battaglia in corso (Law V.5.2)
-    arbiter_roll: list[int] | None = None  # dadi della battaglia con l'Arbitro, da confrontare
     bonus = 0  # punti della Law in più per l'Alleanza (vedi `sympathy_bonus`)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
 
@@ -420,8 +412,6 @@ def convert(path: Path) -> dict[str, Any]:
             roll = battle_roll(msg)
             if roll is not None:
                 out["dice"].append(roll)
-                if arbiter:
-                    arbiter_roll = roll
             text = json.dumps(msg["value"])
             if INSTIGATE_LOG in text:
                 # i personaggi delle due fazioni in battaglia: se c'è il Vagrant, toglie lui i
@@ -430,8 +420,6 @@ def convert(path: Path) -> dict[str, Any]:
             elif instigated and HOSTILE_LOG in text:
                 out["truncated"] = {"seq": seq, "reason": "Ostilità da una battaglia istigata (Law V.4.2)"}
                 break
-            elif ARBITER_LOG in text:
-                arbiter = True
             elif all(k in text for k in EYRIE_RECRUIT_SINGLE) and any(
                 e and e["leader"] == "Charismatic" for e in project(state, root)["eyrie"]
             ):
@@ -448,21 +436,8 @@ def convert(path: Path) -> dict[str, Any]:
                 break
         if msg["name"] == "StartSequence" and msg["value"].get("name") == "BattleFight":
             rolled = True
-        if (arbiter_roll is not None and msg["name"] == "AttributeModified"
-                and msg["value"]["attribute"]["name"] == BATTLE_ATTR):
-            # Law V.5.2: le S integre dell'Arbitro si aggiungono al massimo dei colpi del
-            # difensore; il gioco le ignora (bonus sempre 0) e lo limita ai suoi guerrieri. Il
-            # motore diverge quando il dado del difensore supera i colpi che il gioco gli dà. Il
-            # difensore tira il dado più basso, l'Alleanza il più alto (Guerriglia, Law 8.2.2)
-            battle = msg["value"]["attribute"]["value"]
-            die = arbiter_roll[0] if battle["DefenderFaction"] == "WoodlandAlliance" else arbiter_roll[1]
-            if die > battle["DefenderRoll"]:
-                out["truncated"] = {"seq": seq, "reason": ARBITER_TRUNCATION}
-                break
-            arbiter_roll = None
         if msg["name"] == "StartSequence" and msg["value"].get("name") == "BattleResolved":
-            instigated = rolled = arbiter = False
-            arbiter_roll = None
+            instigated = rolled = False
         if msg["name"] == "StartSequence" and msg["value"].get("name") == "Revolt":
             revolt_bases = base_clearings(project(state, root))
         if msg["name"] == "StopSequence" and msg["value"].get("name") == "Revolt" and revolt_bases is not None:

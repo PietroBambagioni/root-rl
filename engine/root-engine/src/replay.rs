@@ -921,6 +921,8 @@ fn setup_initial_game(
     }
     // il gioco digitale rimescola gli scarti alla pescata successiva, non subito (Law 2.1)
     game.delayed_refill = true;
+    // e non aggiunge le S dell'Arbitro arruolato ai colpi del difensore (Law V.5.2)
+    game.digital_arbiter = true;
     Ok(game)
 }
 
@@ -1555,8 +1557,10 @@ mod tests {
             random_suits: false,
         };
         let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
-        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7)
+        // la partita registrata fa da gioco digitale: rimescola alla pescata (Law 2.1, T4.7) e
+        // l'Arbitro non aggiunge le sue S ai colpi (Law V.5.2, T4.10)
         g.delayed_refill = true;
+        g.digital_arbiter = true;
         let mut pick = Rng::new(seed);
         let mut shuffles = Vec::new();
         let (mut quests, mut ruin_items) = (None, None);
@@ -2036,6 +2040,22 @@ mod tests {
             let st = mirror.state(None).unwrap();
             assert_eq!(distance(&st.project(), &cp.state), 0, "checkpoint {i}");
         }
+    }
+
+    #[test]
+    fn replay_and_mirror_give_no_arbiter_swords_like_the_digital_game() {
+        // Law V.5.2: il gioco digitale non aggiunge le S dell'Arbitro ai colpi del difensore
+        let map = Map::from_json(&data("maps/fall.json")).unwrap();
+        let cards = CardDb::from_json(&data("cards/base.json")).unwrap();
+        let g = setup_initial_game(
+            map,
+            cards,
+            &["Eyrie".into(), "Vagabond".into()],
+            &[],
+            "test",
+        )
+        .unwrap();
+        assert!(g.digital_arbiter);
     }
 
     #[test]
