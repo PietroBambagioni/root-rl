@@ -598,7 +598,8 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
             score += 1 / len(factions) if g.winner is None else float(seat in g.winners)
             if steps is not None:
                 record.append({"map_name": cfg.map_name, "factions": [FACTIONS[f] for f in order],
-                               "seed": seed + n, "random_suits": cfg.random_suits, "learner_seat": seat,
+                               "seed": seed + n, "random_suits": cfg.random_suits,
+                               "digital_sympathy_vp": cfg.digital_sympathy_vp, "learner_seat": seat,
                                "opponent": getattr(opponent, "__name__", "opponent"),
                                "winner": g.winner, "winners": g.winners,
                                "vp": [g.vp(p) for p in range(g.num_players)], "steps": steps})

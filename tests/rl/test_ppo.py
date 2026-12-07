@@ -141,8 +141,11 @@ def test_digital_sympathy_vp_reaches_training_and_evaluation_games(monkeypatch):
         return g
 
     monkeypatch.setattr(ppo, "new_game", spy)
-    evaluate(make_policy(play.games[0], cfg.hidden), cfg, games=1)
+    recorded: list[dict] = []
+    evaluate(make_policy(play.games[0], cfg.hidden), cfg, games=1, record=recorded)
     assert len(seen) == len(FACTIONS) and all(seen)
+    # il record dice al viewer (tools/training/net_viewer.py) con che regola rigiocare la partita
+    assert len(recorded) == len(FACTIONS) and all(r["digital_sympathy_vp"] for r in recorded)
 
 
 def test_snapshots_are_frozen_copies_in_a_bounded_pool():

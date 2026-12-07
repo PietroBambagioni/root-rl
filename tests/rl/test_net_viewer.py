@@ -5,12 +5,14 @@ import base64
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 import root_rs
 import torch
 
+import tools.training.net_viewer as net_viewer
 from rl.env import DATA
 from rl.ppo import FACTIONS, FactionNets, make_policy, new_game, tensors
 from tools.training.net_viewer import grid_slots, layer_activations, main as net_viewer_main
@@ -118,6 +120,25 @@ def test_net_viewer_replays_recorded_games_into_activations(tmp_path: Path) -> N
     first = states["list"][0]
     # probabilità arrotondate a 4 decimali: la somma delle 5 migliori può superare 1 di 5 × 0,00005
     assert first["action"] in first["legal"] and 0 < sum(p for _, p in first["top"]) <= 1 + 5 * 5e-5
+
+
+def test_net_viewer_replays_each_game_with_its_sympathy_vp_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T4.10: una partita valutata con i punti Simpatia del gioco digitale si rigioca con la stessa
+    # regola, o i punti mostrati e la fine a 30 punti cambiano; i record senza la chiave sono di
+    # prima e seguono la Law 8.4.2.III
+    seen: list[bool] = []
+
+    def spy(*args: Any, **kwargs: Any) -> root_rs.Game:
+        g = new_game(*args, **kwargs)
+        seen.append(g.digital_sympathy_vp)
+        return g
+
+    monkeypatch.setattr(net_viewer, "new_game", spy)
+    game = _game()
+    record = {"map_name": "fall", "factions": list(FACTIONS), "seed": 3, "random_suits": False,
+              "learner_seat": 0, "steps": [{"action": int(np.flatnonzero(game.action_mask())[0]), "learner": True}]}
+    net_viewer.collect_states(make_policy(game, hidden=8), [record | {"digital_sympathy_vp": True}, record])
+    assert seen == [True, False]
 
 
 @pytest.mark.parametrize("build", [
