@@ -104,8 +104,8 @@ ABILITY_TO_RUST: dict[str, tuple[str, ...]] = {
     "GlideAbility": ("button:Special",),
     # Carte persistenti attivate come interrupt o a inizio fase
     "ArmorersAbility": ("card:bird_armorers",),
-    "BrutalTacticsAbility": ("card:fox_brutal_tactics",),
-    "SappersAbility": ("card:mouse_sappers",),
+    "BrutalTacticsAbility": ("card:bird_brutaltactics",),
+    "SappersAbility": ("card:bird_sappers",),
     "CobblerAbility": ("clearing:",),
     "CommandWarrenAbility": ("clearing:",),
     "BetterBurrowBankAbility": ("player:",),
@@ -125,6 +125,14 @@ PASS_ACTIONS = {
     "button:EndOperations",
     "button:ResolveDecree",
 }
+# Chiusure di fase: se il piano ci arriva prima di ogni abilità offerta, passare è la mossa della
+# rete anche dopo voci che il gioco risolve da solo (es. la radura del legno della Costruzione)
+END_PHASE_ACTIONS = frozenset({"button:EndBirdsong", "button:EndDaylight", "button:EndOperations"})
+# Richieste del gioco prima del menu delle azioni (Dominio, carte da attivare), che nel motore
+# stanno nello stesso menu: passarle porta al menu, non chiude la fase
+ACTIVATION_PROMPTS = frozenset(
+    {"tuber.canis.actions.BirdsongActivations", "tuber.canis.actions.DaylightActivations"}
+)
 
 # Sotto-prompt di un'azione già avviata dove `forced=False` nel gioco digitale significa solo
 # "tasto Indietro/Cancel dell'UI" e NON "passa il turno": annullare riporterebbe al menu in loop.
@@ -199,6 +207,12 @@ CARD_SUITS: dict[str, str] = {
     for c in json.loads((DATA / "cards/base.json").read_text())
 }
 CARD_SUITS["vizier"] = "bird"
+
+# Ordine degli oggetti nel Refresh del motore (`vagabond::slot_index`: tipo come `cards.rs::Item`,
+# poi stato come `ItemState::index`, che è anche l'ordine delle azioni `item:`). Law 9.4.1: il
+# motore fa scegliere il primo oggetto e scopre da solo i successivi in questo ordine
+REFRESH_ITEM_ORDER: tuple[str, ...] = ("boot", "sack", "crossbow", "hammer", "sword", "teapot", "goldstack", "torch")
+REFRESH_STATE_ORDER: tuple[str, ...] = ("ready", "exhausted", "damaged", "damaged_exhausted")
 
 # Priorità di ripiego sicuro per danneggiare oggetti del Vagabondo (Law 9.2.7 / 4.3.6): usata solo
 # se lo specchio non riesce a raggiungere `Step::VagabondDamage`, così non si spaccano mai
@@ -400,6 +414,27 @@ def align_game_to_prompt(game: Any, seat: int, req: dict[str, Any]) -> Any:
     return game
 
 
+def decline_other_players(game: Any, seat: int, max_steps: int = 4) -> Any | None:
+    """Clone dello specchio in cui decide `seat`, rifiutando (`pass`) le scelte facoltative degli
+    altri giocatori su cui è rimasto fermo: rifiutarle non cambia nulla di visibile (es. Ospedali
+    da campo, Law 6.2.3), quindi lo specchio non sa che il gioco le ha già chiuse. None se serve
+    una scelta che non sia un rifiuto."""
+    names = game.action_names
+    cur = game
+    for _ in range(max_steps):
+        if cur.winner is not None or cur.is_chance or cur.decider is None:
+            return None
+        if cur.decider == seat:
+            return cur
+        decline = next((int(i) for i in cur.action_mask().nonzero()[0] if names[i] == "pass"), None)
+        if decline is None:
+            return None
+        if cur is game:
+            cur = game.clone()
+        cur.step(decline)
+    return cur if cur.decider == seat else None
+
+
 def plan_rust_actions(
     game: Any,
     seat: int,
@@ -486,6 +521,16 @@ def _pick_targets(
     if min_required == 0 and len(chosen) == 0 and need > 0 and min_sel != 0:
         # `minimumToSelect == -1` significa "esattamente numberToSelect se non passi"
         min_required = target_count
+    if item_fallback_mode == "refresh" and chosen and len(chosen) < min_required:
+        # Law 9.4.1: dopo l'ultima scelta il motore scopre da solo gli oggetti seguenti nel suo ordine
+        last = _refresh_slot(state, chosen[-1])
+        following = sorted(
+            (vt for vt in valid_targets if vt not in used and _refresh_slot(state, vt) >= last),
+            key=lambda vt: _refresh_slot(state, vt),
+        )
+        for vt in following[: min_required - len(chosen)]:
+            chosen.append(vt)
+            used.add(vt)
     matched_from_plan = len(chosen)
     filled_by_fallback = 0
     fallback_candidates = valid_targets
@@ -533,6 +578,25 @@ def _pick_targets(
     return chosen, True
 
 
+def _refresh_slot(state: dict[str, Any], eid: str) -> tuple[int, int]:
+    """Posizione di un oggetto del gioco nell'ordine del Refresh del motore (`REFRESH_ITEM_ORDER`)."""
+    tag = _entity_item_tag(state, eid)
+    if tag is None or tag[0] not in REFRESH_ITEM_ORDER:
+        return (len(REFRESH_ITEM_ORDER), 0)
+    return REFRESH_ITEM_ORDER.index(tag[0]), REFRESH_STATE_ORDER.index(tag[1])
+
+
+def _plan_passes_here(plan: list[str], prompt: str) -> bool:
+    """Il piano, che non usa nessuna abilità offerta, passa da questa richiesta: chiude la fase prima
+    di ogni altra scelta, o (nelle attivazioni) sceglie un'azione del menu che viene dopo."""
+    for act in plan[:PLAN_LOOKAHEAD]:
+        if act in PASS_ACTIONS:
+            return act in END_PHASE_ACTIONS
+        if prompt in ACTIVATION_PROMPTS and act.startswith("button:"):
+            return True
+    return False
+
+
 def _pass_swtr(game_id: str, counter: int) -> tuple[str, dict[str, Any]]:
     return "SelectionWithTargets", {"gameID": game_id, "counter": counter}
 
@@ -549,6 +613,27 @@ def _make_swtr(game_id: str, counter: int, entity_id: str, target_lists: list[li
             "counter": counter,
         },
     )
+
+
+def _match_craft_card(state: dict[str, Any], key: str, plan: list[str]) -> int | None:
+    """Indice in `plan` della fabbricazione se la carta è quella di `key`: nel gioco ogni carta
+    fabbricabile ha la sua `CardCraftAbility`, figlia della carta (Law 4.1). Il piano nomina la carta
+    dopo `button:Craft`, o per prima se il motore ha già aperto la scelta della carta."""
+    cur = state[key].parent
+    card = None
+    for _ in range(3):
+        if cur is None or cur not in state:
+            return None
+        card = _entity_card_kind(state, cur)
+        if card is not None:
+            break
+        cur = state[cur].parent
+    want = f"card:{card}"
+    if plan[:1] == [want]:
+        return 0
+    if plan[:2] == ["button:Craft", want]:
+        return 0
+    return None
 
 
 def _match_ability_key(
@@ -702,14 +787,19 @@ def translate_request_with_meta(
                             if _entity_matches_action(state, vt, col_act, fac_to_seat, seat):
                                 return (*_make_swtr(game_id, counter, k, [[vt]]), True)
         if not forced:
-            return (*_pass_swtr(game_id, counter), False)
+            # Conferma del Decreto (le carte aggiunte, con la mano come bersaglio): se il piano è
+            # già oltre, a un'azione del Giorno, passare è la sua mossa
+            return (*_pass_swtr(game_id, counter), plan[:1] != [] and plan[0].startswith("button:"))
 
     # 3b. Menu di abilità (chiavi con nome in `ABILITY_TO_RUST`)
     ability_keys = [k for k in keys if k in state and state[k].name in ABILITY_TO_RUST]
     if ability_keys:
         best_match: tuple[int, str] | None = None
         for k in ability_keys:
-            pos = _match_ability_key(state[k].name, plan)
+            if state[k].name == "CardCraftAbility":
+                pos = _match_craft_card(state, k, plan)
+            else:
+                pos = _match_ability_key(state[k].name, plan)
             if pos is not None and (best_match is None or pos < best_match[0]):
                 best_match = (pos, k)
         if best_match is not None:
@@ -736,6 +826,8 @@ def translate_request_with_meta(
                 all_matched = all_matched and ok_t
                 tlists.append(picked)
             return (*_make_swtr(game_id, counter, chosen_key, tlists), all_matched)
+        if not forced and _plan_passes_here(plan, prompt):
+            return (*_pass_swtr(game_id, counter), True)
         if not forced and len(ability_keys) == len(keys):
             return (*_pass_swtr(game_id, counter), False)
 
@@ -1134,6 +1226,21 @@ class OracleSession:
         kind = str(rval.get("kind") or rval.get("targetType") or "")
         raw_tm: dict[str, list[dict[str, Any]]] = rval.get("targetMap") or {}
 
+        # 0. Edifici e segnalini da perdere in battaglia (Law 4.3.6): stesso `AssignBattleDamange`
+        # dei danni al Vagabondo, ma il passo del motore è `RemovePieces` nella radura dei bersagli
+        if prompt.endswith("ChoosePiecesToRemove"):
+            clearing = None
+            if self.state is not None:
+                nodes = (
+                    _entity_node(self.state, vt)
+                    for tis in raw_tm.values()
+                    for ti in tis or []
+                    for vt in ti.get("validTargets") or []
+                    if vt in self.state
+                )
+                clearing = next((idx for node_kind, idx in nodes if node_kind == "clearing"), None)
+            return "RemovePieces", clearing, None
+
         # 1. Danni al Vagabondo durante BattleFight (Law 9.2.7 / 4.3.6)
         if prompt == "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections" or kind == "AssignBattleDamange":
             hits: int | None = None
@@ -1192,11 +1299,14 @@ class OracleSession:
         game = self.mirror.state(seat)
         plan: list[str] = []
         step_prefix, clearing_hint, hits_hint = self._infer_interrupt_step(req, seat)
-        if step_prefix == "VagabondDamage":
-            # P0: avanza un clone dello specchio usando i dadi reali fino a `Step::VagabondDamage`
-            # così la rete neurale sceglie davvero quali oggetti danneggiare (Law 9.2.7)
+        if game is not None and game.decider != seat and step_prefix is None:
+            game = decline_other_players(game, seat) or game
+        if step_prefix in ("VagabondDamage", "RemovePieces"):
+            # P0: avanza un clone dello specchio usando i dadi reali fino al passo dei colpi
+            # (`VagabondDamage` Law 9.2.7, `RemovePieces` Law 4.3.6): lo specchio può essere fermo
+            # prima dei dadi, e anche col suo turno su un'altra domanda della stessa battaglia
             dmg_game = self.mirror.find_decision(
-                seat, "VagabondDamage", self.pending_dice, clearing_hint, hits_hint
+                seat, step_prefix, self.pending_dice, clearing_hint, hits_hint
             )
             if dmg_game is not None:
                 plan = plan_rust_actions(dmg_game, seat, self.policy_fn)

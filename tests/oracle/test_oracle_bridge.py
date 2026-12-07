@@ -11,6 +11,8 @@ import root_rs
 
 from rl.oracle_bridge import (
     MAX_FAILED_SYNCS_PER_REPLY,
+    REFRESH_ITEM_ORDER,
+    REFRESH_STATE_ORDER,
     SKIP_SYNC_PROMPTS,
     OracleSession,
     plan_rust_actions,
@@ -621,6 +623,16 @@ def test_eval_oracle_jobs_reject_unbalanced_game_count() -> None:
         eo.build_jobs(["easy"], 40, [Path("a.json")], seed=0)
 
 
+def test_eval_oracle_workers_do_not_inherit_torch_from_the_parent() -> None:
+    """`main()` carica torch prima del pool: i worker devono partire da un interprete nuovo
+    (`spawn`), non da un `fork` con lo stato di torch/OpenMP del padre (default `fork` su Linux)."""
+    import torch  # noqa: F401
+
+    eo = _eval_oracle()
+    with eo.worker_pool(1) as pool:
+        assert pool.submit(eval, "'torch' in __import__('sys').modules").result(timeout=120) is False
+
+
 def test_eval_oracle_summary_reports_wilson_ci95() -> None:
     eo = _eval_oracle()
     lo, hi = eo.wilson_ci95(10, 40)
@@ -1150,3 +1162,215 @@ def test_oracle_session_uses_find_decision_for_vagabond_damage() -> None:
     assert msg["selection"]["targetResponses"][0]["entityList"] == ["item_boot_rd"]
     assert session.policy_matches == 1 and session.fallbacks == 0
     assert mirror.calls == [(3, "VagabondDamage", [[2, 1]], 3, 1)]
+
+
+def test_oracle_session_uses_find_decision_for_the_pieces_removed_in_battle() -> None:
+    # Law 4.3.6: oltre i guerrieri chi subisce i colpi sceglie quali edifici e segnalini perdere.
+    # Il gioco lo chiede con lo stesso `AssignBattleDamange` dei danni al Vagabondo, mentre lo
+    # specchio è ancora prima dei dadi: il ponte cerca `Step::RemovePieces` nella radura dei bersagli
+    s, root = _base_state()
+    s["keep_0"] = FakeEntity("Keep", "c0", {500009: "Building", 500008: "Keep", 500011: "MarquiseDeCat"})
+
+    class PiecesMirror(ScriptedMirror):
+        def __init__(self) -> None:
+            super().__init__(ScriptedGame(["button:Battle"], [0], seat=1))  # tocca all'Eyrie
+            self.calls: list[tuple[int, str, list[list[int]], int | None, int | None]] = []
+
+        def find_decision(
+            self,
+            seat: int,
+            step_prefix: str = "",
+            extra_dice: list[list[int]] | None = None,
+            clearing_hint: int | None = None,
+            hits_hint: int | None = None,
+        ) -> Any:
+            self.calls.append((seat, step_prefix, list(extra_dice or []), clearing_hint, hits_hint))
+            return ScriptedGame(["piece:Keep", "piece:Sawmill"], [1], seat)
+
+    mirror = PiecesMirror()
+    session = OracleSession(policy_fn=lambda g: g.script[g.pos])
+    session.state, session.root, session.mirror = s, root, mirror  # type: ignore[assignment]
+    session.sync_to_current = lambda: True  # type: ignore[method-assign]
+    session.pending_dice = [[2, 0]]
+    req = _swtr(
+        {"p0": [{"validTargets": ["keep_0", "saw_0"], "numberToSelect": 1, "minimumToSelect": 1, "forced": True}]},
+        forced=True,
+        kind="AssignBattleDamange",
+        prompt="tuber.canis.entities.PlayableClasses.ChoosePiecesToRemove",
+    )
+    _, msg = session.decide(req, seat=0)
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["saw_0"]
+    assert (session.policy_matches, session.fallbacks) == (1, 0)
+    assert mirror.calls == [(0, "RemovePieces", [[2, 0]], 0, None)]
+
+
+@pytest.mark.parametrize(
+    ("ability", "card"),
+    [("SappersAbility", "card:bird_sappers"), ("BrutalTacticsAbility", "card:bird_brutaltactics"),
+     ("ArmorersAbility", "card:bird_armorers")],
+)
+def test_translate_plays_the_battle_card_the_policy_chose(ability: str, card: str) -> None:
+    # Law 4.3.4: Genieri, Tattiche brutali e Armerie si offrono come abilità nelle carte di
+    # interruzione; il piano del motore le nomina con l'id della carta di `data/cards/base.json`
+    s, root = _base_state()
+    s["ab_card"] = FakeEntity(ability, "p0", {})
+    req = _swtr({"ab_card": []}, kind="PlayInterrupt", prompt="tuber.canis.actions.BattleActions.ChooseInterruptCards")
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=0, plan=[card, "pass"])
+    assert (msg["selection"]["entityID"], matched) == ("ab_card", True)
+
+
+def _marquise_menu() -> dict[str, Any]:
+    return _swtr(
+        {
+            "ab_MarchAbility": [{"validTargets": ["w_mar_3"], "numberToSelect": 1, "minimumToSelect": 1}],
+            "ab_BuildAbility": [{"validTargets": ["c0", "c2"], "numberToSelect": 1, "minimumToSelect": 1}],
+        },
+        kind="BasicEntityList",
+        prompt="tuber.canis.actions.MarquiseDeCatActions.MarquiseDeCatChoicePhase",
+    )
+
+
+def test_translate_ends_daylight_after_a_choice_the_game_makes_alone() -> None:
+    # Law 6.5.3: il motore chiede da quale radura prendere il legno, il gioco lo sceglie da solo e
+    # torna al menu: dopo quella voce il piano chiude il Giorno, quindi passare è la sua mossa
+    s, root = _base_state()
+    kind, msg, matched = translate_request_with_meta(
+        _marquise_menu(), s, root, seat=0, plan=["clearing:5", "button:EndDaylight"]
+    )
+    assert ("selection" not in msg, matched) == (True, True)
+    # senza la chiusura nel piano il passo resta un ripiego
+    _, msg, matched = translate_request_with_meta(_marquise_menu(), s, root, seat=0, plan=["clearing:5"])
+    assert ("selection" not in msg, matched) == (True, False)
+
+
+def test_translate_skips_the_daylight_activations_the_policy_does_not_use() -> None:
+    # Nel motore Dominio e azioni stanno in un solo menu del Giorno, nel gioco le attivazioni
+    # (Dominio) vengono prima, in una richiesta a parte: se il piano parte da un'azione del menu
+    # successivo, passare le attivazioni è la mossa della rete
+    s, root = _base_state()
+    s["ab_dom"] = FakeEntity("ActivateDominanceAbility", "p0", {})
+    req = _swtr({"ab_dom": []}, prompt="tuber.canis.actions.DaylightActivations")
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=0, plan=["button:Build", "clearing:5"])
+    assert ("selection" not in msg, matched) == (True, True)
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=0, plan=["button:ActivateDominance"])
+    assert (msg["selection"]["entityID"], matched) == ("ab_dom", True)
+    # nel menu delle azioni invece passare chiude il Giorno: un'azione non offerta resta un ripiego
+    _, msg, matched = translate_request_with_meta(_marquise_menu(), s, root, seat=0, plan=["button:Craft"])
+    assert ("selection" not in msg, matched) == (True, False)
+
+
+def test_translate_refresh_completes_the_set_in_the_engine_order() -> None:
+    # Law 9.4.1: il motore fa scegliere il primo oggetto e scopre da solo i successivi nel suo ordine
+    # (tipo, poi stato): il piano nomina solo il martello, gli altri due sono Spada e Torcia
+    s, root = _base_state()
+    for name, item in (("i_boot", "Boot"), ("i_ham", "Hammer"), ("i_sword", "Sword"), ("i_torch", "Torch"), ("i_xbow", "Crossbow")):
+        s[name] = FakeEntity("TuberItem", "p3", {500005: item, 500013: ["Exhausted"]})
+    req = _swtr(
+        {"p3": [{"validTargets": ["i_boot", "i_torch", "i_ham", "i_sword", "i_xbow"], "numberToSelect": 3,
+                 "minimumToSelect": -1, "forced": True}]},
+        forced=True,
+        kind="RefreshChoice",
+        prompt="tuber.canis.actions.VagabondActions.VagabondBirdsongActionRefresh",
+    )
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=3, plan=["item:Hammer:exhausted", "clearing:2"])
+    assert (msg["selection"]["targetResponses"][0]["entityList"], matched) == (["i_ham", "i_sword", "i_torch"], True)
+
+
+def test_refresh_order_is_the_engine_item_order() -> None:
+    # l'ordine del Refresh nel motore (`vagabond::slot_index`) è quello delle azioni `item:`
+    game = root_rs.Game((DATA / "maps/fall.json").read_text(), (DATA / "cards/base.json").read_text(),
+                        ["marquise", "vagabond"], 0, True)
+    plain = [n.split(":")[1:] for n in game.action_names if n.startswith("item:") and not n.endswith(":ruin")]
+    assert [(i.lower(), st) for i, st in plain] == [(i, st) for i in REFRESH_ITEM_ORDER for st in REFRESH_STATE_ORDER]
+
+
+@dataclass
+class InterruptedGame:
+    """Specchio fermo sulla scelta facoltativa di `other` (es. Ospedali da campo, Law 6.2.3) che il
+    gioco ha già rifiutato senza cambi visibili: dopo `pass` decide `seat` col suo copione."""
+
+    names: list[str]
+    other: int
+    seat: int
+    script: list[int]
+    declined: bool = False
+    pos: int = 0
+    winner: Any = None
+    is_chance: bool = False
+
+    @property
+    def action_names(self) -> list[str]:
+        return self.names
+
+    @property
+    def decider(self) -> int | None:
+        if not self.declined:
+            return self.other
+        return self.seat if self.pos < len(self.script) else None
+
+    def action_mask(self) -> Any:
+        import numpy as np
+
+        mask = np.zeros(len(self.names), dtype=np.uint8)
+        if not self.declined:
+            mask[[self.names.index("pass"), self.names.index("card:fox_anvil")]] = 1
+        elif self.pos < len(self.script):
+            mask[self.script[self.pos]] = 1
+        return mask
+
+    def clone(self) -> InterruptedGame:
+        return InterruptedGame(self.names, self.other, self.seat, self.script, self.declined, self.pos)
+
+    def step(self, idx: int) -> None:
+        if not self.declined:
+            assert self.names[idx] == "pass"
+            self.declined = True
+        else:
+            assert idx == self.script[self.pos]
+            self.pos += 1
+
+
+def test_session_declines_the_optional_choice_the_game_already_skipped() -> None:
+    # Il gioco chiede al Vagabondo la prossima azione del Giorno, ma lo specchio aspetta ancora la
+    # Marchesa sugli Ospedali da campo (rifiutarli non cambia nulla di visibile): senza rifiutarli su
+    # un clone il piano è vuoto e il ripiego passa, chiudendo il Giorno del Vagabondo
+    s, root = _base_state()
+    names = ["pass", "card:fox_anvil", "button:Explore"]
+    game = InterruptedGame(names, other=0, seat=3, script=[2])
+    session = OracleSession(policy_fn=lambda g: g.script[g.pos])
+    session.state, session.root, session.mirror = s, root, ScriptedMirror(game)  # type: ignore[arg-type]
+    session.sync_to_current = lambda: True  # type: ignore[method-assign]
+    req = _swtr({"ab_VagabondExploreAbility": []}, kind="VagabondDaylight", prompt="tuber.canis.actions.VagabondActions.DaylightChoice")
+    _, msg = session.decide(req, seat=3)
+    assert msg["selection"]["entityID"] == "ab_VagabondExploreAbility"
+    assert (session.policy_matches, session.fallbacks) == (1, 0)
+    assert not game.declined  # lo specchio non cambia
+
+
+def test_translate_crafts_the_card_the_policy_chose() -> None:
+    # Law 4.1: nel gioco ogni carta fabbricabile ha la sua `CardCraftAbility` (figlia della carta);
+    # il piano nomina la carta subito dopo `Craft`, o da sola se il motore ha già aperto la scelta
+    s, root = _base_state()
+    for card in ("cobbler", "tea"):
+        s[f"pl_{card}"] = FakeEntity("Playable", "p1", {10020: f"bunny_{'cobbler' if card == 'cobbler' else 'roottea'}"})
+        s[f"abs_{card}"] = FakeEntity("Abilities", f"pl_{card}", {})
+        s[f"craft_{card}"] = FakeEntity("CardCraftAbility", f"abs_{card}", {})
+    req = _swtr({"craft_cobbler": [], "craft_tea": []}, prompt="tuber.canis.actions.DaylightActivations")
+    for plan in (["button:Craft", "card:bunny_roottea"], ["card:bunny_roottea", "button:ResolveDecree"]):
+        _, msg, matched = translate_request_with_meta(req, s, root, seat=1, plan=plan)
+        assert (msg["selection"]["entityID"], matched) == ("craft_tea", True)
+
+
+def test_translate_confirms_the_decree_once_the_plan_is_in_daylight() -> None:
+    # Law 7.4.2: dopo le carte aggiunte al Decreto il gioco chiede ancora (facoltativo, le carte
+    # aggiunte con la mano come bersaglio); se il piano è già al Giorno, passare è la sua mossa
+    s, root = _base_state()
+    req = _swtr(
+        {"card_fox": [{"validTargets": ["p1"], "numberToSelect": 1, "minimumToSelect": 1}]},
+        kind="EyrieAddToDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.ChooseDecrees",
+    )
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=1, plan=["button:Craft", "card:mouse_crossbow"])
+    assert ("selection" not in msg, matched) == (True, True)
+    _, msg, matched = translate_request_with_meta(req, s, root, seat=1, plan=["suit:Fox"])
+    assert ("selection" not in msg, matched) == (True, False)
