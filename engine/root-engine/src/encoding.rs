@@ -626,6 +626,28 @@ impl GameState {
             ) => [Some(*attacker), Some(*defender)],
             Some(Step::RemovePieces { dealer, taker, .. }) => [Some(*dealer), Some(*taker)],
             Some(Step::StealCard { player, from, .. }) => [Some(*player), Some(*from)],
+            // Vagabondo: chi si colpisce, aiuta o combatte con un Alleato (Law 9.5, 9.2.9.II, V)
+            Some(
+                Step::VagabondStrikePiece { player, target }
+                | Step::VagabondAidCard { player, target }
+                | Step::VagabondAidExhaust { player, target }
+                | Step::VagabondAidTake { player, target }
+                | Step::VagabondAllyCount {
+                    player,
+                    ally: target,
+                    ..
+                }
+                | Step::VagabondBattleAlly {
+                    player,
+                    defender: target,
+                    ..
+                }
+                | Step::VagabondInstigateDefender {
+                    player,
+                    attacker: target,
+                },
+            ) => [Some(*player), Some(*target)],
+            Some(Step::VagabondEnlist { defender, arbiter }) => [Some(*defender), Some(*arbiter)],
             Some(Step::Outrage {
                 player, alliance, ..
             }) => [Some(*player), Some(*alliance)],
@@ -738,10 +760,13 @@ mod tests {
     fn new_game_on(name: &str, seed: u64) -> GameState {
         let map = Arc::new(Map::from_json(&data(&format!("maps/{name}.json"))).unwrap());
         let cards = Arc::new(CardDb::from_json(&data("cards/base.json")).unwrap());
-        // seed dispari: anche l'Alleanza
+        // seed dispari: anche l'Alleanza; seed 3 modulo 4: anche il Vagabondo
         let mut factions = vec![Faction::Marquise, Faction::Eyrie];
         if seed % 2 == 1 {
             factions.push(Faction::Alliance);
+        }
+        if seed % 4 == 3 {
+            factions.push(Faction::Vagabond);
         }
         let config = Config {
             factions,
@@ -973,6 +998,9 @@ mod tests {
                 for a in g.legal_actions() {
                     let expected = match (a, question) {
                         (Action::Button(i), Question::Buttons(b)) => format!("button:{:?}", b[i]),
+                        (Action::Clearing(c), _) if c >= MAX_CLEARINGS => {
+                            format!("forest:{}", c - MAX_CLEARINGS)
+                        }
                         (Action::Clearing(c), _) => format!("clearing:{c}"),
                         (Action::Card(c), _) => {
                             format!("card:{}", g.cards.cards[usize::from(c)].kind)
