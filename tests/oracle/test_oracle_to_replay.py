@@ -6,7 +6,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "oracle"))
 from oracle_replay import Entity  # noqa: E402
-from oracle_to_replay import canonical_items, convert, project, suits, sympathy_bonus  # noqa: E402
+from oracle_to_replay import canonical_items, convert, project, suits  # noqa: E402
+from replay_corpus import replay_log  # noqa: E402
 
 LOG = Path(__file__).resolve().parents[2] / "extracted/oracle_logs/a3fedc4c-23fe-461c-82f9-9d0df39efdd9.jsonl"
 
@@ -243,29 +244,38 @@ COALITION_LOG = VAGABOND_LOG.parent.parent / "oracle_logs_vagabond4/7402b975-13f
 
 
 @pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
-def test_coalition_chosen_with_digital_sympathy_points_truncates():
-    # Law 9.2.8: l'Alleanza ha 8 punti nel gioco, 10 con la Law (8.4.2.III): per la Law il partner
-    # è la Marchesa con 9
-    r = convert(COALITION_LOG)
-    assert r["truncated"] == {"seq": 24805, "reason": "coalizione scelta con i punti Simpatia del gioco digitale"}
-
-
-def test_sympathy_bonus_is_law_minus_digital_track():
-    # Law 8.4.2.III + plancia: 1,1,1,2,2,3,4,4,4,4; gioco digitale: 0,1,1,1,2,2,3,4,4
-    assert [sympathy_bonus(n) for n in range(9)] == [1, 0, 0, 1, 0, 1, 1, 0, 0]
-    assert sympathy_bonus(9) is None  # decima casella del gioco digitale mai vista
+def test_coalition_partner_is_chosen_with_the_digital_sympathy_points():
+    # Law 9.2.8: il partner è chi ha meno punti; al seq 24805 l'Alleanza ne ha 8 nel gioco e 10 con
+    # la Law (8.4.2.III). Replay e motore contano i punti del gioco (T4.10): niente troncatura
+    out = replay_log(COALITION_LOG)
+    assert out.error is None and out.truncation is None
 
 
 ALLIANCE_LOG = LOG.parent.parent / "oracle_logs_alliance/10e9b7c6-ac9f-46ef-b715-886000cbc7c2.jsonl"
 
 
 @pytest.mark.skipif(not ALLIANCE_LOG.exists(), reason="log solo in locale")
-def test_alliance_vp_follow_the_law_track():
-    # la prima simpatia (seq 988) vale 1 per la Law, 0 nel gioco digitale
+def test_alliance_vp_are_those_of_the_digital_game():
+    # la prima simpatia (seq 988) vale 1 per la Law, 0 nel gioco digitale: il replay usa i punti
+    # del gioco, che il motore riproduce con `digital_sympathy_vp` (T4.10)
     r = convert(ALLIANCE_LOG)
     a = r["factions"].index("Alliance")
     first = next(c for c in r["checkpoints"] if any(t == ["Sympathy", a] for b in c["state"]["board"] for t in b["tokens"]))
-    assert first["seq"] == 1016 and first["state"]["vp"][a] == 1
+    assert first["seq"] == 1016 and first["state"]["vp"][a] == 0
+
+
+T49_LOGS = LOG.parents[2] / "checkpoints/eval_oracle_t49_combined/raw_logs"
+LAW_30_LOG = T49_LOGS / "bottle_2/98fa0300-da53-451a-8797-c70567d9b2e2.jsonl"
+TENTH_SYMPATHY_LOG = T49_LOGS / "bottle_6/7d06cb17-42ce-4b37-aae8-f8e4faea4a23.jsonl"
+
+
+@pytest.mark.skipif(not LAW_30_LOG.exists() or not TENTH_SYMPATHY_LOG.exists(), reason="log solo in locale")
+def test_digital_sympathy_points_replay_past_30_law_points_and_the_tenth_sympathy():
+    # T4.10: con i punti della Law l'Alleanza arrivava a 30 prima del gioco (98fa0300) e la decima
+    # Simpatia (7d06cb17) non era nota; con quelli del gioco il motore arriva in fondo
+    for path in (LAW_30_LOG, TENTH_SYMPATHY_LOG):
+        out = replay_log(path)
+        assert out.error is None and out.truncation is None, (path.name, out)
 
 
 VAGRANT_LOG = VAGABOND_LOG.parent / "3c0fe085-189e-478a-ad03-b4f226aa5b5a.jsonl"
@@ -314,7 +324,7 @@ def test_revolt_on_the_vagabond_without_damage_truncates():
 @pytest.mark.skipif(not COALITION_LOG.exists(), reason="log solo in locale")
 def test_revolt_on_the_vagabond_with_damage_does_not_truncate():
     # Law 9.2.3.I: qui il gioco chiede il danno subito dopo la rivolta (seq 17820)
-    assert convert(COALITION_LOG)["truncated"]["seq"] == 24805
+    assert convert(COALITION_LOG)["truncated"] is None
 
 
 def test_ruin_flag_goes_to_the_first_copies_of_its_type():
@@ -352,36 +362,36 @@ def test_hideout_repairing_more_than_three_items_truncates():
 ARBITER_LOG = COALITION_LOG.parent / "2426b950-8b64-481b-8f6a-ce97bb64704e.jsonl"
 
 
-ARBITER_REASON = "Arbitro arruolato, il gioco non aggiunge le sue S ai colpi del difensore (Law V.5.2)"
 BRIDGE_LOGS = ARBITER_LOG.parent.parent / "oracle_logs_bridge"
 ARBITER_READY_LOG = BRIDGE_LOGS / "c4544384-45ec-416f-bbe6-8db45f13ca24.jsonl"
 ARBITER_TWICE_LOG = BRIDGE_LOGS / "e29f12f5-6686-494f-ace5-8514223f5e1d.jsonl"
 
 
-@pytest.mark.skipif(not ARBITER_LOG.exists(), reason="log solo in locale")
-def test_arbiter_with_exhausted_swords_truncates():
-    # Law V.5.2: l'Arbitro aggiunge tutte le S integre (qui 2, esauste); il gioco limita il
-    # difensore (dado 2) ai suoi guerrieri (1 colpo)
-    r = convert(ARBITER_LOG)
-    assert r["truncated"]["reason"] == ARBITER_REASON
-    assert 8155 < r["truncated"]["seq"] < 8460
+@pytest.mark.parametrize("log, battle_seq", [
+    # 2 S esauste: dado 2 del difensore, il gioco gli dà 1 colpo (i suoi guerrieri), fra 8155 e 8460
+    (ARBITER_LOG, 8460),
+    # 2 S scoperte, ignorate lo stesso: dadi 3-2, la Marquise in difesa fa 1 colpo invece di 2
+    (ARBITER_READY_LOG, 6710),
+    # dadi 1-0 alla 2367 (0 colpi anche per la Law), poi 2-2 con un guerriero in difesa: 1 colpo
+    # invece di 2, fra 3397 e 3456
+    (ARBITER_TWICE_LOG, 3456),
+], ids=["exhausted", "ready", "twice"])
+def test_battles_with_the_arbiter_replay_like_the_digital_game(log: Path, battle_seq: int) -> None:
+    # Law V.5.2: la Law aggiunge tutte le S integre dell'Arbitro ai colpi massimi del difensore, il
+    # gioco nessuna; il motore del replay fa come il gioco (`digital_arbiter`) e va oltre la battaglia
+    if not log.exists():
+        pytest.skip("log solo in locale")
+    import json
 
+    import root_rs
 
-@pytest.mark.skipif(not ARBITER_READY_LOG.exists(), reason="log solo in locale")
-def test_arbiter_with_ready_swords_truncates_too():
-    # Law V.5.2: due S scoperte, il gioco le ignora lo stesso (bonus 0): dadi 3-2, la Marchesa
-    # in difesa fa 1 colpo invece di 2 (seq 6710)
-    r = convert(ARBITER_READY_LOG)
-    assert r["truncated"] == {"seq": 6710, "reason": ARBITER_REASON}
-
-
-@pytest.mark.skipif(not ARBITER_TWICE_LOG.exists(), reason="log solo in locale")
-def test_arbiter_truncates_only_when_the_defender_roll_is_capped():
-    # dadi 1-0 alla seq 2367: il difensore fa 0 colpi anche per la Law, si prosegue; dadi 2-2
-    # alla seq 3397 con un guerriero in difesa: 1 colpo invece di 2
-    r = convert(ARBITER_TWICE_LOG)
-    assert r["truncated"]["reason"] == ARBITER_REASON
-    assert 3397 <= r["truncated"]["seq"] < 3456
+    data = Path(__file__).resolve().parents[2] / "data"
+    r = convert(log)
+    assert r["truncated"] is None or r["truncated"]["seq"] > battle_seq
+    assert any(c["seq"] > battle_seq for c in r["checkpoints"])
+    root_rs.replay_samples(
+        json.dumps(r), (data / f"maps/{r['map']}.json").read_text(), (data / "cards/base.json").read_text(), True
+    )
 
 
 MID_BATTLE_LOGS = [VAGABOND_LOG.parent.parent / "oracle_logs_alliance" / f for f in (

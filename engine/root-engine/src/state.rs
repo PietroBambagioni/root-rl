@@ -941,9 +941,15 @@ pub struct GameState {
     pub(crate) stack: Vec<Step>,
     /// Sempre valorizzato: ogni pila produce prima o poi un input richiesto.
     pub(crate) pending: Pending,
+    /// Solo per replay e specchio del gioco digitale (T4.10): l'Arbitro arruolato prende il punto
+    /// ma le sue S non si aggiungono ai colpi massimi del difensore, come vuole la Law V.5.2.
+    pub(crate) digital_arbiter: bool,
     /// Solo per replay e specchio del gioco digitale (T4.7): a mazzo vuoto gli scarti si
     /// rimescolano alla pescata successiva, non subito come vuole la Law 2.1.
     pub(crate) delayed_refill: bool,
+    /// Solo per replay, specchio e training da benchmark (T4.10): punti Simpatia del gioco
+    /// digitale invece di quelli della plancia (Law 8.4.2.III), vedi `sympathy_vp`.
+    pub(crate) digital_sympathy_vp: bool,
 }
 
 impl Player {
@@ -1028,7 +1034,9 @@ impl GameState {
             ],
             // segnaposto, sostituito subito da advance()
             pending: Pending::Chance(Chance::Shuffle { cards: 0 }),
+            digital_arbiter: false,
             delayed_refill: false,
+            digital_sympathy_vp: false,
         };
         if random_suits {
             state.stack.push(Step::SuitMarkers);

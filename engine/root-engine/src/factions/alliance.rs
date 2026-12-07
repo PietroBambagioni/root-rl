@@ -14,7 +14,11 @@ pub(crate) const SYMPATHY: usize = 10;
 /// Law 8.4.2.II, 8.4.2.III: costo in sostenitori e punti di ogni spazio del tracciato Simpatia,
 /// dal primo segnalino piazzato all'ultimo (plancia della fazione).
 const SYMPATHY_COST: [u8; SYMPATHY] = [1, 1, 1, 2, 2, 2, 3, 3, 3, 3];
-pub(crate) const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
+const SYMPATHY_VP: [u32; SYMPATHY] = [1, 1, 1, 2, 2, 3, 4, 4, 4, 4];
+/// Punti che il gioco digitale dà alla n-esima Simpatia: quelli della casella n-1 della plancia,
+/// 0 alla prima (T4.10, 73.497 piazzamenti nei log dell'oracolo, nessuna eccezione). Solo con
+/// `digital_sympathy_vp`.
+const SYMPATHY_VP_DIGITAL: [u32; SYMPATHY] = [0, 1, 1, 1, 2, 2, 3, 4, 4, 4];
 /// Law 8.4.1.II: sostenitori spesi per una Rivolta.
 pub(crate) const REVOLT_COST: u8 = 2;
 /// Law 8.4.2.II.a: guerrieri di un altro giocatore che fanno scattare la Legge Marziale.
@@ -244,10 +248,31 @@ impl GameState {
             .collect()
     }
 
+    /// T4.10: punti Simpatia come nel gioco digitale invece che dalla plancia (Law 8.4.2.III).
+    /// Per replay, specchio e training da benchmark; il default resta la Law.
+    pub fn set_digital_sympathy_vp(&mut self, on: bool) {
+        self.digital_sympathy_vp = on;
+    }
+
+    pub fn digital_sympathy_vp(&self) -> bool {
+        self.digital_sympathy_vp
+    }
+
+    /// Law 8.4.2.III: punti del prossimo segnalino Simpatia con `on_map` già sulla mappa (0 a
+    /// tracciato vuoto).
+    pub(crate) fn sympathy_vp(&self, on_map: usize) -> u32 {
+        let track = if self.digital_sympathy_vp {
+            &SYMPATHY_VP_DIGITAL
+        } else {
+            &SYMPATHY_VP
+        };
+        track.get(on_map).copied().unwrap_or(0)
+    }
+
     /// Law 8.4.2.III, 8.6.1.IV: piazza un segnalino Simpatia e segna i punti dello spazio
     /// scoperto.
     pub(crate) fn place_sympathy(&mut self, player: usize, clearing: usize) {
-        let vp = SYMPATHY_VP[self.sympathy_on_map(player)];
+        let vp = self.sympathy_vp(self.sympathy_on_map(player));
         self.board[clearing].tokens.push(Token {
             owner: player,
             kind: TokenKind::Sympathy,
@@ -698,6 +723,30 @@ pub(crate) mod tests {
         g.place_sympathy(2, 4);
         // quarto spazio del tracciato: 2 punti
         assert_eq!(g.vp(2), vp + 2);
+    }
+
+    #[test]
+    fn the_digital_game_scores_each_sympathy_with_the_previous_box() {
+        // Law 8.4.2.III: la plancia dà 1,1,1,2,2,3,4,4,4,4; il gioco digitale dà alla n-esima
+        // Simpatia i punti della casella n-1 (T4.10, 73.497 piazzamenti nei log dell'oracolo)
+        for (digital, track) in [
+            (false, [1, 1, 1, 2, 2, 3, 4, 4, 4, 4]),
+            (true, [0, 1, 1, 1, 2, 2, 3, 4, 4, 4]),
+        ] {
+            let mut g = bare();
+            g.set_digital_sympathy_vp(digital);
+            // i rollout della ricerca partono da un mondo campionato: stessa tabella
+            assert_eq!(g.determinize(0, 7).alliance_next_sympathy_vp(2), track[0]);
+            let mut scored = Vec::new();
+            for (c, &next) in track.iter().enumerate() {
+                assert_eq!(g.alliance_next_sympathy_vp(2), next);
+                let vp = g.vp(2);
+                g.place_sympathy(2, c);
+                scored.push(g.vp(2) - vp);
+            }
+            assert_eq!(scored, track);
+            assert_eq!(g.alliance_next_sympathy_vp(2), 0);
+        }
     }
 
     #[test]

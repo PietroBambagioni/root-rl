@@ -127,11 +127,11 @@ impl GameState {
         if self.players[defender].faction == Faction::Alliance {
             std::mem::swap(&mut high, &mut low);
         }
-        // Law V.5.2: le S integre dell'Arbitro arruolato
-        let arbiter = self
-            .turn_state
-            .arbiter
-            .map_or(0, |a| self.vagabond(a).undamaged_swords());
+        // Law V.5.2: le S integre dell'Arbitro arruolato (nessuna nel gioco digitale)
+        let arbiter = match self.turn_state.arbiter {
+            Some(a) if !self.digital_arbiter => self.vagabond(a).undamaged_swords(),
+            _ => 0,
+        };
         let rolled = [
             high.min(self.battle_warriors(attacker, clearing)),
             low.min(self.battle_warriors(defender, clearing) + arbiter),

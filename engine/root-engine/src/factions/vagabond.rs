@@ -3229,6 +3229,47 @@ mod tests {
         assert_eq!(g.board()[3].warriors[1], 0);
     }
 
+    /// L'Eyrie (3 guerrieri) attacca la Marquise (1 guerriero) nella radura dell'Arbitro, la
+    /// Marquise lo arruola e i dadi fanno 3-3; rende i punti dell'Arbitro prima dell'arruolamento.
+    fn battle_with_the_arbiter_enlisted(g: &mut GameState) -> u32 {
+        for p in 0..3 {
+            clear_hand(g, p);
+        }
+        g.vagabond_mut(2).pawn = Some(3);
+        g.board[3].warriors[0] = 1;
+        g.board[3].warriors[1] = 3;
+        let vp = g.vp(2);
+        g.current = 1;
+        g.start(Step::BattleClearing { attacker: 1 });
+        g.apply(Action::Clearing(3)).unwrap();
+        g.apply(Action::Player(0)).unwrap();
+        g.apply(Action::Player(2)).unwrap();
+        g.resolve_chance(ChanceOutcome::Dice([3, 3])).unwrap();
+        vp
+    }
+
+    #[test]
+    fn exhausted_swords_of_the_arbiter_still_count() {
+        // Law V.5.2: contano tutte le S integre dell'Arbitro, anche quelle esauste
+        let mut g = set_up(Character::Arbiter);
+        g.vagabond_mut(2).exhaust(Item::Sword);
+        g.vagabond_mut(2).exhaust(Item::Sword);
+        battle_with_the_arbiter_enlisted(&mut g);
+        assert_eq!(g.board()[3].warriors[1], 0);
+    }
+
+    #[test]
+    fn the_digital_game_adds_no_arbiter_swords_to_the_defender_hits() {
+        // Law V.5.2 come nel gioco digitale (solo replay e specchio, T4.10): l'Arbitro prende il
+        // punto ma le sue S non entrano nei colpi massimi del difensore
+        let mut g = set_up(Character::Arbiter);
+        g.digital_arbiter = true;
+        let vp = battle_with_the_arbiter_enlisted(&mut g);
+        assert_eq!(g.vp(2), vp + 1);
+        // solo il guerriero della Marquise: un colpo all'Eyrie
+        assert_eq!(g.board()[3].warriors[1], 2);
+    }
+
     #[test]
     fn the_arbiter_is_not_offered_against_himself() {
         let mut g = set_up(Character::Arbiter);
