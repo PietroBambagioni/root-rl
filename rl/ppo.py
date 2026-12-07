@@ -104,9 +104,30 @@ class Config:
     # con `random_vagabond_character`, campiona più spesso i personaggi con win-rate più basso
     vagabond_char_pfsp: bool = False
     threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
+    # device per `update()` ("cpu" | "auto", con auto = cuda -> mps -> cpu); raccolta/eval restano su CPU
+    update_device: str = "cpu"
     # T4.10: punti Simpatia del gioco digitale invece della plancia (Law 8.4.2.III), per i
     # checkpoint da confrontare con le IA del gioco; al tavolo resta la Law
     digital_sympathy_vp: bool = False
+
+
+def resolve_update_device(spec: str) -> torch.device:
+    """Risolve `--update-device` (`cpu` oppure `auto` con priorità `cuda -> mps -> cpu`)."""
+    if spec == "cpu":
+        return torch.device("cpu")
+    if spec == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    raise ValueError(f"update_device non valido: {spec!r} (valori ammessi: 'cpu', 'auto')")
+
+
+def _sync_cpu_model(src: nn.Module, dst_cpu: nn.Module) -> None:
+    """Sincronizza i pesi dal modello di training (`src`, es. MPS/CUDA) alla copia CPU."""
+    dst_cpu.load_state_dict({k: v.detach().cpu() for k, v in src.state_dict().items()})
 
 
 def playing(cfg: Config) -> list[int]:
@@ -224,7 +245,7 @@ class Policy(nn.Module):
         z = self.trunk(torch.cat([h.mean(1), h.amax(1), self.glob(global_)], -1))
         hz = torch.cat([h, z.unsqueeze(1).expand(-1, h.shape[1], -1)], -1)
         # tutte le teste su tutto il batch, poi per ogni riga quella della sua fazione
-        rows = torch.arange(len(z))
+        rows = torch.arange(len(z), device=z.device)
         head = viewer_faction(global_) if len(self.value) > 1 else torch.zeros_like(rows)
         per_clearing = torch.stack([m(hz).squeeze(-1) for m in self.clearing_logit], 1)[rows, head]
         logits = torch.stack([m(z) for m in self.logits], 1)[rows, head]
@@ -687,7 +708,9 @@ class SelfPlay:
 
 def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config,
            ref: Policy | None = None, kl_coef: float = 0.0, value_only: bool = False) -> dict[str, float]:
-    t = {k: torch.as_tensor(v) for k, v in b.items() if k in ("clearings", "global", "mask", "action", "logp", "adv", "ret")}
+    dev = next(model.parameters()).device
+    t = {k: torch.as_tensor(v, device=dev) for k, v in b.items()
+         if k in ("clearings", "global", "mask", "action", "logp", "adv", "ret")}
     size = len(b["action"])
     mb = size // cfg.minibatches
     stats: dict[str, list[float]] = {"pg": [], "vf": [], "entropy": [], "kl": [], "clipfrac": []}
@@ -700,7 +723,7 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
             p.requires_grad_(id(p) in value_params)
     try:
         for _ in range(cfg.epochs):
-            perm = torch.randperm(size)
+            perm = torch.randperm(size, device=dev)
             for start in range(0, size - mb + 1, mb):
                 idx = perm[start:start + mb]
                 c_mb, g_mb, m_mb = t["clearings"][idx], t["global"][idx], t["mask"][idx]
@@ -711,7 +734,7 @@ def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], 
                 vf = 0.5 * ((value - t["ret"][idx]) ** 2).mean()
                 entropy = dist.entropy().mean()
                 if value_only:
-                    pg = torch.zeros((), dtype=vf.dtype)
+                    pg = torch.zeros((), dtype=vf.dtype, device=dev)
                     loss = cfg.vf_coef * vf
                 else:
                     adv = normalize_advantages(t["adv"][idx], viewer_faction(g_mb), cfg.faction_adv_norm)
@@ -855,7 +878,20 @@ def train(cfg: Config, out: Path) -> Policy:
         play.rate["extra"] = [1.0 / len(play.factions)] * len(FACTIONS)
     if play.bc_model is not None or play.extra_model is not None:
         play.opponent = [play._draw() for _ in range(cfg.envs)]
-    opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
+    update_dev = resolve_update_device(cfg.update_device)
+    # Modello di training, ancora KL e stati di Adam restano su `update_dev`; `model` resta la copia
+    # CPU usata da raccolta, snapshot PFSP, `evaluate()` e salvataggio dei checkpoint.
+    if update_dev.type == "cpu":
+        train_model = model
+        ref_train = ref
+    else:
+        train_model = copy.deepcopy(model).to(update_dev)
+        ref_train = (
+            copy.deepcopy(ref).to(update_dev).requires_grad_(False)
+            if (ref is not None and cfg.kl_coef > 0)
+            else None
+        )
+    opt = torch.optim.Adam(train_model.parameters(), lr=cfg.lr, eps=1e-5)
     out.mkdir(parents=True, exist_ok=True)
     (out / "games").mkdir(exist_ok=True)
     # totale atteso per tools/training/progress.py (avanzamento ed ETA)
@@ -877,7 +913,9 @@ def train(cfg: Config, out: Path) -> Policy:
         value_only = it <= cfg.critic_warmup
         kl_span = cfg.kl_decay_iters if cfg.kl_decay_iters > 0 else max(cfg.iterations - cfg.critic_warmup, 1)
         kl_cur = cfg.kl_coef * max(0.0, 1.0 - (it - cfg.critic_warmup - 1) / max(kl_span, 1)) if not value_only else 0.0
-        stats = update(model, opt, b, cfg, ref=ref, kl_coef=kl_cur, value_only=value_only)
+        stats = update(train_model, opt, b, cfg, ref=ref_train, kl_coef=kl_cur, value_only=value_only)
+        if train_model is not model:
+            _sync_cpu_model(train_model, model)
         if it % cfg.snapshot_every == 0 and not value_only:
             play.snapshot(model)
         done = play.finished[-400:]
@@ -979,6 +1017,8 @@ if __name__ == "__main__":
         flag = f"--{name.replace('_', '-')}"
         if isinstance(field.default, bool):
             parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=field.default)
+        elif name == "update_device":
+            parser.add_argument(flag, choices=("cpu", "auto"), default=field.default)
         else:
             parser.add_argument(flag, type=type(field.default), default=field.default)
     parser.add_argument("--out", type=Path, default=None)

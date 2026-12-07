@@ -837,3 +837,140 @@ def test_policy_v2_trains_one_ppo_iteration_with_critic_warmup(tmp_path):
     assert (tmp_path / "latest.pt").is_file()
     _, loaded_cfg = load(tmp_path / "latest.pt")
     assert loaded_cfg == cfg
+
+
+def test_resolve_update_device_priority_and_validation(monkeypatch):
+    import pytest
+    from rl.ppo import resolve_update_device
+
+    assert Config().update_device == "cpu"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert resolve_update_device("cpu").type == "cpu"
+    assert resolve_update_device("auto").type == "cuda"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert resolve_update_device("auto").type == "mps"
+
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    assert resolve_update_device("auto").type == "cpu"
+
+    for bad in ("mps", "cuda", "tpu", ""):
+        with pytest.raises(ValueError):
+            resolve_update_device(bad)
+
+
+def test_train_update_device_auto_keeps_cpu_boundary_and_persistent_adam(monkeypatch, tmp_path):
+    from dataclasses import asdict
+    import rl.ppo as ppo_mod
+    from rl.ppo import make_model, resolve_update_device
+
+    expected_dev = resolve_update_device("auto")
+    orig_snapshot = SelfPlay.snapshot
+    orig_evaluate = ppo_mod.evaluate
+    orig_update = ppo_mod.update
+    for arch, rounds in (("v1", 2), ("v2", 4)):
+        run_dir = tmp_path / arch
+        init_path = tmp_path / f"{arch}_init.pt"
+        base_cfg = Config(
+            factions=FOUR,
+            arch=arch,
+            gnn_rounds=rounds,
+            hidden=16,
+            envs=2,
+            steps=8,
+            max_decisions=120,
+        )
+        g0 = SelfPlay(base_cfg).games[0]
+        init_m = make_model(g0, base_cfg)
+        init_sd = {k: v.clone() for k, v in init_m.state_dict().items()}
+        torch.save({"model": init_sd, "config": asdict(base_cfg), "iteration": 0}, init_path)
+
+        snap_devices: list[str] = []
+        eval_devices: list[str] = []
+        upd_calls: list[tuple[str, str | None, list[str]]] = []
+
+        def spy_snapshot(self, model):
+            snap_devices.extend(p.device.type for p in model.parameters())
+            snap_devices.extend(b.device.type for b in model.buffers())
+            assert self.bc_model is not None
+            assert all(p.device.type == "cpu" for p in self.bc_model.parameters())
+            return orig_snapshot(self, model)
+
+        def spy_evaluate(model, *args, **kwargs):
+            eval_devices.extend(p.device.type for p in model.parameters())
+            eval_devices.extend(b.device.type for b in model.buffers())
+            return orig_evaluate(model, *args, **kwargs)
+
+        def spy_update(model, opt, b, cfg, ref=None, kl_coef=0.0, value_only=False):
+            m_dev = next(model.parameters()).device.type
+            r_dev = next(ref.parameters()).device.type if ref is not None else None
+            # Adam tiene lo scalare `step` su CPU di default; i momenti (`exp_avg`, `exp_avg_sq`)
+            # devono restare sul device di update fra un'iterazione e la successiva.
+            st_devs = [
+                v.device.type
+                for st in opt.state.values()
+                for k, v in st.items()
+                if k in ("exp_avg", "exp_avg_sq") and isinstance(v, torch.Tensor)
+            ]
+            upd_calls.append((m_dev, r_dev, st_devs))
+            return orig_update(model, opt, b, cfg, ref=ref, kl_coef=kl_coef, value_only=value_only)
+
+        monkeypatch.setattr(SelfPlay, "snapshot", spy_snapshot)
+        monkeypatch.setattr(ppo_mod, "evaluate", spy_evaluate)
+        monkeypatch.setattr(ppo_mod, "update", spy_update)
+
+        cfg = Config(
+            factions=FOUR,
+            arch=arch,
+            gnn_rounds=rounds,
+            hidden=16,
+            init_from=str(init_path),
+            bc_opponent=True,
+            kl_coef=0.02,
+            critic_warmup=1,
+            update_device="auto",
+            envs=2,
+            steps=8,
+            iterations=2,
+            epochs=1,
+            minibatches=2,
+            snapshot_every=2,
+            save_every=2,
+            eval_every=2,
+            eval_games=1,
+            record_games=0,
+            max_decisions=120,
+            lr=1e-2,
+        )
+        returned = train(cfg, run_dir)
+        # Il modello restituito, gli snapshot e la valutazione restano sempre su CPU
+        assert all(p.device.type == "cpu" for p in returned.parameters())
+        assert all(b.device.type == "cpu" for b in returned.buffers())
+        assert snap_devices and set(snap_devices) == {"cpu"}
+        assert eval_devices and set(eval_devices) == {"cpu"}
+        # I pesi della copia CPU sono stati aggiornati e sincronizzati dal device di update
+        assert any(not torch.equal(init_sd[k], v) for k, v in returned.state_dict().items())
+        # Modello di training, ancora KL e stato Adam restano sul device target tra iterazioni
+        assert len(upd_calls) == 2
+        assert upd_calls[0][0] == expected_dev.type and upd_calls[1][0] == expected_dev.type
+        assert upd_calls[0][1] == expected_dev.type and upd_calls[1][1] == expected_dev.type
+        assert upd_calls[1][2] and set(upd_calls[1][2]) == {expected_dev.type}
+        # I checkpoint salvati contengono solo tensori CPU (anche caricando senza map_location)
+        for ckpt_name in ("latest.pt", "best.pt", "it00002.pt"):
+            raw = torch.load(run_dir / ckpt_name, weights_only=True)
+            assert all(t.device.type == "cpu" for t in raw["model"].values())
+        loaded_m, loaded_cfg = load(run_dir / "latest.pt")
+        assert all(p.device.type == "cpu" for p in loaded_m.parameters())
+        assert loaded_cfg.update_device == "auto"
+
+    # Policy multi-testa su device target (verifica `rows` sullo stesso device di `z`)
+    g_h = SelfPlay(Config(factions=FOUR, envs=1, steps=1, hidden=16)).games[0]
+    m_heads = make_policy(g_h, hidden=16, heads=4).to(expected_dev)
+    c, gl = g_h.observe(g_h.decider)
+    c_t = torch.as_tensor(c, device=expected_dev)[None]
+    g_t = torch.as_tensor(gl, device=expected_dev)[None]
+    m_t = torch.as_tensor(g_h.action_mask(), device=expected_dev)[None].bool()
+    with torch.no_grad():
+        lo, va = m_heads(c_t, g_t, m_t)
+    assert lo.device.type == expected_dev.type and va.device.type == expected_dev.type
