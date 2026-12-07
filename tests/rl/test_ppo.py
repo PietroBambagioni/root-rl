@@ -1005,3 +1005,133 @@ def test_train_update_device_auto_keeps_cpu_boundary_and_persistent_adam(monkeyp
     with torch.no_grad():
         lo, va = m_heads(c_t, g_t, m_t, a_t)
     assert lo.device.type == expected_dev.type and va.device.type == expected_dev.type
+
+
+def test_active_maps_parsing_and_validation():
+    import pytest
+    from rl.ppo import active_maps
+
+    assert active_maps(Config()) == ["fall"]
+    assert active_maps(Config(map_name="lake")) == ["lake"]
+    assert active_maps(Config(maps="fall,winter,lake,mountain")) == ["fall", "winter", "lake", "mountain"]
+    assert active_maps(Config(maps=" fall , lake , fall ")) == ["fall", "lake"]
+    with pytest.raises(ValueError):
+        active_maps(Config(maps="fall,atlantis"))
+
+
+def test_multimap_selfplay_balanced_maps_and_fall_only_bc_share():
+    from collections import Counter
+    from rl.ppo import make_model
+
+    cfg = Config(
+        factions=FOUR,
+        arch="v2",
+        gnn_rounds=4,
+        hidden=16,
+        maps="fall,winter,lake,mountain",
+        random_suits=True,
+        random_vagabond_character=True,
+        envs=16,
+        steps=4,
+        league=1.0,
+        bc_share=0.5,
+        bc_opponent=True,
+        tuber_opponent="easy",
+        tuber_share=0.3,
+        mixed_opponents=True,
+        seed=42,
+    )
+    play = SelfPlay(cfg)
+    assert Counter(play.game_map) == {"fall": 4, "winter": 4, "lake": 4, "mountain": 4}
+
+    bc_m = make_policy(play.games[0], hidden=16).eval()
+    play.bc_model = bc_m
+    play.fixed["bc"] = bc_m  # type: ignore[assignment]
+    play.rate["bc"] = [0.25] * 4
+
+    seen_by_map: dict[str, Counter[str]] = {m: Counter() for m in ("fall", "winter", "lake", "mountain")}
+    for m in seen_by_map:
+        for _ in range(150):
+            draw = play._draw(m)
+            assert draw is not None and isinstance(draw[2], dict)
+            for nm, _ in draw[2].values():
+                seen_by_map[m][nm] += 1
+
+    # BC-v2 è fuori dominio fuori da Autunno: deve apparire solo su "fall", mai sulle altre 3 mappe
+    assert seen_by_map["fall"]["bc"] > 100
+    for other in ("winter", "lake", "mountain"):
+        assert seen_by_map[other]["bc"] == 0
+        assert seen_by_map[other]["tuber"] > 100
+
+    # Caso limite bc_share + tuber_share == 1.0: fuori da Autunno rinormalizza al 100% su tuber
+    cfg_full = Config(
+        factions=FOUR, maps="fall,winter", envs=2, steps=2, league=1.0,
+        bc_share=0.4, tuber_opponent="easy", tuber_share=0.6, mixed_opponents=True, seed=0,
+    )
+    play_full = SelfPlay(cfg_full)
+    play_full.bc_model = bc_m
+    for _ in range(40):
+        draw = play_full._draw("winter")
+        assert draw is not None and all(nm == "tuber" for nm, _ in draw[2].values())
+
+    # collect() su 4 mappe popola `adj_table` con tutte e 4 le topologie (inclusi ch2 Montagna e ch3 Lago)
+    cfg_col = Config(
+        factions=FOUR, arch="v2", gnn_rounds=4, hidden=16,
+        maps="fall,winter,lake,mountain", envs=4, steps=4, league=0.0,
+        epochs=1, minibatches=2, max_decisions=60, seed=1,
+    )
+    play_col = SelfPlay(cfg_col)
+    m_v2 = make_model(play_col.games[0], cfg_col)
+    b = play_col.collect(m_v2)
+    assert len(b["adj_table"]) >= 4
+    # Almeno una matrice ha sentieri chiusi (ch2, Montagna) e almeno una ha il lago (ch3, Lago)
+    assert float(b["adj_table"][:, 2].sum()) > 0.0
+    assert float(b["adj_table"][:, 3].sum()) > 0.0
+    update(m_v2, torch.optim.Adam(m_v2.parameters(), lr=1e-3), b, cfg_col)
+
+
+def test_multimap_train_and_per_map_evaluation(tmp_path):
+    from dataclasses import asdict
+
+    bc_cfg = Config(factions=FOUR, hidden=16, envs=1, steps=1)
+    bc_path = tmp_path / "bc.pt"
+    bc_m = make_policy(SelfPlay(bc_cfg).games[0], hidden=16)
+    torch.save({"model": bc_m.state_dict(), "config": asdict(bc_cfg), "iteration": 1}, bc_path)
+
+    run_dir = tmp_path / "mm_run"
+    cfg = Config(
+        factions=FOUR,
+        arch="v2",
+        gnn_rounds=4,
+        hidden=16,
+        maps="fall,winter,lake,mountain",
+        random_suits=True,
+        random_vagabond_character=True,
+        bc_checkpoint=str(bc_path),
+        bc_share=0.4,
+        tuber_opponent="easy",
+        tuber_share=0.35,
+        mixed_opponents=True,
+        league=0.75,
+        envs=4,
+        steps=8,
+        iterations=1,
+        epochs=1,
+        minibatches=2,
+        eval_every=1,
+        eval_games=1,
+        record_games=0,
+        max_decisions=50,
+        update_device="auto",
+        seed=0,
+    )
+    train(cfg, run_dir)
+    rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
+    assert len(rows) == 1
+    row = rows[0]
+    expected_maps = {"fall", "winter", "lake", "mountain"}
+    assert set(row["vs_greedy_by_map"].keys()) == expected_maps
+    assert set(row["vs_tuber_by_map"].keys()) == expected_maps
+    assert "vs_bc" in row and len(row["vs_bc"]) == 4
+    _, loaded_cfg = load(run_dir / "latest.pt")
+    assert loaded_cfg.maps == "fall,winter,lake,mountain"
