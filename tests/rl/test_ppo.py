@@ -455,3 +455,121 @@ def test_kl_decay_iters_lr_floor_and_balanced_bc_tuber_eval(tmp_path):
     assert best_it == 1 + int(np.argmax(scores))
     _, loaded_cfg = load(out / "latest.pt")
     assert loaded_cfg == cfg
+
+
+def test_random_vagabond_character_covers_all_nine_in_selfplay_and_eval():
+    # Law 9.3.1 / ADSET: con `random_vagabond_character` il personaggio è assegnato in setup,
+    # evitando il collasso della policy su un solo personaggio (es. Arbiter).
+    cfg = Config(
+        factions=FOUR,
+        train_factions="vagabond",
+        random_vagabond_character=True,
+        envs=9,
+        steps=40,
+        hidden=16,
+        max_decisions=200,
+        league=1.0,
+    )
+    play = SelfPlay(cfg)
+    model = make_policy(play.games[0], cfg.hidden)
+    char_ids = {i for i, n in enumerate(play.games[0].action_names) if n.startswith("character:")}
+    assert len(char_ids) == 9
+
+    b = play.collect(model)
+    # Nessuna transizione del learner deve essere una scelta del personaggio
+    assert not set(b["action"].tolist()) & char_ids
+
+    # Su molte estrazioni uniformi compaiono tutti e 9 i personaggi
+    drawn = {play._draw_vagabond_character() for _ in range(300)}
+    assert len(drawn) == 9
+
+    # In valutazione con 9 partite ogni personaggio viene provato esattamente una volta
+    char_rates: dict[str, float] = {}
+    rates = evaluate(
+        model,
+        cfg,
+        games=9,
+        eval_factions=[FACTIONS.index("vagabond")],
+        char_rates_out=char_rates,
+    )
+    assert len(rates) == 1
+    assert len(char_rates) == 9
+    assert np.isclose(rates[0], float(np.mean(list(char_rates.values()))))
+
+
+def test_vagabond_char_pfsp_prioritizes_weaker_characters():
+    cfg = Config(
+        factions=FOUR,
+        train_factions="vagabond",
+        random_vagabond_character=True,
+        vagabond_char_pfsp=True,
+        envs=2,
+        steps=8,
+        hidden=16,
+        seed=42,
+    )
+    play = SelfPlay(cfg)
+    names = [n.split(":")[1] for n in play.games[0].action_names if n.startswith("character:")]
+    arb = names.index("Arbiter")
+    vag = names.index("Vagrant")
+    play.char_rate = [0.5] * len(names)
+    play.char_rate[arb] = 0.95
+    play.char_rate[vag] = 0.05
+
+    counts = np.bincount([play._draw_vagabond_character() for _ in range(3000)], minlength=len(names))
+    assert counts[vag] > counts[arb] * 2.0
+    # Anche il personaggio più forte mantiene la quota minima (pavimento)
+    assert counts[arb] / 3000 > 0.03
+
+
+def test_train_logs_per_character_vagabond_rates(tmp_path):
+    cfg = Config(
+        factions=FOUR,
+        train_factions="vagabond",
+        random_vagabond_character=True,
+        vagabond_char_pfsp=True,
+        envs=4,
+        steps=24,
+        iterations=2,
+        eval_every=2,
+        minibatches=2,
+        epochs=1,
+        hidden=16,
+        eval_games=9,
+        max_decisions=120,
+        tuber_opponent="mix",
+        tuber_share=0.5,
+        mixed_opponents=True,
+    )
+    train(cfg, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert "vs_tuber_vag_chars" in rows[-1]
+    assert len(rows[-1]["vs_tuber_vag_chars"]) == 9
+    _, loaded_cfg = load(tmp_path / "latest.pt")
+    assert loaded_cfg == cfg
+
+
+def test_recorded_games_replay_with_the_assigned_vagabond_character():
+    # Law 9.3.1: il personaggio assegnato da `random_vagabond_character` è un'azione della partita
+    # come le altre. Il record la tiene dove è stata applicata, e non come scelta del learner, così
+    # la partita si rigioca uguale (tools/training/net_viewer.py), anche col learner Vagabondo
+    cfg = Config(factions=FOUR, envs=1, steps=1, hidden=16, max_decisions=150, record_games=1,
+                 random_vagabond_character=True)
+    recorded: list[dict] = []
+    evaluate(make_policy(SelfPlay(cfg).games[0], cfg.hidden), cfg, games=1, record=recorded)
+    assert sorted(g["factions"][g["learner_seat"]] for g in recorded) == sorted(FOUR.split(","))
+    map_json = (DATA / "maps" / f"{cfg.map_name}.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    for game in recorded:
+        g = new_game(map_json, cards_json, game["seed"], game["random_suits"],
+                     [FACTIONS.index(f) for f in game["factions"]])
+        names = g.action_names
+        assigned = []
+        for s in game["steps"]:
+            if names[s["action"]].startswith("character:"):
+                assigned.append(s["learner"])
+            g.step(s["action"])
+            g.resolve_chances()
+        assert assigned == [False]
+        assert g.winner == game["winner"] and g.winners == game["winners"]
+        assert [g.vp(p) for p in range(g.num_players)] == game["vp"]
