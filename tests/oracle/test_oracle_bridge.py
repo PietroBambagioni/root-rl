@@ -999,6 +999,32 @@ def test_session_tops_a_reshuffled_deck_only_with_the_cards_drawn_after_it(
     assert mirror.calls[-1] == ([], ["mouse_sword", "fox_anvil"])
 
 
+def test_session_does_not_sync_on_the_eyrie_turmoil_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Law 7.7: il gioco annuncia il Tumulto e si ferma prima di applicarlo, il motore lo applica
+    # subito e si ferma alla scelta del nuovo leader. Su questi prompt non c'è uno stato del motore
+    # da agganciare: la sync falliva, o agganciava uno stato con la stessa proiezione ma una carta
+    # del Decreto ancora da risolvere, e lo specchio non si riagganciava più
+    s, root = _base_state()
+    monkeypatch.setattr("rl.oracle_bridge.project", lambda state, root: {})
+
+    def syncs(prompt: str) -> int:
+        mirror = RecordingMirror()
+        session = OracleSession(policy_fn=lambda g: 0)
+        session.state, session.root, session.mirror = s, root, mirror
+        session.decide(_swtr({}, forced=True, prompt=prompt), seat=1)
+        return len(mirror.calls)
+
+    eyrie = "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction"
+    turmoil = [
+        "recruit.trumoil.notEnoughWarriors",
+        "build.turmoil.noBuildableSpots",
+        "build.turmoil.noControl",
+        *(f"{eyrie}Turmoil_{action}" for action in ("Recruit", "Move", "Battle")),
+    ]
+    assert [syncs(p) for p in turmoil] == [0] * len(turmoil)
+    assert syncs(f"{eyrie}_Move") == 1
+
+
 def test_eval_oracle_saves_the_bepinex_log_of_a_hung_bottle(tmp_path: Path) -> None:
     # il riavvio della bottle sovrascrive LogOutput.log (AppendLog = false): lo si copia prima
     import tools.oracle.eval_oracle as eo

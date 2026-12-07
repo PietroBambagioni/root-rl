@@ -39,10 +39,20 @@ PolicyFn = Callable[[Any], int]
 # Prompt intermedi dove il gioco digitale ha già applicato metà passo (es. danni Vagabondo
 # Law 4.3.3 o oggetti esausti prima della scelta Draw2/GainVP nella Quest): saltiamo la sync
 # live e riusiamo il piano già calcolato allo stato immediatamente precedente.
+# Sui prompt di Tumulto dell'Eyrie (Law 7.7) succede il contrario: il gioco lo annuncia e si ferma
+# prima di applicarlo, il motore lo applica subito e si ferma alla scelta del nuovo leader. Lì non
+# c'è uno stato del motore da agganciare: la sync fallisce o aggancia uno stato con la stessa
+# proiezione ma una carta del Decreto ancora da risolvere, e lo specchio non si riaggancia più.
 SKIP_SYNC_PROMPTS: frozenset[str] = frozenset(
     {
         "tuber.canis.actions.VagabondActions.VagabondDamageActionSelections",
         "tuber.canis.actions.VagabondActions.ChooseQuestOption",
+        "recruit.trumoil.notEnoughWarriors",
+        "build.turmoil.noBuildableSpots",
+        "build.turmoil.noControl",
+        "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightActionTurmoil_Recruit",
+        "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightActionTurmoil_Move",
+        "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightActionTurmoil_Battle",
     }
 )
 # Massimo di micro-azioni pianificate in avanti sul clone Rust prima del prossimo nodo di caso.
