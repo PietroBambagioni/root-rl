@@ -741,6 +741,34 @@ def test_eval_oracle_plays_only_the_chosen_factions_on_the_full_plan_seeds() -> 
     assert info["mean_faction_win_rate"] == 0.25
 
 
+def test_eval_oracle_parses_faction_names_in_plan_order() -> None:
+    eo = _eval_oracle()
+    assert eo.faction_names("vagabond, Eyrie", "--search-factions") == ["EyrieDynasties", "Vagabond"]
+    assert eo.faction_names("", "--search-factions") == []
+    with pytest.raises(ValueError, match="--search-factions"):
+        eo.faction_names("eyrie,lizards", "--search-factions")
+
+
+def test_eval_oracle_searches_only_for_the_chosen_factions() -> None:
+    """T4.5, `--search-factions`: la ricerca solo per alcune fazioni dell'agente, le altre giocano
+    con la sola rete; `level="auto"` prende il livello dell'IA del tavolo."""
+    from rl.search import SearchConfig
+
+    eo = _eval_oracle()
+    search = {"rollouts": 32, "top_k": 4, "level": "auto", "viewer_level": "hard", "threads": 2,
+              "margin": 0.1, "crn_z": 0.0, "factions": ["EyrieDynasties", "Vagabond"]}
+    cfg = eo.search_config_for(search, "EyrieDynasties", "medium")
+    assert cfg is not None and cfg["level"] == "medium" and "factions" not in cfg
+    SearchConfig(**cfg, seed=1)  # nessuna chiave estranea per SearchConfig
+    assert eo.search_config_for(search, "MarquiseDeCat", "medium") is None
+    assert eo.search_config_for(search, "WoodlandAlliance", "hard") is None
+    # senza `factions` la ricerca vale per tutte; un livello fisso resta quello
+    every = {k: v for k, v in search.items() if k != "factions"} | {"level": "hard"}
+    assert all(eo.search_config_for(every, f, "easy") == every for f in eo.ORACLE_FACTIONS)
+    assert eo.search_config_for(None, "Vagabond", "easy") is None
+    assert search["level"] == "auto"  # il dizionario condiviso fra i job non viene modificato
+
+
 def test_eval_oracle_restarts_hung_bottle_and_records_the_game_as_stalled() -> None:
     """Una bottle bloccata non deve far perdere i job rimasti: la partita in corso resta nel
     denominatore come stallo e la bottle riparte con gli altri job."""
