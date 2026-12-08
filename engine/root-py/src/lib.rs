@@ -4,9 +4,12 @@
 use std::sync::Arc;
 
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use root_ai::search::{rollout_matrix, rollout_values, RolloutConfig};
+use root_ai::search::{
+    rollout_ai_seed as core_rollout_ai_seed, rollout_matrix, rollout_values, BatchConfig,
+    RolloutBatch as CoreRolloutBatch, RolloutConfig,
+};
 use root_ai::{
     agreement::{replay_agreement, replay_agreement_details},
     AiDifficulty, TuberAi as RustTuberAi,
@@ -306,6 +309,134 @@ impl Game {
         py.allow_threads(|| rollout_matrix(&self.g, &candidates, cfg))
             .map_err(PyValueError::new_err)
     }
+
+    /// Rollout guidati dall'esterno (T4.5, opzioni A/B): gli stessi mondi e avversari di
+    /// `rollout_matrix`, ma le decisioni del nostro seggio le prende il chiamante (`advance`,
+    /// `waiting`, `apply`). Con `depth` ogni rollout si ferma alla nostra prima decisione dal
+    /// `depth`-esimo turno successivo (`leaves`), da valutare con la rete o con `playout_leaves`.
+    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000, viewer_level = None, depth = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn rollout_batch(
+        &self,
+        candidates: Vec<usize>,
+        rollouts: usize,
+        level: &str,
+        seed: u64,
+        threads: usize,
+        max_steps: usize,
+        viewer_level: Option<&str>,
+        depth: Option<u32>,
+    ) -> PyResult<RolloutBatch> {
+        let cfg = BatchConfig {
+            rollouts,
+            difficulty: parse_difficulty(level)?,
+            viewer_difficulty: viewer_level.map(parse_difficulty).transpose()?,
+            seed,
+            max_steps,
+            threads,
+            depth,
+        };
+        Ok(RolloutBatch {
+            inner: CoreRolloutBatch::new(&self.g, &candidates, cfg)
+                .map_err(PyValueError::new_err)?,
+        })
+    }
+}
+
+/// Rollout guidati dall'esterno (T4.5): slot `rollouts × candidates`, indice
+/// `rollout · len(candidates) + candidata`.
+#[pyclass(module = "root_rs")]
+struct RolloutBatch {
+    inner: CoreRolloutBatch,
+}
+
+impl RolloutBatch {
+    fn check(&self, slot: usize) -> PyResult<()> {
+        if slot < self.inner.len() {
+            Ok(())
+        } else {
+            Err(PyIndexError::new_err(format!(
+                "slot {slot} fuori dai {} del batch",
+                self.inner.len()
+            )))
+        }
+    }
+}
+
+#[pymethods]
+impl RolloutBatch {
+    /// Il seggio di chi decide.
+    #[getter]
+    fn viewer(&self) -> usize {
+        self.inner.viewer()
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Fa avanzare caso e avversari finché ogni slot aspetta noi, è una foglia o è finito.
+    fn advance(&mut self, py: Python<'_>) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.allow_threads(|| inner.advance())
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Slot in cui tocca al nostro seggio.
+    fn waiting(&self) -> Vec<usize> {
+        self.inner.waiting()
+    }
+
+    /// Slot fermi alla profondità `depth`.
+    fn leaves(&self) -> Vec<usize> {
+        self.inner.leaves()
+    }
+
+    /// Copia della partita di uno slot (per osservazione, maschera, adiacenza e VP).
+    fn game(&self, slot: usize) -> PyResult<Game> {
+        self.check(slot)?;
+        Ok(Game {
+            g: self.inner.state(slot).clone(),
+        })
+    }
+
+    /// Le nostre decisioni (indici dello spazio piatto) negli slot indicati, che devono aspettarle.
+    fn apply(&mut self, slots: Vec<usize>, actions: Vec<usize>) -> PyResult<()> {
+        if slots.len() != actions.len() {
+            return Err(PyValueError::new_err(format!(
+                "{} slot ma {} azioni",
+                slots.len(),
+                actions.len()
+            )));
+        }
+        for (&slot, &action) in slots.iter().zip(&actions) {
+            self.check(slot)?;
+            self.inner
+                .apply(slot, action)
+                .map_err(PyValueError::new_err)?;
+        }
+        Ok(())
+    }
+
+    /// Gioca fino in fondo le foglie con `TuberAi` in tutti i seggi (il nostro a `viewer_level`).
+    fn playout_leaves(&mut self, py: Python<'_>) -> PyResult<()> {
+        let inner = &mut self.inner;
+        py.allow_threads(|| inner.playout_leaves())
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Matrice `rollouts × candidates` con la nostra quota di vittoria negli slot finiti, `None`
+    /// negli altri.
+    fn values(&self) -> Vec<Vec<Option<f64>>> {
+        self.inner.values()
+    }
+}
+
+/// Seed della `TuberAi` di `player` nel rollout `rollout` (come in `rollout_matrix`): serve a
+/// riprodurre i rollout guidando il nostro seggio con la stessa IA.
+#[pyfunction]
+fn rollout_ai_seed(seed: u64, rollout: usize, player: usize) -> u64 {
+    core_rollout_ai_seed(seed, rollout, player)
 }
 
 /// Agente euristico `tuber-canis` (Easy / Medium / Hard) con stato per-turno e RNG deterministico.
@@ -531,6 +662,8 @@ fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
     m.add_class::<OracleMirror>()?;
     m.add_class::<TuberAi>()?;
+    m.add_class::<RolloutBatch>()?;
+    m.add_function(wrap_pyfunction!(rollout_ai_seed, m)?)?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
     m.add_function(wrap_pyfunction!(replay_ai_agreement, m)?)?;
     m.add_function(wrap_pyfunction!(replay_ai_agreement_details, m)?)?;
