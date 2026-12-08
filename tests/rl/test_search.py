@@ -260,6 +260,31 @@ def test_rollout_batch_with_caller_opponents_matches_rollout_matrix() -> None:
     assert batch.values() == g.rollout_matrix(cands, 4, "hard", 9, 2)
 
 
+def test_determinize_keeps_what_we_see() -> None:
+    g = _midgame(150)
+    me = g.decider
+    w = g.determinize(me, 7)
+    assert all(np.array_equal(a, b) for a, b in zip(g.observe(me), w.observe(me)))
+    assert np.array_equal(g.action_mask(), w.action_mask())
+    assert (w.turn, w.current_player, w.decider) == (g.turn, g.current_player, me)
+    with pytest.raises((ValueError, IndexError)):
+        g.determinize(9, 1)
+
+
+def test_rollout_batch_from_games_matches_rollout_batch() -> None:
+    # stessi stati di partenza e stessi seed: `from_games` rifà gli slot di `rollout_batch`
+    g = _midgame(150)
+    cand = int(np.flatnonzero(g.action_mask())[1])
+    built = g.rollout_batch([cand], 4, "hard", 9, 2, 5000, None, 1)
+    given = root_rs.RolloutBatch.from_games(g, [built.game(s) for s in range(len(built))], "hard", 9, 2, 5000,
+                                            None, 1)
+    for b in (built, given):
+        _drive_with_tuber(b, [cand], 9)
+    assert given.leaves() == built.leaves() and given.values() == built.values()
+    with pytest.raises(ValueError):
+        root_rs.RolloutBatch.from_games(g, [])
+
+
 def test_win_share_from_the_value_head() -> None:
     # G = +1 al vincitore, −1/(N−1) agli sconfitti: E[G] = V + Φ → p = ((N−1)·E[G] + 1)/N
     from rl.search import win_share
