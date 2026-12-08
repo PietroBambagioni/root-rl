@@ -6,18 +6,17 @@ ponte, ricerca e valutazione) e le priorità aperte.
 
 ## In breve
 
-- Il nuovo candidato multi-mappa è una **singola rete condivisa `PolicyV2` (`hidden=192`, 4 round GNN con residual/`LayerNorm`/FiLM, 4 canali d'arco)** (`checkpoints/t44_v2_h192_4maps_3000it/best.pt`, `T4.4`, 08/12/2026):
-  - **Offline (miglioramento solido):** su Autunno (`1.152` partite, `seed 88000`) la singola rete multi-mappa batte i 3 teacher specialisti `v1` di **`+7,99 pt` (`z=+4,88`, `70,31%` vs `62,33%`)**. Contro `Greedy` sulle 4 mappe (`1.728` partite, `seed 88000`, `0` troncate): **`88,5%`** medio, **16/16 celle `> 60%`** (Autunno `90,5%`, Inverno `89,6%`, Lago `89,8%`, Montagna `84,0%`; sulla cella più stretta Montagna/Vagabondo `66/108 = 61,1%` `[51,7–69,8%]`, una verifica disgiunta ad alta potenza su `seed 98000` dà **`490/720 = 68,1%`** `[64,6–71,4%]`, combinato `556/828 = 67,1%` `[63,9–70,3%]`).
-  - **Live Autunno (`seed 10000`, `384` partite, ricerca `auto/hard`)** (`checkpoints/eval_oracle_t44_v2_fall_384g`): **`69,3% did_win`** (`266/384`, IC95 `[64,5–73,7%]`; **`67,4% won`**, `259/384`): **Easy `71,9%`**, **Medium `71,9%`**, **Hard `64,1%`** (invariato rispetto a `T4.9`, `82/128` in entrambi i run). Per fazione (`did_win`, `96`g, SE della differenza ~`6–7 pt`): **Eyrie `81,2%`** (calo da `87,5%` in `T4.9`; Medium `81,2%` vs `93,8%`), **Marquise `75,0%`** (vs `76,0%`; Medium `62,5%` vs `78,1%`, Hard `78,1%`), **Alleanza `65,6%`** (vs `56,2%`; Hard `50,0%`), **Vagabondo `55,2%`** (in linea con lo specialista `T4.10 v4` `57,3%` live su 96g, non confrontabile col vecchio `gemini_spec_vagabond` `40,6%`). **`0` differenze motore/gioco** (`375` pulite + `7` troncate su `382` completate; `2` stalli Wine da timeout `seed 10015/10373` contati come sconfitte, `0` errori worker).
-  - **Attenzione sul confronto con `T4.9`:** la fedeltà al **`99,2%`** (da `95,1%`), il crollo dei fallback (`1.481 → 246`), delle troncature (`139 → 7`, `127` Simpatia) e dei `sync_errors` (`1.609 → 532`) derivano quasi del tutto dai **fix del ponte/specchio portati dal merge `T4.10` (`9fb50f3`)** (`c610e9b`, `7bb8399`, `d4762eb`, `f8324b6`, `36b2662`, `0b1a4c8`) + `noRoosts` (`ca189bc`), non dalla rete. Il `+4,17 pt` rispetto a `T4.9` (`65,1%`) è un **McNemar appaiato** (`77` vs `61`, `z=+1,36`, **`p ≈ 0,17`, non significativo**) che mescola rete e ponte diverso: **il vantaggio live della rete non è ancora dimostrato** (in corso il confronto a parità di ponte `eval_oracle_teachers_bridge_t44_384g`, seguito da `PolicyV2` con `--search-rollouts 0`).
-  - **Live sulle 4 mappe contro `Medium` (`512` partite = `128`/mappa, ricerca `auto/hard`, `seed 10000/60000/61000/62000`)**: **Autunno `71,9%`**, **Inverno `71,9%`**, **Lago `78,1%`**, **Montagna `75,0%`** (`did_win`; media 4 mappe **`74,2% did_win` [`380/512`] / `72,3% won` [`370/512`]**, `M 78,9% | E 84,4% | A 69,5% | V 64,1% did_win`, `503` pulite + `8` troncate + `1` diff su `512`, `0` stalli; le differenze fra mappe sono nel rumore: Lago `+6,2 z=+1,16`, Montagna `+3,1 z=+0,57`, Inverno `0`).
-- **Risolto il collasso del Vagabondo (`T4.10` punto 1, 07/12/2026)**: eliminato il collasso al
-  99,97% su `Arbiter` in training (`--random-vagabond-character` + `--vagabond-char-pfsp` in
-  `rl/ppo.py`), prima sullo specialista `v1` `t410_vagabond_all9_v4/latest.pt` (`57,3% did_win` live su 96 partite) e ora integrato nativamente nella rete unica `PolicyV2(192)` (`55,2%` su Autunno, `64,1%` medio sulle 4 mappe vs `Medium`).
-- **Colli di bottiglia e questioni aperte**:
-  1. **Disaccordo offline vs live e ricerca 1-ply con `TuberAi Hard` (`T4.5`)**: offline `PolicyV2` batte i teacher su Marquise (`+14,2`, `z=+4,5`) ed Eyrie (`+9,4`, `z=+2,5`), ma live contro `T4.9` il vantaggio sparisce (`−1,0` e `−6,2`, `z` del disaccordo `+2,2` e `+2,4`). Due ipotesi da verificare con il confronto a parità di ponte + `--search-rollouts 0`: (a) la ricerca con `TuberAi Hard` nel nostro seggio (`12,0%` sui 9 personaggi Vagabondo contro `51,4%` della rete) appiattisce le differenze sovrascrivendo le mosse della rete; (b) `TuberAi` non rappresenta fedelmente l'IA digitale.
-  2. **Hard sulle 3 nuove mappe**: `T4.4` richiedeva solo `Medium`, ma su Autunno `Hard` è il punto più debole (`64,1%`, Alleanza `50,0%`); resta da misurare `Hard` su Inverno, Lago e Montagna (`128`g/mappa).
-  3. **Diff Lago `aa82b08e` (`vagabond.rs:841`)**: confermato che **ha ragione il motore** per la **Law M.3.5** (*"If pieces of multiple factions move at the same time, each of their players draws a card"*); `vagabond.rs` non va cambiato (al massimo opzione digitale per specchio/replay come `d29c348` per la Simpatia).
+- **Quadro live su Autunno a parità di ponte (`T4.10` `9fb50f3` + `ca189bc`, fattoriale 2×2 su `4 × 384` partite, `seed 10000`, fedeltà `99,1–99,2%`):**
+  - La configurazione migliore misurata dal vivo su Autunno restano i **3 specialisti `v1 + T4.10` con ricerca `auto/hard`** (`checkpoints/eval_oracle_teachers_bridge_t44_384g`): **`72,4% did_win`** (`278/384`, IC95 `[67,7–76,6%]`, `70,6% won`, Easy `70,3%`, Medium `78,9%`, Hard `68,0%`, `0` stalli, `1` diff `088af094` ordine `deck` post-shuffle come il noto `25b2a0ba`). Questo run supera tutte le soglie numeriche di `T4.10` (`did_win ≥ 70%`, Vagabondo `63,5% ≥ 55%`, tutti i 9 personaggi ≥ `33,3%`), mancando solo lo "0 diff" sul replay post-shuffle.
+  - La **singola rete condivisa multi-mappa `PolicyV2(192)`** (`checkpoints/t44_v2_h192_4maps_3000it/best.pt`, `T4.4`) è l'**unica scelta sulle 4 mappe** (Autunno, Inverno, Lago, Montagna; gli specialisti sono addestrati solo su Autunno): **senza ricerca batte gli specialisti su Autunno (`66,4%` vs `61,7%`, `+4,7 pt, z=+1,45`)**, soprattutto su Marchesa (`83,3%` vs `67,7%`, `+15,6 pt z=+2,61`) e Alleanza (`74,0%` vs `60,4%`, `+13,5 pt z=+2,14`), ma **con la ricerca 1-ply attuale (`TuberAi Hard`) scende dietro (`69,3%` vs `72,4%`, `−3,1 pt, z=−1,07, p=0,285`)** perché i rollout aiutano molto gli specialisti (`+10,7 pt, z=+3,27`) e Aquile/Vagabondo, mentre **tolgono `−8,3 pt` ciascuna a Marchesa e Alleanza di `PolicyV2`** (insieme `z=−1,94`).
+  - **Sulle 4 mappe contro `Medium` (`512` partite = `128`/mappa, ricerca `auto/hard`, `seed 10000/60000/61000/62000`)**: **Autunno `71,9%`**, **Inverno `71,9%`**, **Lago `78,1%`**, **Montagna `75,0%`** (`did_win`; media **`74,2% did_win` [`380/512`] / `72,3% won` [`370/512`]**, `503` pulite + `8` troncate + `1` diff su `512`, `0` stalli; differenze fra mappe nel rumore `z ≤ 1,16`).
+  - **Offline 4 mappe contro `Greedy`** (`1.728` partite, `seed 88000`, `0` troncate): **`88,5%`** medio, **16/16 celle `> 60%`** (Autunno `90,5%`, Inverno `89,6%`, Lago `89,8%`, Montagna `84,0%`; verifica ad alta potenza su Montagna/Vagabondo, `seed 98000` disgiunto: **`490/720 = 68,1%`** `[64,6–71,4%]`, combinato `556/828 = 67,1%` `[63,9–70,3%]`).
+- **Colli di bottiglia dimostrati dal fattoriale 2×2**:
+  1. **Ricerca 1-ply con `TuberAi Hard` nel nostro seggio (`T4.5`)**: aiuta fortemente Aquile (`+24,0` / `+16,7 pt`) e scopre vittorie in Coalizione del Vagabondo (`0 → 7` su entrambe le reti), ma su Marchesa e Alleanza scavalca le mosse migliori di `PolicyV2` (`−8,3 pt` su ciascuna). Va rivista usando la rete o `λ·V_ppo + (1−λ)·rollout` nel nostro seggio.
+  2. **Vagabondo di `PolicyV2` live (`42/96` vs `53/96` di `T4.10 v4` senza ricerca, `−11,5 pt`)**: unica fazione dove offline (`+8,0 pt` su `72`g, `+4,3 pt` rispetto al `47,1%` vero di `v4` su `360`g) e live vanno in senso opposto (`z = 2,72`). Non dipende da `sync_errors` (`0` partite con `sync ≥ 6` per `v2_0` vs `2` per `t_0`); `10` delle `11` partite di scarto sono contro `Easy`/`Medium` (`−5`/`−5`, su `Hard` `15` vs `16/32`), soprattutto su `Arbiter`, `Ranger`, `Tinker` e `Adventurer`.
+  3. **Ordine del mazzo post-shuffle nel replay (`T4.10`)**: `088af094` è lo stesso caso di `25b2a0ba` (`36b2662` ha corretto lo specchio live ma non ancora il replay offline).
+  4. **Hard sulle 3 nuove mappe**: resta da misurare `Hard` su Inverno, Lago e Montagna (`128`g/mappa).
+  5. **Diff Lago `aa82b08e` (`vagabond.rs:841`)**: ha ragione il motore per la **Law M.3.5** (*"If pieces of multiple factions move at the same time, each of their players draws a card"*); `vagabond.rs` non va cambiato (al massimo opzione digitale solo per specchio/replay come `d29c348`).
 
 ## Come misuriamo
 
@@ -85,18 +84,29 @@ comuni; la mossa della rete cambia solo se un'altra la supera di più di `0,10` 
 | Claude (`d39e6e1`) | 06/12 | reti v15/v14 + ponte `nearest` + `auto` | 56,2% | 61,7% | 51,6% | 56,5% | 58,6% | 95,0% |
 | Gemini (`adf850c`) | 06/12 | `v16_mixed`/spec + `find_decision` + `auto` | 60,2% | 54,7% | 57,0% | 57,3% | 58,3% | 93,2% |
 | **`T4.9` combinato** | 06/12 | reti/ricerca Gemini + ponte Claude (3 reti `v1`) | 64,1% | 67,2% | 64,1% | 64,1% | 65,1% | 95,1% |
-| **`T4.4` `PolicyV2(192)` 4 mappe** | 08/12 | singola rete `v2(192)` + ricerca `auto/hard` + ponte `T4.10` | 71,9% | 71,9% | 64,1% | 67,4% | 69,3% | 99,2% |
+| **`T4.10` specialisti (stesso ponte)** | **08/12** | **3 specialisti `v1+T4.10` + ricerca `auto/hard`** | **70,3%** | **78,9%** | **68,0%** | **70,6%** | **72,4%** | **99,1%** |
+| **`T4.10` specialisti (senza ricerca)** | 08/12 | 3 specialisti `v1+T4.10`, `--search-rollouts 0` | 69,5% | 60,9% | 54,7% | 61,7% | 61,7% | 99,2% |
+| **`T4.4` `PolicyV2(192)` (con ricerca)** | 08/12 | 1 rete 4-mappe `v2(192)` + ricerca `auto/hard` | 71,9% | 71,9% | 64,1% | 67,4% | 69,3% | 99,2% |
+| **`T4.4` `PolicyV2(192)` (senza ricerca)** | 08/12 | 1 rete 4-mappe `v2(192)`, `--search-rollouts 0` | 72,7% | 64,1% | 62,5% | 66,4% | 66,4% | 99,2% |
 
-*(Per `T4.9` e `T4.4` le colonne Easy/Medium/Hard riportano `did_win`; in `won` per `T4.4` sono `69,5% / 70,3% / 62,5%`. Il `+4,17 pt` rispetto a `T4.9` è McNemar `77` vs `61`, `z=+1,36`, `p ≈ 0,17`, non significativo e con ponte diverso: fedeltà al `99,2%` e `532` sync error vengono dai fix di `T4.10` `9fb50f3`.)*
+*(Le colonne Easy/Medium/Hard riportano `did_win`; i quattro run del 08/12 girano esattamente sullo stesso ponte `T4.10` `9fb50f3` + `ca189bc` e sugli stessi 384 semi `10000`.)*
 
-#### Confronto offline vs live su Autunno (`PolicyV2` vs reti `T4.9` / teacher `v1`)
+#### Esperimento fattoriale 2×2 su Autunno (`384` partite, `seed 10000`, `did_win`, stesso ponte)
 
-| Fazione | Offline vs teacher (`1.152`g) | Live `6c` vs `T4.9` (`96`g/fazione, ponte diverso) | `z` del disaccordo | Note live `6c` |
-|---|---:|---:|---:|---|
-| **Marquise** | `+14,2 pt` (`z=+4,5`) | `−1,0 pt` (`75,0%` vs `76,0%`) | `+2,2` | Medium `62,5%` vs `78,1%`, Hard `78,1%` vs `68,8%` |
-| **Eyrie** | `+9,4 pt` (`z=+2,5`) | `−6,2 pt` (`81,2%` vs `87,5%`) | `+2,4` | Medium `81,2%` vs `93,8%` |
-| **Alleanza** | `+0,3 pt` (`z=+0,1`) | `+9,4 pt` (`65,6%` vs `56,2%`) | `−1,2` | Hard `50,0%` vs `59,4%` |
-| **Vagabondo** | `+8,0 pt` (`z=+2,5`, vs `T4.10 v4`) | `55,2%` vs `57,3%` (`T4.10 v4`, `seed 20000`) | — | stesso livello dello specialista `v4` su 1 rete multi-mappa |
+| Modello | Con ricerca (`auto/hard`) | Senza ricerca (`rollouts=0`) | Effetto della ricerca |
+|---|---:|---:|---:|
+| **Specialisti `v1+T4.10`** | **`278` (`72,4%`)** | `237` (`61,7%`) | **`+10,7 pt` (`z=+3,27, p=0,001`)** |
+| **`PolicyV2(192)` 4 mappe** | `266` (`69,3%`) | **`255` (`66,4%`)** | `+2,9 pt` (`z=+0,91`) |
+| **`PolicyV2 − Specialisti`** | `−3,1 pt` (`z=−1,07, p=0,285`) | **`+4,7 pt` (`z=+1,45`)** | interazione `+7,8 pt` (`z=+1,78, p≈0,08`) |
+
+| Fazione (su `96`g) | Specialisti con ricerca | Specialisti senza | `PolicyV2` con ricerca | `PolicyV2` senza | Note |
+|---|---:|---:|---:|---:|---|
+| **Marchesa** | `67` (`69,8%`) | `65` (`67,7%`) | `72` (`75,0%`) | **`80` (`83,3%`)** | senza ricerca `+15,6 pt` (`z=+2,61`), coincide con offline (`+14,2`); la ricerca toglie `−8,3 pt` a `v2` |
+| **Aquile** | **`84` (`87,5%`)** | `61` (`63,5%`) | `78` (`81,2%`) | `62` (`64,6%`) | la ricerca aiuta entrambe (`+24,0` e `+16,7 pt`, `z=3,78` e `2,60`) |
+| **Alleanza** | `66` (`68,8%`) | `58` (`60,4%`) | `63` (`65,6%`) | **`71` (`74,0%`)** | senza ricerca `+13,5 pt` (`z=+2,14`); la ricerca toglie `−8,3 pt` a `v2` (con Marchesa `z=−1,94`) |
+| **Vagabondo** | **`61` (`63,5%`)** | `53` (`55,2%`) | `53` (`55,2%`) | `42` (`43,8%`) | unica fazione peggiore anche senza ricerca (`−11,5 pt`, `z` disaccordo offline `2,72`); la ricerca aggiunge `7` Coalizioni (`0 → 7`) a entrambe le reti |
+
+*(Su `Easy` la ricerca non cambia nulla per nessuna delle due reti: `70,3%` vs `69,5%` per gli specialisti, `71,9%` vs `72,7%` per `PolicyV2`. Con la sola `PolicyV2` attivando la ricerca solo su Aquile e Vagabondo, su questi stessi dati si otterrebbe `282/384 = 73,4%`, stima ottimistica da confermare su `seed 20000`.)*
 
 #### Benchmark live sulle 4 mappe contro `Medium` (`T4.4`, `128` partite/mappa, `PolicyV2(192)` + ricerca `auto/hard`)
 
@@ -146,24 +156,26 @@ comuni; la mossa della rete cambia solo se un'altra la supera di più di `0,10` 
 ## Stato al 08/12
 
 - **Codice.** Branch `feat/t4.4-gnn-policy-v2` (basato su `main` post-merge `T4.10` `9fb50f3`; include `PolicyV2`, `--update-device auto|cpu`, `rl/distill.py`, `rl/tournament.py`, adiacenza a 4 canali `EDGE_CHANNELS = 4` per campione in `root-engine`/`root-py`, `--maps` multi-mappa in `rl/ppo.py`, 27 nuovi template 4p, `--map` in `eval_oracle.py` e supporto `ClosedPath` Law M.4.3 in `rl/oracle_bridge.py`).
-- **Agente di riferimento.** Singola rete condivisa multi-mappa **`checkpoints/t44_v2_h192_4maps_3000it/best.pt`** (`PolicyV2`, `hidden=192`, `gnn_rounds=4`) + ricerca `auto/hard` (32 rollout, top-4, margine `0,10`), in attesa della validazione live a parità di ponte contro i 3 specialisti `v1` (`eval_oracle_teachers_bridge_t44_384g`) e senza ricerca (`--search-rollouts 0`).
+- **Agente di riferimento.** Su **Autunno live** la configurazione migliore misurata restano i **3 specialisti `v1 + T4.10` con ricerca `auto/hard`** (`72,4% did_win`, `278/384`). Per l'**agente unico sulle 4 mappe** (Inverno, Lago e Montagna non sono mai stati coperti dagli specialisti) la scelta è **`checkpoints/t44_v2_h192_4maps_3000it/best.pt`** (`PolicyV2`, `hidden=192`, `gnn_rounds=4`), che senza ricerca supera gli specialisti su Autunno (`66,4%` vs `61,7%`) e sulle 4 mappe vs `Medium` fa `74,2% did_win`.
 - **Criteri di `PLAN.md`.**
   - `T4.4`, `T4.7`, `T4.9`: **chiusi `[x]`**.
-  - `T4.10`: fix ponte/specchio già integrati su `main` (`9fb50f3`); in corso il benchmark finale a parità di ponte `seed 10000`.
-  - `T4.5`: ricerca al tavolo implementata; mancano i 3 livelli di forza (`Base`/`Intermedio`/`Esperto`)
-    separati da ≥ 200 Elo e l'evoluzione oltre il 1-ply `TuberAi`.
+  - `T4.10`: il run `eval_oracle_teachers_bridge_t44_384g` (`72,4% did_win`, Vagabondo `63,5%`, tutti i 9 personaggi ≥ `33,3%`, nessuna fazione sotto `T4.9` oltre il rumore) soddisfa tutte le soglie numeriche; manca solo il fix lato replay per il diff post-shuffle sull'ordine del `deck` (`088af094` / `25b2a0ba`, poiché `36b2662` ha coperto solo lo specchio live).
+  - `T4.5`: ricerca al tavolo implementata; il fattoriale 2×2 dimostra che la ricerca 1-ply con `TuberAi Hard` nel nostro seggio frena Marchesa e Alleanza di `PolicyV2` (`−8,3 pt` ciascuna); priorità a rollout con la rete / `λ·V_ppo + (1−λ)·rollout` e poi calibrazione dei 3 livelli (`Base`/`Intermedio`/`Esperto`) separati da ≥ 200 Elo.
   - `T4.8`: BC già in produzione, manca il confronto formale 3-seed PPO-da-BC vs PPO-da-zero.
 
 ## Problemi aperti e prossimi passi (in ordine di priorità)
 
-1. **Confronto live a parità di ponte e ablativo della ricerca (`eval_oracle_teachers_bridge_t44_384g` + `--search-rollouts 0`).**
-   - Isolare il contributo reale della rete `PolicyV2(192)` rispetto ai 3 specialisti `v1` sullo stesso codice del ponte (`9fb50f3` + `ca189bc`) e misurare quanto la ricerca 1-ply con `TuberAi Hard` nel nostro seggio aggiunga o tolga a `PolicyV2`.
-   - Misurare anche `Hard` sulle altre 3 mappe (`Inverno`, `Lago`, `Montagna`, `128`g/mappa) come diagnostica.
-2. **Ricerca di seconda generazione e livelli Elo (`T4.5`).**
-   - Se `--search-rollouts 0` confermerà che `TuberAi Hard` frena o appiattisce la rete `PolicyV2`, rivedere i rollout prima di `T4.5`: ricerca multi-step sul turno corrente / IS-MCTS (PUCT) con valutazione mista `λ·V_ppo(s) + (1−λ)·rollout` e calibrazione dei 3 livelli (`Base`, `Intermedio`, `Esperto`) separati di ≥ 200 Elo.
-3. **Opzione digitale opzionale per il diff Lago `aa82b08e` (solo specchio/replay).**
-   - `vagabond.rs:841` rispetta la Law M.3.5 e non va cambiato; valutare un flag digitale solo per specchio/replay (stile `d29c348`) se ricapitasse su altri run.
-4. **Nuove fazioni (`T3.9–T3.12`)** o **Visione (`T5.1–T5.3`)**.
+1. **Ricerca di seconda generazione (`T4.5`).**
+   - Sostituire `TuberAi Hard` nel nostro seggio con la rete o con una valutazione mista `λ·V_ppo(s) + (1−λ)·rollout` (e/o ricerca selettiva per fazione): il fattoriale 2×2 dimostra che la ricerca attuale toglie `−8,3 pt` a Marchesa e Alleanza di `PolicyV2` mentre porta `+16,7–24,0 pt` ad Aquile e `+7` Coalizioni al Vagabondo.
+   - Calibrare e misurare in Elo almeno 3 livelli (`Base`, `Intermedio`, `Esperto`) separati di ≥ 200 Elo.
+2. **Conferma `--search-factions` su `seed 20000` (diagnostica `T4.5`) e `Hard` sulle 3 nuove mappe.**
+   - Aggiungere `--search-factions` in `eval_oracle.py` per confermare su seed disgiunti (`20000`) se `PolicyV2` con ricerca solo su `eyrie,vagabond` conferma il `~73%` stimato; misurare anche `Hard` su Inverno, Lago e Montagna (`128`g/mappa).
+3. **Analisi Vagabondo `PolicyV2` e chiusura `T4.10` (`088af094`/`25b2a0ba`).**
+   - Capire perché il Vagabondo di `PolicyV2` perde `−11,5 pt` live senza ricerca (`42` vs `53/96`, soprattutto contro `Easy`/`Medium` e su `Arbiter`/`Ranger`/`Tinker`/`Adventurer`) nonostante `0` partite con `sync ≥ 6`.
+   - Portare lato replay il riallineamento del `deck` post-shuffle (`36b2662` è solo nello specchio live) per eliminare `088af094`/`25b2a0ba` e chiudere `T4.10` a `0` diff.
+4. **Opzione digitale opzionale per il diff Lago `aa82b08e` (solo specchio/replay).**
+   - `vagabond.rs:841` rispetta la Law M.3.5 e non va cambiato; valutare un flag digitale solo per specchio/replay (stile `d29c348`) se ricapitasse.
+5. **Nuove fazioni (`T3.9–T3.12`)** o **Visione (`T5.1–T5.3`)**.
    - `PolicyV2` (4 canali d'arco + pooling mascherato + FiLM) è già pronta ad accogliere le prossime fazioni e mappe.
 
 ## Dove sono le cose
