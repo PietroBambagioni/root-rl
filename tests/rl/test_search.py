@@ -186,3 +186,96 @@ def test_rollouts_play_the_opponents_at_another_level_than_the_viewer() -> None:
     assert all(0.0 <= v <= 1.0 for v in easy) and easy != hard
     with pytest.raises(ValueError):
         g.rollout_values(cands, 2, "hard", 1, 1, 5000, "impossible")
+
+
+# --- Rollout guidati dalla rete (T4.5, opzioni A/B) ---
+
+
+def _drive_with_tuber(batch: Any, cands: list[int], seed: int) -> None:
+    """Il nostro seggio giocato da `TuberAi` Hard seminate come in `rollout_matrix`."""
+    ais = [root_rs.TuberAi("hard", root_rs.rollout_ai_seed(seed, s // len(cands), batch.viewer))
+           for s in range(len(batch))]
+    while True:
+        batch.advance()
+        waiting = batch.waiting()
+        if not waiting:
+            return
+        batch.apply(waiting, [ais[s].choose_action(batch.game(s)) for s in waiting])
+
+
+def test_rollout_batch_driven_by_the_same_tuber_ai_matches_rollout_matrix() -> None:
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:3]
+    batch = g.rollout_batch(cands, 4, "hard", 9, 2)
+    assert len(batch) == 12 and batch.viewer == g.decider
+    _drive_with_tuber(batch, cands, 9)
+    assert batch.values() == g.rollout_matrix(cands, 4, "hard", 9, 2)
+
+
+def test_rollout_batch_with_depth_stops_at_our_next_decisions() -> None:
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:2]
+    batch = g.rollout_batch(cands, 4, "hard", 9, 2, 5000, None, 1)
+    _drive_with_tuber(batch, cands, 9)
+    leaves = batch.leaves()
+    assert leaves and all(batch.game(s).decider == batch.viewer for s in leaves)
+    assert all(v is None for s in leaves for v in [batch.values()[s // 2][s % 2]])
+    batch.playout_leaves()
+    assert not batch.leaves() and all(0.0 <= v <= 1.0 for row in batch.values() for v in row)
+
+
+def test_rollout_batch_rejects_bad_slots_and_actions() -> None:
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:2]
+    batch = g.rollout_batch(cands, 2, "hard", 1, 1)
+    with pytest.raises(ValueError):
+        batch.apply([0], [cands[0]])  # nessuno slot aspetta prima di advance
+    batch.advance()
+    slot = batch.waiting()[0]
+    with pytest.raises(ValueError):
+        batch.apply([slot], [])
+    with pytest.raises(IndexError):
+        batch.game(len(batch))
+    with pytest.raises(ValueError):
+        g.rollout_batch(cands, 2, "impossible")
+
+
+def test_win_share_from_the_value_head() -> None:
+    # G = +1 al vincitore, −1/(N−1) agli sconfitti: E[G] = V + Φ → p = ((N−1)·E[G] + 1)/N
+    from rl.search import win_share
+
+    assert np.allclose(win_share(np.array([1.0, -1 / 3, 0.0, 5.0, -5.0]), 4), [1.0, 0.0, 0.25, 1.0, 0.0])
+    assert np.allclose(win_share(np.array([0.0]), 3), [1 / 3])
+
+
+def test_search_config_rejects_bad_net_settings() -> None:
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="random")
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="net", depth=-1)
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="net", depth=1, lam=1.5)
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="tuber", depth=1)  # la profondità vale solo con la rete
+    with pytest.raises(ValueError):
+        search_action(_midgame(150), np.zeros(3), SearchConfig(viewer_policy="net"), seed=0)  # serve la rete
+
+
+@pytest.mark.parametrize("depth,lam", [(0, 1.0), (1, 1.0), (1, 0.5)])
+def test_search_with_the_network_in_our_seat_is_legal_and_deterministic(tmp_path: Path, depth: int,
+                                                                         lam: float) -> None:
+    from dataclasses import asdict
+
+    import torch
+
+    from rl.ppo import Config, SelfPlay, make_model
+    from rl.search import make_search_policy_fn
+
+    cfg = Config(envs=1, hidden=16, factions=",".join(FACTIONS), random_suits=True)
+    model = make_model(SelfPlay(cfg).games[0], cfg)
+    torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": 0}, tmp_path / "net.pt")
+    search = SearchConfig(rollouts=2, top_k=2, viewer_policy="net", depth=depth, lam=lam)
+    g = _midgame(150)
+    action = make_search_policy_fn(tmp_path / "net.pt", search, threads=1)(g)
+    assert g.action_mask()[action]
+    assert make_search_policy_fn(tmp_path / "net.pt", search, threads=1)(g.clone()) == action

@@ -756,7 +756,8 @@ def test_eval_oracle_searches_only_for_the_chosen_factions() -> None:
 
     eo = _eval_oracle()
     search = {"rollouts": 32, "top_k": 4, "level": "auto", "viewer_level": "hard", "threads": 2,
-              "margin": 0.1, "crn_z": 0.0, "factions": ["EyrieDynasties", "Vagabond"]}
+              "margin": 0.1, "crn_z": 0.0, "viewer_policy": "net", "depth": 1, "lam": 1.0,
+              "factions": ["EyrieDynasties", "Vagabond"]}
     cfg = eo.search_config_for(search, "EyrieDynasties", "medium")
     assert cfg is not None and cfg["level"] == "medium" and "factions" not in cfg
     SearchConfig(**cfg, seed=1)  # nessuna chiave estranea per SearchConfig

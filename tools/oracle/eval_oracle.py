@@ -750,15 +750,29 @@ def main() -> None:
     parser.add_argument("--search-factions", type=str, default="",
                         help="T4.5: fazioni dell'agente che usano la ricerca (es. 'eyrie,vagabond'; vuoto = tutte), "
                              "le altre giocano con la sola rete")
+    parser.add_argument("--search-viewer-policy", choices=("tuber", "net"), default="tuber",
+                        help="T4.5: chi gioca il nostro seggio nei rollout (tuber = TuberAi a --search-viewer-level, "
+                             "net = la rete)")
+    parser.add_argument("--search-depth", type=int, default=0,
+                        help="T4.5, con 'net': 0 = rollout fino alla fine (A); d > 0 = valore della rete "
+                             "dal d-esimo nostro turno successivo (B)")
+    parser.add_argument("--search-lambda", type=float, default=1.0,
+                        help="T4.5, con --search-depth > 0: peso del valore della rete nella foglia "
+                             "(il resto è un rollout TuberAi)")
     args = parser.parse_args()
     search = (
         {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
          "viewer_level": args.search_viewer_level or None,
-         "threads": args.search_threads, "margin": args.search_margin, "crn_z": args.search_crn_z}
+         "threads": args.search_threads, "margin": args.search_margin, "crn_z": args.search_crn_z,
+         "viewer_policy": args.search_viewer_policy, "depth": args.search_depth, "lam": args.search_lambda}
         if args.search_rollouts > 0 else None
     )
     try:
         search_factions = faction_names(args.search_factions, "--search-factions")
+        if search is not None:
+            from rl.search import SearchConfig
+
+            SearchConfig(**search)  # parametri incoerenti: errore subito, non nei worker
     except ValueError as err:
         raise SystemExit(str(err)) from err
     if search_factions:

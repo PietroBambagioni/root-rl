@@ -29,37 +29,126 @@ class SearchConfig:
     # se > 0, usa `rollout_matrix` e richiede anche un t-score appaiato sui numeri casuali comuni
     # (CRN) >= `crn_z`, filtrando oscillazioni rumorose a parità di media
     crn_z: float = 0.0
+    # chi gioca il nostro seggio nei rollout (T4.5): "tuber" = `TuberAi` a `viewer_level` (la
+    # ricerca 1-ply di T4.9); "net" = la rete (azione più probabile), avversari sempre `TuberAi`
+    viewer_policy: str = "tuber"
+    # solo con "net": 0 = rollout fino alla fine (opzione A); d > 0 = foglia alla nostra prima
+    # decisione dal d-esimo turno successivo, valutata con la testa di valore (opzione B)
+    depth: int = 0
+    # solo con depth > 0: peso del valore della rete nella foglia, il resto è un rollout `TuberAi`
+    # dalla foglia fino alla fine (λ·V + (1−λ)·rollout)
+    lam: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.viewer_policy not in ("tuber", "net"):
+            raise ValueError(f"viewer_policy sconosciuta: {self.viewer_policy!r} (attese: 'tuber', 'net')")
+        if self.depth < 0 or not 0.0 <= self.lam <= 1.0:
+            raise ValueError(f"servono depth >= 0 e 0 <= lam <= 1 (depth={self.depth}, lam={self.lam})")
+        if self.viewer_policy == "tuber" and (self.depth or self.lam != 1.0):
+            raise ValueError("depth e lam valgono solo con viewer_policy='net'")
 
 
-def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int) -> int:
+def _choose(order: np.ndarray, mat: np.ndarray, cfg: SearchConfig) -> int:
+    """Dalla matrice mondi × candidate (colonna 0 = mossa della rete): la candidata con la quota
+    media più alta se supera la mossa della rete di più di `margin` e, con `crn_z > 0`, con
+    t-score appaiato sui CRN >= `crn_z`; altrimenti la mossa della rete."""
+    best = int(np.argmax(mat.mean(axis=0)))
+    if best == 0:
+        return int(order[0])
+    diffs = mat[:, best] - mat[:, 0]
+    mean_diff = float(diffs.mean())
+    if mean_diff <= cfg.margin:
+        return int(order[0])
+    if cfg.crn_z > 0.0 and len(diffs) > 1:
+        std = float(diffs.std(ddof=1))
+        se = std / np.sqrt(len(diffs))
+        z = mean_diff / se if se > 1e-12 else float("inf")
+        if z < cfg.crn_z:
+            return int(order[0])
+    return int(order[best])
+
+
+def win_share(value_plus_phi: np.ndarray, players: int) -> np.ndarray:
+    """Quota di vittoria stimata dalla testa di valore. In training il ritorno è +1 al vincitore e
+    −1/(N−1) agli sconfitti (`rl.ppo.outcome`) e con lo shaping la rete stima `E[G] − Φ(s)`:
+    `E[G] = p − (1 − p)/(N−1)` dà `p = ((N−1)·E[G] + 1)/N` (approssimata in Coalizione)."""
+    return np.clip(((players - 1) * value_plus_phi + 1.0) / players, 0.0, 1.0)
+
+
+class NetEvaluator:
+    """La rete dentro i rollout (T4.5): l'azione più probabile per il nostro seggio e la quota di
+    vittoria nelle foglie (`win_share` di valore + potenziale dello shaping del training)."""
+
+    def __init__(self, model: Any, shaping: float) -> None:
+        self.model = model
+        self.shaping = shaping
+
+    def _forward(self, games: list[Any], seat: int) -> tuple[Any, Any]:
+        import torch
+
+        from rl.ppo import tensors
+
+        with torch.no_grad():
+            return self.model(*tensors([g.observe(seat) for g in games], [g.action_mask() for g in games],
+                                       [g.adjacency() for g in games]))
+
+    def actions(self, games: list[Any], seat: int) -> list[int]:
+        logits, _ = self._forward(games, seat)
+        return [int(a) for a in logits.argmax(-1)]
+
+    def win_shares(self, games: list[Any], seat: int) -> np.ndarray:
+        from rl.ppo import potential
+
+        _, value = self._forward(games, seat)
+        phi = np.array([potential(g, seat, self.shaping) for g in games])
+        return win_share(value.numpy().astype(np.float64) + phi, games[0].num_players)
+
+
+def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int, net: NetEvaluator) -> np.ndarray:
+    """Matrice mondi × candidate con la rete nel nostro seggio (`Game.rollout_batch`): fino alla
+    fine con `depth=0`, altrimenti fino alle foglie valutate con `λ·V + (1−λ)·rollout`."""
+    batch = game.rollout_batch(cands, cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level,
+                               cfg.depth or None)
+    seat = batch.viewer
+    while True:
+        batch.advance()
+        waiting = batch.waiting()
+        if not waiting:
+            break
+        batch.apply(waiting, net.actions([batch.game(s) for s in waiting], seat))
+    leaves = batch.leaves()
+    shares = net.win_shares([batch.game(s) for s in leaves], seat) if leaves else np.zeros(0)
+    if leaves and cfg.lam < 1.0:
+        batch.playout_leaves()
+    mat = np.array([[np.nan if v is None else v for v in row] for row in batch.values()], dtype=np.float64)
+    for s, p in zip(leaves, shares):
+        r, c = divmod(s, len(cands))
+        mat[r, c] = p if cfg.lam == 1.0 else cfg.lam * p + (1.0 - cfg.lam) * mat[r, c]
+    assert not np.isnan(mat).any(), "slot del batch senza valore"
+    return mat
+
+
+def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int,
+                  net: NetEvaluator | None = None) -> int:
     """Fra le `top_k` azioni legali con i logit più alti, quella con la quota di vittoria media
     più alta nei rollout, se supera quella della mossa preferita dalla rete di più di `margin`
-    (e, se `crn_z > 0`, con t-score appaiato sui CRN >= `crn_z`); altrimenti la mossa della rete."""
+    (e, se `crn_z > 0`, con t-score appaiato sui CRN >= `crn_z`); altrimenti la mossa della rete.
+    Con `viewer_policy="net"` il nostro seggio nei rollout lo gioca `net`."""
+    if cfg.viewer_policy == "net" and net is None:
+        raise ValueError("viewer_policy='net' richiede la rete (NetEvaluator)")
     legal = np.flatnonzero(np.asarray(game.action_mask(), dtype=bool))
     order = legal[np.argsort(-logits[legal], kind="stable")][: cfg.top_k]
     if len(order) == 1:
         return int(order[0])
     cands = [int(i) for i in order]
+    if net is not None and cfg.viewer_policy == "net":
+        return _choose(order, net_rollout_matrix(game, cands, cfg, seed, net), cfg)
     if cfg.crn_z > 0.0 and hasattr(game, "rollout_matrix"):
         mat = np.asarray(
             game.rollout_matrix(cands, cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level),
             dtype=np.float64,
         )
-        values = mat.mean(axis=0)
-        best = int(np.argmax(values))
-        if best == 0:
-            return int(order[0])
-        diffs = mat[:, best] - mat[:, 0]
-        mean_diff = float(diffs.mean())
-        if mean_diff <= cfg.margin:
-            return int(order[0])
-        if len(diffs) > 1:
-            std = float(diffs.std(ddof=1))
-            se = std / np.sqrt(len(diffs))
-            z = mean_diff / se if se > 1e-12 else float("inf")
-            if z < cfg.crn_z:
-                return int(order[0])
-        return int(order[best])
+        return _choose(order, mat, cfg)
     if cfg.viewer_level is not None and cfg.viewer_level != cfg.level:
         values = game.rollout_values(cands, cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level)
     else:
@@ -91,8 +180,9 @@ def make_search_policy_fn(checkpoint_path: Path, cfg: SearchConfig, threads: int
 
     if threads > 0:
         torch.set_num_threads(threads)
-    model, _ = load(checkpoint_path)
+    model, train_cfg = load(checkpoint_path)
     model.eval()
+    net = NetEvaluator(model, train_cfg.shaping) if cfg.viewer_policy == "net" else None
     cache: dict[bytes, int] = {}
 
     @torch.no_grad()
@@ -106,7 +196,7 @@ def make_search_policy_fn(checkpoint_path: Path, cfg: SearchConfig, threads: int
             seed = cfg.seed ^ int.from_bytes(key[:8], "little")
             if len(cache) >= CACHE_SIZE:
                 cache.clear()
-            cache[key] = search_action(game, logits[0].numpy(), cfg, seed)
+            cache[key] = search_action(game, logits[0].numpy(), cfg, seed, net)
         return cache[key]
 
     return act
