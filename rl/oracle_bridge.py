@@ -32,6 +32,7 @@ from oracle_to_replay import (  # noqa: E402
     ruin_items,
     seats,
     suits as oracle_suits,
+    update_stale_crafters,
 )
 
 PolicyFn = Callable[[Any], int]
@@ -1126,6 +1127,8 @@ class OracleSession:
     # le vittorie in Coalizione, Law 9.2.8)
     game_results: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_proj: dict[str, Any] | None = None
+    # Pezzi di crafting rientrati in mappa dalla riserva con `Exhausted` stantio (Law 4.1.1)
+    stale_crafters: set[str] = field(default_factory=set)
     # Piano della policy non ancora usato: dentro una sequenza di micro-scelte senza cambi
     # visibili (es. origine, destinazione e quantità di un movimento) lo specchio resta fermo e la
     # decisione successiva prosegue da qui; si azzera quando lo specchio si sincronizza
@@ -1190,6 +1193,7 @@ class OracleSession:
             self.game_results = {str(r.get("faction")): r for r in results if isinstance(r, dict)}
 
         apply_in_place(self.state, [msg])
+        update_stale_crafters(self.state, msg, self.stale_crafters)
 
         if mname == "StopSequence" and str(msg["value"].get("name", "")).startswith("Refill"):
             refill_cards = project(self.state, self.root)["deck"]
@@ -1199,7 +1203,11 @@ class OracleSession:
 
     def _current_projection(self) -> dict[str, Any]:
         assert self.state is not None
-        proj = project(self.state, self.root)
+        proj = (
+            project(self.state, self.root, self.stale_crafters)
+            if self.stale_crafters
+            else project(self.state, self.root)
+        )
         proj["rolls"] = self.total_rolls
         if "Vagabond" in self.factions and self.mirror is not None:
             q = quest_setup(self.state, self.root) if not self.vagabond_quests_set else None

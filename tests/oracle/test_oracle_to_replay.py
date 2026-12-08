@@ -166,6 +166,80 @@ def test_hostile_relationship_is_minus_one():
     assert project(e, "root")["vagabond"][1]["relationships"] == [-1, None]
 
 
+def test_rebuilt_crafter_with_stale_exhausted_flag_is_not_counted_as_used(tmp_path: Path):
+    # Law 4.1.1 (T4.10, log 25b2a0ba): il gioco digitale pulisce `500013` a fine turno solo sui
+    # pezzi in mappa. Un Posatoio/Officina/Simpatia usato per fabbricare, distrutto nello stesso
+    # turno e ricostruito in seguito rientra sulla mappa ancora con `500013 = ["Exhausted"]`:
+    # quel flag stantio non va contato in `crafters_used` finché il pezzo non viene esaurito
+    # di nuovo sulla mappa
+    import json
+
+    def node(eid: str, name: str, attrs: dict[int, object] | None = None, children: list[dict] | None = None) -> dict:
+        return {
+            "entityID": eid,
+            "entityName": name,
+            "attributes": [{"name": k, "value": v} for k, v in (attrs or {}).items()],
+            "children": children or [],
+        }
+
+    initial = node("root", "TuberPlaymat", {}, [
+        node("board", "Board", {500189: "Fall"}, [
+            node("c0", "BoardNode_0", {500000: "Clearing", 500001: "Mouse", 500002: "0"}, [
+                node("r1", "Roost", {500009: "Building", 500008: "Roost", 500011: "EyrieDynasties"}),
+            ]),
+        ]),
+        node("deck", "Deck"),
+        node("disc", "Discard"),
+        node("items", "ItemArea"),
+        node("eyrie", "EyrieDynastiesPlayer", {500011: "EyrieDynasties", 500017: 0}, [
+            node("hand", "Hand"),
+            node("pitems", "ItemArea"),
+            node("persist", "PersistentArea"),
+            node("active", "ActiveLeader"),
+            node("ldeck", "Deck"),
+            node("dec_r", "RecruitDecree"),
+            node("dec_m", "MoveDecree"),
+            node("dec_b", "BattleDecree"),
+            node("dec_u", "BuildDecree"),
+            node("supply", "RoostSupply"),
+        ]),
+    ])
+
+    def req_row(seq: int) -> dict:
+        return {"seq": seq, "request": {"value": {"prompt": {"id": "step"}, "attributes": []}}}
+
+    def msg_row(seq: int, name: str, value: dict) -> dict:
+        return {"seq": seq, "to": "", "msg": {"name": name, "value": value}}
+
+    rows = [
+        msg_row(1, "SerializedGameState", {"entities": initial}),
+        # Turno 1: r1 viene esaurito in mappa -> crafters_used mouse = 1
+        msg_row(2, "AttributeModified", {"entityID": "r1", "attribute": {"name": 500013, "value": ["Exhausted"]}}),
+        req_row(3),
+        # Turno 1: r1 viene distrutto (torna in riserva conservando 500013 = ["Exhausted"])
+        msg_row(4, "EntityMoved", {"entityID": "r1", "sourceID": "c0", "destinationID": "supply", "positionInParent": 0}),
+        req_row(5),
+        # Turno 2: r1 viene ricostruito in c0 con il vecchio flag stantio -> NON conta come usato
+        msg_row(6, "EntityMoved", {"entityID": "r1", "sourceID": "supply", "destinationID": "c0", "positionInParent": 0}),
+        req_row(7),
+        # Se poi viene davvero esaurito in mappa, torna a contare come usato
+        msg_row(8, "AttributeModified", {"entityID": "r1", "attribute": {"name": 500013, "value": ["Exhausted"]}}),
+        req_row(9),
+        # Fine turno: il gioco pulisce 500013 = [] -> torna a 0
+        msg_row(10, "AttributeModified", {"entityID": "r1", "attribute": {"name": 500013, "value": []}}),
+        req_row(11),
+    ]
+    log_path = tmp_path / "stale_crafter.jsonl"
+    log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    replay = convert(log_path)
+    by_seq = {cp["seq"]: cp["state"]["crafters_used"] for cp in replay["checkpoints"]}
+    assert by_seq[3] == [[0, 0, 1]]
+    assert by_seq[5] == [[0, 0, 0]]
+    assert by_seq[7] == [[0, 0, 0]]
+    assert by_seq[9] == [[0, 0, 1]]
+    assert by_seq[11] == [[0, 0, 0]]
+
+
 @pytest.mark.skipif(not LOG.exists(), reason="log dell'oracolo solo in locale")
 def test_converts_a_logged_game():
     r = convert(LOG)

@@ -1487,3 +1487,51 @@ def test_eval_oracle_summary_and_html_include_map_name() -> None:
     assert summary["map"] == "lake"
     page = eo.render_html(summary, rows)
     assert "lake" in page.lower()
+
+
+def test_oracle_session_ignores_stale_exhausted_flag_on_rebuilt_crafter() -> None:
+    # Law 4.1.1 (T4.10): anche nello specchio live un pezzo di crafting rientrato dalla riserva
+    # con `500013 = ["Exhausted"]` stantio non deve risultare usato in `crafters_used`, senza
+    # alterare lo stato grezzo delle entità
+    from oracle_replay import Entity
+
+    s = {
+        "root": Entity("TuberPlaymat", None, children=["board", "deck", "disc", "items", "cat"]),
+        "board": Entity("Board", "root", {500189: "Fall"}, ["c0"]),
+        "c0": Entity("BoardNode_0", "board", {500000: "Clearing", 500001: "Fox", 500002: "0"}, ["ws"]),
+        "ws": Entity("Workshop", "c0", {500009: "Building", 500008: "Workshop", 500011: "MarquiseDeCat"}),
+        "deck": Entity("Deck", "root"),
+        "disc": Entity("Discard", "root"),
+        "items": Entity("ItemArea", "root"),
+        "cat": Entity("MarquiseDeCatPlayer", "root", {500011: "MarquiseDeCat", 500017: 0},
+                      ["hand", "pitems", "persist", "supply"]),
+        "hand": Entity("Hand", "cat"),
+        "pitems": Entity("ItemArea", "cat"),
+        "persist": Entity("PersistentArea", "cat"),
+        "supply": Entity("WorkshopSupply", "cat"),
+    }
+    session = OracleSession(policy_fn=lambda g: 0)
+    session.state = s
+    session.root = "root"
+    session.game_id = "g1"
+    session.factions = ["Marquise"]
+
+    session.feed_message({"name": "AttributeModified", "value": {"gameID": "g1", "entityID": "ws", "attribute": {"name": 500013, "value": ["Exhausted"]}}})
+    assert session._current_projection()["crafters_used"] == [[1, 0, 0]]
+
+    # Distrutta e spostata in riserva conservando `Exhausted`
+    session.feed_message({"name": "EntityMoved", "value": {"gameID": "g1", "entityID": "ws", "sourceID": "c0", "destinationID": "supply", "positionInParent": 0}})
+    assert session._current_projection()["crafters_used"] == [[0, 0, 0]]
+
+    # Ricostruita in mappa con il flag stantio ancora presente: raw state intatto, proiezione 0
+    session.feed_message({"name": "EntityMoved", "value": {"gameID": "g1", "entityID": "ws", "sourceID": "supply", "destinationID": "c0", "positionInParent": 0}})
+    assert session.state["ws"].attrs[500013] == ["Exhausted"]
+    assert session._current_projection()["crafters_used"] == [[0, 0, 0]]
+
+    # Esaurita davvero di nuovo in mappa -> torna a 1
+    session.feed_message({"name": "AttributeModified", "value": {"gameID": "g1", "entityID": "ws", "attribute": {"name": 500013, "value": ["Exhausted"]}}})
+    assert session._current_projection()["crafters_used"] == [[1, 0, 0]]
+
+    # Fine turno: pulita -> 0
+    session.feed_message({"name": "AttributeModified", "value": {"gameID": "g1", "entityID": "ws", "attribute": {"name": 500013, "value": []}}})
+    assert session._current_projection()["crafters_used"] == [[0, 0, 0]]

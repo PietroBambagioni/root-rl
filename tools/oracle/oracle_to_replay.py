@@ -100,13 +100,48 @@ def seats(s: State, root: str) -> list[str]:
 CRAFT_SUITS = ["fox", "rabbit", "mouse"]
 
 
+def _is_crafter(attrs: dict[int, Any]) -> bool:
+    """Law 4.1.1: pezzi di crafting (Officine, Posatoi, Simpatia)."""
+    return attrs.get(500008) in ("Workshop", "Roost") or attrs.get(500010) == "Sympathy"
+
+
+def update_stale_crafters(state: State, msg: dict[str, Any], stale: set[str]) -> None:
+    """Traccia i pezzi di crafting con flag `Exhausted` stantio dopo il rientro in riserva.
+
+    Il gioco digitale pulisce `500013` a fine turno solo sui pezzi presenti sulla mappa: se un
+    pezzo di crafting usato nel turno viene distrutto, rientra in mappa un turno dopo ancora
+    segnato `Exhausted` senza essere stato usato (Law 4.1.1). Da chiamare dopo `apply_in_place`.
+    """
+    name = msg.get("name")
+    if name == "EntityMoved":
+        val = msg["value"]
+        eid, dst = val["entityID"], val["destinationID"]
+        src = val.get("sourceID")
+        if eid not in state or not _is_crafter(state[eid].attrs):
+            return
+        dst_clearing = dst in state and state[dst].attrs.get(500000) == "Clearing"
+        src_clearing = src in state and state[src].attrs.get(500000) == "Clearing"
+        if dst_clearing and not src_clearing and "Exhausted" in (state[eid].attrs.get(500013) or []):
+            stale.add(eid)
+        elif not dst_clearing:
+            stale.discard(eid)
+    elif name == "AttributeModified":
+        val = msg["value"]
+        if val["attribute"]["name"] == 500013:
+            stale.discard(val["entityID"])
+
+
 def suits(s: State, root: str) -> list[str]:
     """Seme di ogni radura (sull'Inverno lo assegna il gioco al setup)."""
     nodes = [c for c in _children(s, _child(s, root, "Board")) if s[c].attrs.get(500000) == "Clearing"]
     return [s[c].attrs[500001].lower() for c in sorted(nodes, key=lambda c: int(s[c].attrs[500002]))]
 
 
-def project(s: State, root: str) -> dict[str, Any]:
+def project(
+    s: State,
+    root: str,
+    stale_crafters: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Proiezione dello stato confrontabile con quella del motore (`replay.rs`, `Projection`)."""
     players = seats(s, root)
     seat = {s[p].attrs[500011]: i for i, p in enumerate(players)}
@@ -129,8 +164,7 @@ def project(s: State, root: str) -> dict[str, Any]:
             a = s[piece].attrs
             # solo i pezzi di crafting (Officine, Posatoi, Simpatia): il gioco esaurisce anche
             # il Traghetto e gli oggetti
-            crafter = a.get(500008) in ("Workshop", "Roost") or a.get(500010) == "Sympathy"
-            if crafter and "Exhausted" in (a.get(500013) or []):
+            if _is_crafter(a) and piece not in stale_crafters and "Exhausted" in (a.get(500013) or []):
                 crafters_used[seat[a[500011]]][CRAFT_SUITS.index(s[node].attrs[500001].lower())] += 1
             kind = a.get(500009)
             if kind == "Warrior":
@@ -306,6 +340,7 @@ def convert(path: Path) -> dict[str, Any]:
     hideout: int | None = None  # riparazioni del Nascondiglio in corso (Law V.3.2)
     rolled = False  # battaglia fra il tiro e la fine (Law 4.3.3)
     drawn: list[str] = []  # carte uscite dal mazzo dopo l'ultimo rimescolamento
+    stale_crafters: set[str] = set()  # pezzi di crafting con `Exhausted` stantio (Law 4.1.1)
 
     def close_refill() -> None:
         """L'ultimo rimescolamento nell'ordine in cui le carte sono uscite, poi le altre."""
@@ -318,7 +353,7 @@ def convert(path: Path) -> dict[str, Any]:
 
     def checkpoint(seq: int) -> None:
         """Registra lo stato."""
-        proj = project(state, root)
+        proj = project(state, root, stale_crafters)
         proj["rolls"] = len(out["dice"])
         if "Vagabond" in out["factions"]:
             # il caso del setup del Vagabondo, appena il gioco l'ha preparato
@@ -423,6 +458,7 @@ def convert(path: Path) -> dict[str, Any]:
         if refills and msg["name"] == "EntityMoved" and msg["value"]["sourceID"] == deck:
             drawn.append(_kind(state, msg["value"]["entityID"]))
         apply_in_place(state, [msg])
+        update_stale_crafters(state, msg, stale_crafters)
         if msg["name"] == "StopSequence" and msg["value"]["name"].startswith("Refill"):
             refill = project(state, root)["deck"]
             close_refill()

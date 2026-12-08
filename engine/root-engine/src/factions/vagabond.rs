@@ -411,11 +411,15 @@ impl GameState {
         v
     }
 
-    /// Law 9.2.8: chi ha meno punti di ogni altro giocatore (Vagabondo escluso) e non è già in
-    /// una coalizione; a parità, tutti i pari.
+    /// Law 9.2.8 e 3.3.1: chi ha meno punti sul tracciato rispetto a ogni altro giocatore
+    /// (Vagabondo escluso) e non è già in una coalizione; chi ha un Dominio attivo ha tolto il
+    /// segnalino dal tracciato e quindi è escluso. A parità, tutti i pari.
     pub(crate) fn coalition_partners(&self, player: usize) -> Vec<usize> {
-        let others = || (0..self.players.len()).filter(move |&p| p != player);
-        let Some(min) = others().map(|p| self.players[p].vp).min() else {
+        let on_track = || {
+            (0..self.players.len())
+                .filter(move |&p| p != player && self.players[p].dominance.is_none())
+        };
+        let Some(min) = on_track().map(|p| self.players[p].vp).min() else {
             return Vec::new();
         };
         let in_coalition = |p: usize| {
@@ -423,7 +427,7 @@ impl GameState {
                 .iter()
                 .any(|q| q.state.vagabond().is_some_and(|v| v.coalition == Some(p)))
         };
-        others()
+        on_track()
             .filter(|&p| self.players[p].vp == min && !in_coalition(p))
             .collect()
     }
@@ -2828,6 +2832,67 @@ mod tests {
                 winners: vec![1, 3]
             }
         );
+    }
+
+    #[test]
+    fn coalition_excludes_players_with_active_dominance() {
+        // Law 3.3.1 + Law 9.2.8: chi ha un Dominio attivo ha tolto il segnalino dal tracciato dei
+        // punti e non conta come giocatore con meno punti né può essere scelto per una coalizione
+        let mut g = with_the_alliance();
+        // 0=Marquise (Dominio attivo, vp congelati più bassi), 1=Eyrie (26), 2=Alliance (23), 3=Vagabond (23)
+        let bunny_dom = give(&mut g, 0, "bunny_dominance");
+        g.players[0].hand.retain(|&c| c != bunny_dom);
+        g.players[0].dominance = Some(bunny_dom);
+        for (p, vp) in [(0, 21), (1, 26), (2, 23), (3, 23)] {
+            g.players[p].vp = vp;
+        }
+        g.vagabond_mut(3).relationships[2] = Relationship::Hostile;
+        assert_eq!(g.coalition_partners(3), vec![2]);
+
+        let fox_dom = give(&mut g, 3, "fox_dominance");
+        g.vagabond_mut(3).pawn = Some(MAX_CLEARINGS + 3);
+        g.current = 3;
+        g.start(Step::Daylight);
+        let Pending::Decision {
+            player: 3,
+            question: Question::Buttons(b),
+        } = g.pending()
+        else {
+            panic!("non è il menu del Giorno del Vagabondo");
+        };
+        let i = b
+            .iter()
+            .position(|&b| b == Button::ActivateDominance)
+            .expect("ActivateDominance deve essere disponibile");
+        g.apply(Action::Button(i)).unwrap();
+        g.apply(Action::Card(fox_dom)).unwrap();
+        // Un solo partner valido (Alliance, posto 2): Marquise con Dominio attivo è esclusa
+        assert_eq!(
+            g.pending(),
+            &Pending::Decision {
+                player: 3,
+                question: Question::Player(vec![2])
+            }
+        );
+        g.apply(Action::Player(2)).unwrap();
+        assert_eq!(g.vagabond(3).coalition, Some(2));
+        assert_eq!(g.vagabond(3).relationships[2], Relationship::Track(0));
+
+        // Se tutti gli altri giocatori hanno attivato un Dominio, nessuno è sul tracciato
+        let mut g2 = with_the_alliance();
+        for (p, kind) in [
+            (0, "bunny_dominance"),
+            (1, "fox_dominance"),
+            (2, "mouse_dominance"),
+        ] {
+            let d = give(&mut g2, p, kind);
+            g2.players[p].hand.retain(|&c| c != d);
+            g2.players[p].dominance = Some(d);
+        }
+        g2.players[3].vp = 15;
+        give(&mut g2, 3, "bird_dominance");
+        assert!(g2.coalition_partners(3).is_empty());
+        assert!(!g2.dominance_buttons(3).contains(&Button::ActivateDominance));
     }
 
     #[test]
