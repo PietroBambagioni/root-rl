@@ -240,6 +240,26 @@ def test_rollout_batch_rejects_bad_slots_and_actions() -> None:
         g.rollout_batch(cands, 2, "impossible")
 
 
+def test_rollout_batch_with_caller_opponents_matches_rollout_matrix() -> None:
+    # anche gli avversari guidati da fuori: con le stesse TuberAi, gli stessi rollout
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:3]
+    batch = g.rollout_batch(cands, 4, "hard", 9, 2, 5000, None, None, True)
+    ais = [[root_rs.TuberAi("hard", root_rs.rollout_ai_seed(9, s // len(cands), p)) for p in range(4)]
+           for s in range(len(batch))]
+    seats: set[int] = set()
+    while True:
+        batch.advance()
+        waiting = batch.waiting()
+        if not waiting:
+            break
+        games = [batch.game(s) for s in waiting]
+        seats |= {gm.decider for gm in games}
+        batch.apply(waiting, [ais[s][gm.decider].choose_action(gm) for s, gm in zip(waiting, games)])
+    assert seats == {0, 1, 2, 3}
+    assert batch.values() == g.rollout_matrix(cands, 4, "hard", 9, 2)
+
+
 def test_win_share_from_the_value_head() -> None:
     # G = +1 al vincitore, −1/(N−1) agli sconfitti: E[G] = V + Φ → p = ((N−1)·E[G] + 1)/N
     from rl.search import win_share
@@ -258,12 +278,19 @@ def test_search_config_rejects_bad_net_settings() -> None:
     with pytest.raises(ValueError):
         SearchConfig(viewer_policy="tuber", depth=1)  # la profondità vale solo con la rete
     with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="net", opponent_policy="random")
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="tuber", opponent_policy="net")  # avversari-rete solo con la rete
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="net", depth=1, lam=0.5, opponent_policy="net")  # miscela λ: TuberAi
+    with pytest.raises(ValueError):
         search_action(_midgame(150), np.zeros(3), SearchConfig(viewer_policy="net"), seed=0)  # serve la rete
 
 
-@pytest.mark.parametrize("depth,lam", [(0, 1.0), (1, 1.0), (1, 0.5)])
+@pytest.mark.parametrize("depth,lam,opponents", [(0, 1.0, "tuber"), (1, 1.0, "tuber"), (1, 0.5, "tuber"),
+                                                 (1, 1.0, "net")])
 def test_search_with_the_network_in_our_seat_is_legal_and_deterministic(tmp_path: Path, depth: int,
-                                                                         lam: float) -> None:
+                                                                         lam: float, opponents: str) -> None:
     from dataclasses import asdict
 
     import torch
@@ -274,7 +301,7 @@ def test_search_with_the_network_in_our_seat_is_legal_and_deterministic(tmp_path
     cfg = Config(envs=1, hidden=16, factions=",".join(FACTIONS), random_suits=True)
     model = make_model(SelfPlay(cfg).games[0], cfg)
     torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": 0}, tmp_path / "net.pt")
-    search = SearchConfig(rollouts=2, top_k=2, viewer_policy="net", depth=depth, lam=lam)
+    search = SearchConfig(rollouts=2, top_k=2, viewer_policy="net", depth=depth, lam=lam, opponent_policy=opponents)
     g = _midgame(150)
     action = make_search_policy_fn(tmp_path / "net.pt", search, threads=1)(g)
     assert g.action_mask()[action]

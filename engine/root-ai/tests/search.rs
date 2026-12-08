@@ -148,6 +148,7 @@ fn batch_cfg(threads: usize, depth: Option<u32>) -> BatchConfig {
         max_steps: 5000,
         threads,
         depth,
+        caller_opponents: false,
     }
 }
 
@@ -330,4 +331,89 @@ fn an_unfinished_batch_rollout_counts_as_a_draw() {
     let mut batch = RolloutBatch::new(&g, &cands, short).unwrap();
     batch.advance().unwrap();
     assert!(finished(&batch).iter().flatten().all(|&v| v == 0.25));
+}
+
+fn decider(g: &GameState) -> usize {
+    match g.pending() {
+        Pending::Decision { player, .. } => *player,
+        other => panic!("nessuna decisione in attesa: {other:?}"),
+    }
+}
+
+/// Gioca ogni seggio che aspetta con una TuberAi per slot e seggio, seminata come in
+/// `rollout_matrix`; restituisce se almeno una decisione era di un avversario.
+fn drive_every_seat_with_tuber(
+    batch: &mut RolloutBatch,
+    candidates: usize,
+    players: usize,
+) -> bool {
+    let mut ais: Vec<Vec<TuberAi>> = (0..batch.len())
+        .map(|slot| {
+            (0..players)
+                .map(|p| TuberAi::new(AiDifficulty::Hard, rollout_ai_seed(5, slot / candidates, p)))
+                .collect()
+        })
+        .collect();
+    let mut opponent = false;
+    loop {
+        batch.advance().unwrap();
+        let waiting = batch.waiting();
+        if waiting.is_empty() {
+            return opponent;
+        }
+        for slot in waiting {
+            let p = decider(batch.state(slot));
+            opponent |= p != batch.viewer();
+            let index = ais[slot][p].choose_action_index(batch.state(slot)).unwrap();
+            batch.apply(slot, index).unwrap();
+        }
+    }
+}
+
+#[test]
+fn with_caller_opponents_every_seat_is_driven_from_outside() {
+    // il chiamante come modello degli avversari: con le stesse TuberAi, gli stessi rollout
+    let g = midgame(120);
+    let cands = candidates(&g);
+    let bc = BatchConfig {
+        caller_opponents: true,
+        ..batch_cfg(2, None)
+    };
+    let mut batch = RolloutBatch::new(&g, &cands, bc).unwrap();
+    assert!(drive_every_seat_with_tuber(
+        &mut batch,
+        cands.len(),
+        g.num_players()
+    ));
+    assert_eq!(
+        finished(&batch),
+        rollout_matrix(&g, &cands, cfg(2)).unwrap()
+    );
+}
+
+#[test]
+fn with_caller_opponents_the_rollout_still_stops_at_our_next_turn() {
+    let g = midgame(120);
+    let cands = candidates(&g);
+    let run = |caller_opponents| {
+        let bc = BatchConfig {
+            caller_opponents,
+            ..batch_cfg(2, Some(1))
+        };
+        let mut batch = RolloutBatch::new(&g, &cands, bc).unwrap();
+        if caller_opponents {
+            drive_every_seat_with_tuber(&mut batch, cands.len(), g.num_players());
+        } else {
+            drive_with_tuber(&mut batch, cands.len());
+        }
+        let leaves: Vec<GameState> = batch
+            .leaves()
+            .iter()
+            .map(|&s| batch.state(s).clone())
+            .collect();
+        (batch.values(), leaves)
+    };
+    let (values, leaves) = run(true);
+    assert!(!leaves.is_empty() && leaves.iter().all(|s| decider(s) == decider(&g)));
+    assert_eq!((values, leaves), run(false));
 }

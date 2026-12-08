@@ -759,12 +759,16 @@ def main() -> None:
     parser.add_argument("--search-lambda", type=float, default=1.0,
                         help="T4.5, con --search-depth > 0: peso del valore della rete nella foglia "
                              "(il resto è un rollout TuberAi)")
+    parser.add_argument("--search-opponent-policy", choices=("tuber", "net"), default="tuber",
+                        help="T4.5, con 'net' nel nostro seggio: chi gioca gli avversari nei rollout "
+                             "(tuber = TuberAi a --search-level, net = la rete)")
     args = parser.parse_args()
     search = (
         {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
          "viewer_level": args.search_viewer_level or None,
          "threads": args.search_threads, "margin": args.search_margin, "crn_z": args.search_crn_z,
-         "viewer_policy": args.search_viewer_policy, "depth": args.search_depth, "lam": args.search_lambda}
+         "viewer_policy": args.search_viewer_policy, "depth": args.search_depth, "lam": args.search_lambda,
+         "opponent_policy": args.search_opponent_policy}
         if args.search_rollouts > 0 else None
     )
     try:

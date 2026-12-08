@@ -38,14 +38,22 @@ class SearchConfig:
     # solo con depth > 0: peso del valore della rete nella foglia, il resto è un rollout `TuberAi`
     # dalla foglia fino alla fine (λ·V + (1−λ)·rollout)
     lam: float = 1.0
+    # solo con "net": chi gioca gli avversari nei rollout, "tuber" = `TuberAi` a `level`, "net" = la
+    # rete (azione più probabile) come modello degli avversari
+    opponent_policy: str = "tuber"
 
     def __post_init__(self) -> None:
         if self.viewer_policy not in ("tuber", "net"):
             raise ValueError(f"viewer_policy sconosciuta: {self.viewer_policy!r} (attese: 'tuber', 'net')")
+        if self.opponent_policy not in ("tuber", "net"):
+            raise ValueError(f"opponent_policy sconosciuta: {self.opponent_policy!r} (attese: 'tuber', 'net')")
         if self.depth < 0 or not 0.0 <= self.lam <= 1.0:
             raise ValueError(f"servono depth >= 0 e 0 <= lam <= 1 (depth={self.depth}, lam={self.lam})")
-        if self.viewer_policy == "tuber" and (self.depth or self.lam != 1.0):
-            raise ValueError("depth e lam valgono solo con viewer_policy='net'")
+        if self.viewer_policy == "tuber" and (self.depth or self.lam != 1.0 or self.opponent_policy != "tuber"):
+            raise ValueError("depth, lam e opponent_policy valgono solo con viewer_policy='net'")
+        if self.opponent_policy == "net" and self.lam != 1.0:
+            # il rollout della miscela lo giocano le `TuberAi` in tutti i seggi
+            raise ValueError("con opponent_policy='net' la foglia è solo il valore della rete (lam=1)")
 
 
 def _choose(order: np.ndarray, mat: np.ndarray, cfg: SearchConfig) -> int:
@@ -105,17 +113,25 @@ class NetEvaluator:
 
 
 def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int, net: NetEvaluator) -> np.ndarray:
-    """Matrice mondi × candidate con la rete nel nostro seggio (`Game.rollout_batch`): fino alla
-    fine con `depth=0`, altrimenti fino alle foglie valutate con `λ·V + (1−λ)·rollout`."""
+    """Matrice mondi × candidate con la rete nel nostro seggio (`Game.rollout_batch`), e negli
+    altri con `opponent_policy="net"`: fino alla fine con `depth=0`, altrimenti fino alle foglie
+    valutate con `λ·V + (1−λ)·rollout`."""
     batch = game.rollout_batch(cands, cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level,
-                               cfg.depth or None)
+                               cfg.depth or None, cfg.opponent_policy == "net")
     seat = batch.viewer
     while True:
         batch.advance()
         waiting = batch.waiting()
         if not waiting:
             break
-        batch.apply(waiting, net.actions([batch.game(s) for s in waiting], seat))
+        games = [batch.game(s) for s in waiting]
+        deciders = [g.decider for g in games]
+        actions = [0] * len(waiting)
+        for p in sorted(set(deciders)):  # una forward per seggio: ognuno osserva dal suo punto di vista
+            idx = [k for k, d in enumerate(deciders) if d == p]
+            for k, a in zip(idx, net.actions([games[k] for k in idx], p)):
+                actions[k] = a
+        batch.apply(waiting, actions)
     leaves = batch.leaves()
     shares = net.win_shares([batch.game(s) for s in leaves], seat) if leaves else np.zeros(0)
     if leaves and cfg.lam < 1.0:

@@ -164,6 +164,9 @@ pub struct BatchConfig {
     /// `None`: rollout fino alla fine (opzione A). `Some(d)`: il rollout si ferma (foglia) alla
     /// prima decisione di chi decide dall'inizio del suo `d`-esimo turno successivo (opzione B).
     pub depth: Option<u32>,
+    /// Anche le decisioni degli avversari le prende il chiamante (es. la rete come modello degli
+    /// avversari) invece delle loro `TuberAi`, che giocano solo in `playout_leaves`.
+    pub caller_opponents: bool,
 }
 
 /// Stato di uno slot (un mondo × una candidata) di [`RolloutBatch`].
@@ -171,7 +174,7 @@ pub struct BatchConfig {
 pub enum SlotStatus {
     /// Da far avanzare con [`RolloutBatch::advance`].
     Running,
-    /// Tocca a chi decide: serve [`RolloutBatch::apply`].
+    /// Tocca a un seggio guidato dal chiamante: serve [`RolloutBatch::apply`].
     Waiting,
     /// Raggiunta la profondità: lo stato va valutato da fuori o finito con `playout_leaves`.
     Leaf,
@@ -210,8 +213,8 @@ impl Slot {
         self.turn_index = new;
     }
 
-    /// Avanza fino alla prossima decisione di chi decide (o alla fine). Con `viewer_by_ai` il
-    /// seggio di chi decide lo gioca la sua `TuberAi` e si arriva sempre alla fine.
+    /// Avanza fino alla prossima decisione di un seggio guidato dal chiamante (o alla fine). Con
+    /// `viewer_by_ai` tutti i seggi li giocano le loro `TuberAi` e si arriva sempre alla fine.
     fn run(&mut self, viewer: usize, cfg: &BatchConfig, viewer_by_ai: bool) -> Result<(), String> {
         let n = self.g.num_players();
         while self.status == SlotStatus::Running {
@@ -242,6 +245,9 @@ impl Slot {
                         SlotStatus::Waiting
                     };
                 }
+                Pending::Decision { .. } if cfg.caller_opponents && !viewer_by_ai => {
+                    self.status = SlotStatus::Waiting;
+                }
                 Pending::Decision { player, .. } => {
                     let player = *player;
                     let action = self.ais[player]
@@ -256,8 +262,8 @@ impl Slot {
     }
 }
 
-/// Rollout determinizzati in cui le decisioni di chi decide le prende il chiamante (la rete, in
-/// Python), PLAN T4.5. Gli slot sono `rollouts × candidates` (indice `rollout · candidates +
+/// Rollout determinizzati in cui le decisioni di chi decide (e, con `caller_opponents`, anche
+/// quelle degli avversari) le prende il chiamante (la rete, in Python), PLAN T4.5. Gli slot sono `rollouts × candidates` (indice `rollout · candidates +
 /// candidata`), con gli stessi mondi, seed e IA avversarie di [`rollout_matrix`]: guidando il
 /// nostro seggio con la `TuberAi` di [`rollout_ai_seed`] si ottengono gli stessi valori.
 pub struct RolloutBatch {
@@ -342,7 +348,7 @@ impl RolloutBatch {
             .collect()
     }
 
-    /// Slot in cui tocca a chi decide.
+    /// Slot in cui tocca a un seggio guidato dal chiamante.
     pub fn waiting(&self) -> Vec<usize> {
         self.with_status(SlotStatus::Waiting)
     }
@@ -375,13 +381,13 @@ impl RolloutBatch {
         })
     }
 
-    /// Fa avanzare in parallelo gli slot in corso (caso e avversari) finché ognuno aspetta chi
-    /// decide, è una foglia o è finito. Deterministico qualunque sia il numero di thread.
+    /// Fa avanzare in parallelo gli slot in corso (caso e seggi delle `TuberAi`) finché ognuno
+    /// aspetta il chiamante, è una foglia o è finito. Deterministico con qualunque numero di thread.
     pub fn advance(&mut self) -> Result<(), String> {
         self.run_all(false)
     }
 
-    /// Applica la decisione di chi decide (indice dello spazio piatto) in uno slot che aspetta.
+    /// Applica la decisione del seggio di turno (indice dello spazio piatto) in uno slot che aspetta.
     pub fn apply(&mut self, slot: usize, index: usize) -> Result<(), String> {
         let viewer = self.viewer;
         let s = &mut self.slots[slot];
@@ -397,7 +403,7 @@ impl RolloutBatch {
         Ok(())
     }
 
-    /// Gioca fino in fondo le foglie con le `TuberAi` dello slot, compreso il seggio di chi decide.
+    /// Gioca fino in fondo le foglie con le `TuberAi` dello slot in tutti i seggi.
     pub fn playout_leaves(&mut self) -> Result<(), String> {
         for s in &mut self.slots {
             if s.status == SlotStatus::Leaf {
