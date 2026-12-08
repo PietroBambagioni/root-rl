@@ -1374,3 +1374,116 @@ def test_translate_confirms_the_decree_once_the_plan_is_in_daylight() -> None:
     assert ("selection" not in msg, matched) == (True, True)
     _, msg, matched = translate_request_with_meta(req, s, root, seat=1, plan=["suit:Fox"])
     assert ("selection" not in msg, matched) == (True, False)
+
+
+def test_translate_mountain_closed_path_matches_open_path_and_card() -> None:
+    # Law M.4.3: su Montagna `TrailblazingAbility` usa l'entità `ClosedPath` come chiave
+    # (estremi in `attrs[500181]`) e le carte in mano come `validTargets`
+    s, root = _base_state()
+    s["board"].attrs[500189] = "Mountain"
+    s["cp_1_4"] = FakeEntity("ClosedPath", "board", {500181: ["c1", "c4"]})
+    s["cp_1_2"] = FakeEntity("ClosedPath", "board", {500181: ["c1", "c2"]})
+    s["dec_card_fox"] = FakeEntity("Playable", "dec_mov", {10020: "fox_anvil", 500001: "Fox"})
+    ti_cards = [
+        {
+            "validTargets": ["card_fox", "card_bird"],
+            "numberToSelect": 1,
+            "minimumToSelect": 1,
+            "forced": True,
+            "targetPrompt": {"id": "tuber.canis.abilities.TrailblazingAbility"},
+        }
+    ]
+    # 1. Menu Marchesa con due sentieri chiusi + Build: ordine radure invertito (4,1 == 1,4)
+    req_menu = _swtr(
+        {
+            "cp_1_2": ti_cards,
+            "cp_1_4": ti_cards,
+            "ab_BuildAbility": [{"validTargets": ["c0", "c2"], "numberToSelect": 1, "minimumToSelect": 1}],
+        },
+        kind="BasicEntityList",
+        prompt="tuber.canis.actions.MarquiseDeCatActions.MarquiseDeCatChoicePhase",
+    )
+    _, msg, matched = translate_request_with_meta(
+        req_menu, s, root, seat=0, plan=["button:OpenPath", "clearing:4", "clearing:1", "card:bird_armorers"]
+    )
+    assert matched is True
+    assert msg["selection"]["entityID"] == "cp_1_4"
+    assert msg["selection"]["targetResponses"][0]["entityList"] == ["card_bird"]
+
+    # Se la policy sceglie Build invece di OpenPath, ignora i ClosedPath e sceglie BuildAbility
+    _, msg_b, matched_b = translate_request_with_meta(
+        req_menu, s, root, seat=0, plan=["button:Build", "clearing:2"]
+    )
+    assert matched_b is True
+    assert msg_b["selection"]["entityID"] == "ab_BuildAbility"
+
+    # 2. DaylightActivations con solo ClosedPath: se la policy fa un'azione successiva passa fedelmente
+    req_act = _swtr({"cp_1_4": ti_cards}, prompt="tuber.canis.actions.DaylightActivations")
+    _, msg_a, matched_a = translate_request_with_meta(req_act, s, root, seat=0, plan=["button:March", "clearing:0"])
+    assert ("selection" not in msg_a, matched_a) == (True, True)
+
+    # 3. EyrieResolveDecree con ClosedPath + carta del Decreto (Law M.4.3 tra le carte del Decreto)
+    req_dec = _swtr(
+        {"cp_1_4": ti_cards, "dec_card_fox": []},
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Move",
+    )
+    _, msg_d1, matched_d1 = translate_request_with_meta(
+        req_dec, s, root, seat=1, plan=["button:OpenPath", "clearing:1", "clearing:4", "card:fox_anvil"]
+    )
+    assert matched_d1 is True
+    assert msg_d1["selection"]["entityID"] == "cp_1_4"
+    assert msg_d1["selection"]["targetResponses"][0]["entityList"] == ["card_fox"]
+
+    _, msg_d2, matched_d2 = translate_request_with_meta(
+        req_dec, s, root, seat=1, plan=["suit:Fox", "clearing:0", "clearing:1"]
+    )
+    assert matched_d2 is True
+    assert msg_d2["selection"]["entityID"] == "dec_card_fox"
+
+    # 4. EyrieResolveDecree a fine colonna con solo ClosedPath facoltativo: passa fedelmente
+    req_dec_only = _swtr(
+        {"cp_1_4": ti_cards},
+        kind="EyrieResolveDecree",
+        prompt="tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightAction_Move",
+    )
+    _, msg_d3, matched_d3 = translate_request_with_meta(
+        req_dec_only, s, root, seat=1, plan=["suit:Rabbit", "clearing:3"]
+    )
+    assert ("selection" not in msg_d3, matched_d3) == (True, True)
+    assert "build.turmoil.noRoosts" in SKIP_SYNC_PROMPTS
+
+
+def test_eval_oracle_load_map_templates_supports_all_four_maps() -> None:
+    eo = _eval_oracle()
+    assert eo.VALID_MAPS == ("fall", "winter", "lake", "mountain")
+    for map_name in eo.VALID_MAPS:
+        templates = eo.load_map_templates(map_name)
+        assert len(templates) == 9, f"{map_name}: attesi 9 template (1 per personaggio Vagabondo)"
+        expected_title = map_name.capitalize()
+        chars = set()
+        for t in templates:
+            data = json.loads(t.read_text(encoding="utf-8"))
+            assert data["ChosenMap"] == expected_title
+            assert data["options"]["ChosenMap"] == expected_title
+            vag = next(p for p in data["TuberPlayers"] if p["Faction"] == "Vagabond")
+            chars.add(vag["StartingCharacter"])
+        assert len(chars) == 9
+    with pytest.raises(ValueError, match="mappa sconosciuta"):
+        eo.load_map_templates("atlantis")
+
+
+def test_eval_oracle_summary_and_html_include_map_name() -> None:
+    eo = _eval_oracle()
+    rows = [
+        {
+            "level": "medium", "faction": "Marquise", "seat": 0, "seed": 1, "winner": "Marquise",
+            "won": True, "did_win": True, "stalled": False, "seconds": 5.0,
+            "decisions": 10, "policy_matches": 10, "fallbacks": 0, "sync_errors": 0,
+            "replay_ok": True, "replay_truncated": False, "replay_error": None,
+        }
+    ]
+    summary = eo.summarize_results(rows, "best.pt", ["medium"], map_name="lake")
+    assert summary["map"] == "lake"
+    page = eo.render_html(summary, rows)
+    assert "lake" in page.lower()

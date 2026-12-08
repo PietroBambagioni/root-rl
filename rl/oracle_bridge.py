@@ -49,6 +49,7 @@ SKIP_SYNC_PROMPTS: frozenset[str] = frozenset(
         "tuber.canis.actions.VagabondActions.ChooseQuestOption",
         "recruit.trumoil.notEnoughWarriors",
         "build.turmoil.noBuildableSpots",
+        "build.turmoil.noRoosts",
         "build.turmoil.noControl",
         "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightActionTurmoil_Recruit",
         "tuber.canis.actions.EyrieDynastiesActions.EyrieDynastiesDaylightActionTurmoil_Move",
@@ -109,6 +110,8 @@ ABILITY_TO_RUST: dict[str, tuple[str, ...]] = {
     "CobblerAbility": ("clearing:",),
     "CommandWarrenAbility": ("clearing:",),
     "BetterBurrowBankAbility": ("player:",),
+    # Law M.4.3: su Montagna `TrailblazingAbility` usa direttamente l'entità `ClosedPath` come chiave
+    "ClosedPath": ("button:OpenPath",),
 }
 
 DECREE_AREA_TO_COLUMN: dict[str, str] = {
@@ -636,6 +639,39 @@ def _match_craft_card(state: dict[str, Any], key: str, plan: list[str]) -> int |
     return None
 
 
+def _match_closed_path(state: dict[str, Any], key: str, plan: list[str]) -> tuple[int, int] | None:
+    """Indice `(pos, card_start)` in `plan` per aprire il sentiero chiuso `key` (Law M.4.3).
+    Nel gioco la chiave è l'entità `ClosedPath` (estremi in `attrs[500181]`) e i bersagli sono le
+    carte in mano; nel motore la sequenza è `button:OpenPath, clearing:a, clearing:b, card:c`."""
+    raw_ends = state[key].attrs.get(500181) or []
+    ends = {
+        idx
+        for eid in raw_ends
+        for node_kind, idx in (_entity_node(state, eid),)
+        if node_kind == "clearing" and idx is not None
+    }
+    if len(ends) != 2:
+        return None
+
+    def _pair_matches(i: int) -> bool:
+        if i + 1 >= len(plan):
+            return False
+        a, b = plan[i], plan[i + 1]
+        if not (a.startswith("clearing:") and b.startswith("clearing:")):
+            return False
+        return {int(a.split(":", 1)[1]), int(b.split(":", 1)[1])} == ends
+
+    # Specchio già dentro `Step::OpenPathFrom`: `[clearing:a, clearing:b, card:...]`
+    if len(plan) >= 3 and _pair_matches(0) and plan[2].startswith("card:"):
+        return 0, 2
+    for idx, act in enumerate(plan[:PLAN_LOOKAHEAD]):
+        if act in PASS_ACTIONS:
+            return None
+        if act == "button:OpenPath" and _pair_matches(idx + 1):
+            return idx, idx + 3
+    return None
+
+
 def _match_ability_key(
     key_name: str,
     plan: list[str],
@@ -794,18 +830,28 @@ def translate_request_with_meta(
     # 3b. Menu di abilità (chiavi con nome in `ABILITY_TO_RUST`)
     ability_keys = [k for k in keys if k in state and state[k].name in ABILITY_TO_RUST]
     if ability_keys:
-        best_match: tuple[int, str] | None = None
+        best_match: tuple[int, str, int] | None = None
         for k in ability_keys:
-            if state[k].name == "CardCraftAbility":
+            k_name = state[k].name
+            if k_name == "CardCraftAbility":
                 pos = _match_craft_card(state, k, plan)
+                sub_start = (pos + 1) if pos is not None else 0
+            elif k_name == "ClosedPath":
+                matched_cp = _match_closed_path(state, k, plan)
+                pos, sub_start = matched_cp if matched_cp is not None else (None, 0)
             else:
-                pos = _match_ability_key(state[k].name, plan)
+                pos = _match_ability_key(k_name, plan)
+                sub_start = (
+                    pos
+                    if pos is not None and k_name in ("CobblerAbility", "CommandWarrenAbility", "BetterBurrowBankAbility")
+                    else ((pos + 1) if pos is not None else 0)
+                )
             if pos is not None and (best_match is None or pos < best_match[0]):
-                best_match = (pos, k)
+                best_match = (pos, k, sub_start)
         if best_match is not None:
-            pos, chosen_key = best_match
+            _pos, chosen_key, sub_start = best_match
             tis = tm[chosen_key] or []
-            sub_plan = plan[pos + 1:] if state[chosen_key].name not in ("CobblerAbility", "CommandWarrenAbility", "BetterBurrowBankAbility") else plan[pos:]
+            sub_plan = plan[sub_start:]
             tlists: list[list[str]] = []
             all_matched = True
             for ti in tis:
@@ -827,6 +873,18 @@ def translate_request_with_meta(
                 tlists.append(picked)
             return (*_make_swtr(game_id, counter, chosen_key, tlists), all_matched)
         if not forced and _plan_passes_here(plan, prompt):
+            return (*_pass_swtr(game_id, counter), True)
+        # Law M.4.3: a fine colonna del Decreto su Montagna il gioco può offrire solo `ClosedPath`
+        # facoltativi prima della colonna successiva; se il piano procede senza aprire sentieri, passa
+        if (
+            not forced
+            and kind == "EyrieResolveDecree"
+            and len(ability_keys) == len(keys)
+            and all(state[k].name == "ClosedPath" for k in keys)
+            and bool(plan)
+            and plan[0] != "button:OpenPath"
+            and plan[0].startswith(("suit:", "clearing:", "button:"))
+        ):
             return (*_pass_swtr(game_id, counter), True)
         if not forced and len(ability_keys) == len(keys):
             return (*_pass_swtr(game_id, counter), False)

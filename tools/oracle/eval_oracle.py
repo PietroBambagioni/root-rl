@@ -43,6 +43,7 @@ CX_WINE = Path.home() / "Applications/CrossOver.app/Contents/SharedSupport/Cross
 BOTTLES_DIR = Path.home() / "Library/Application Support/CrossOver/Bottles"
 
 LEVEL_TO_ID: dict[str, int] = {"easy": 0, "medium": 1, "hard": 2}
+VALID_MAPS: tuple[str, ...] = ("fall", "winter", "lake", "mountain")
 ORACLE_FACTIONS: tuple[str, ...] = (
     "MarquiseDeCat",
     "EyrieDynasties",
@@ -151,6 +152,18 @@ def _stop_bottle(proc: subprocess.Popen[bytes], bottle: str) -> None:
         proc.kill()
 
 
+def load_map_templates(map_name: str, templates_dir: Path | None = None) -> list[Path]:
+    """Restituisce i 9 template 4p (uno per personaggio Vagabondo, Law 9.3.1) per la mappa scelta."""
+    name = map_name.strip().lower()
+    if name not in VALID_MAPS:
+        raise ValueError(f"mappa sconosciuta: {map_name!r} (usa {', '.join(VALID_MAPS)})")
+    base = templates_dir if templates_dir is not None else (ROOT / "oracle/match_templates")
+    templates = sorted(base.glob(f"marquise_eyrie_alliance_vagabond_{name}_*.json"))
+    if not templates:
+        raise FileNotFoundError(f"nessun template 4p trovato per mappa {name!r} in {base}")
+    return templates
+
+
 def _run_worker(
     bottle_idx: int,
     jobs: list[dict[str, Any]],
@@ -162,6 +175,7 @@ def _run_worker(
     timeout_s: int,
     search: dict[str, Any] | None = None,
     checkpoints_by_faction: dict[str, str] | None = None,
+    map_name: str = "fall",
 ) -> list[dict[str, Any]]:
     """Esegue un lotto di partite in una bottle Wine persistente (startup pagato 1 volta),
     riavviandola se si blocca (`run_with_restarts`). Con `search` la rete gioca con la ricerca
@@ -177,7 +191,7 @@ def _run_worker(
     out_dir = Path(log_dir) / f"bottle_{bottle_idx}"
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = Path(metrics_file)
-    map_json = (ROOT / "data/maps/fall.json").read_text()
+    map_json = (ROOT / "data/maps" / f"{map_name}.json").read_text()
     cards_json = (ROOT / "data/cards/base.json").read_text()
     fac_ckpts = checkpoints_by_faction or {}
     policy_cache: dict[tuple[str, str], Any] = {}
@@ -212,6 +226,7 @@ def _run_worker(
         fidelity = round(session.policy_matches / session.decisions, 4) if session.decisions else 1.0
         won = (not stalled) and (winner == fac)
         row = {
+            "map": map_name,
             "level": job["level"],
             "ai_level": int(job["ai_level"]),
             "faction": SHORT_NAME[fac],
@@ -459,7 +474,12 @@ def _did_win(row: dict[str, Any]) -> bool:
     return bool(row.get("did_win", row["won"]))
 
 
-def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[str]) -> dict[str, Any]:
+def summarize_results(
+    rows: list[dict[str, Any]],
+    checkpoint: str,
+    levels: list[str],
+    map_name: str = "fall",
+) -> dict[str, Any]:
     """Aggrega le partite per livello, fazione e seggio (ordine di turno 0..3).
     Gli stalli restano nel denominatore del win-rate (mai scartati silenziosamente).
     Accanto alle vittorie `won` (vincitore unico) riporta `did_win`, l'esito del gioco che conta
@@ -538,6 +558,7 @@ def summarize_results(rows: list[dict[str, Any]], checkpoint: str, levels: list[
     total_wins = sum(v["wins"] for v in by_level.values())
     total_did_wins = sum(v["did_wins"] for v in by_level.values())
     return {
+        "map": map_name,
         "checkpoint": checkpoint,
         "total_games": total_games,
         "total_completed": total_completed,
@@ -640,9 +661,10 @@ def render_html(summary: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         if by_faction
         else f"<code>{html.escape(summary['checkpoint'])}</code>"
     )
+    map_txt = html.escape(str(summary.get("map", "fall")))
     return f"""<!doctype html>
 <html lang="it"><head><meta charset="utf-8">
-<title>Root T4.7 — Valutazione contro IA ufficiali</title>
+<title>Root T4.7 — Valutazione contro IA ufficiali ({map_txt})</title>
 <style>
 body{{font-family:-apple-system,system-ui,sans-serif;max-width:1200px;margin:24px auto;padding:0 16px;color:#1e293b}}
 table{{border-collapse:collapse;width:100%;margin:16px 0;font-size:14px}}
@@ -653,8 +675,8 @@ tr.win td:nth-child(6){{color:#15803d;font-weight:700}}
 tr.loss td:nth-child(6){{color:#b91c1c}}
 .meta{{color:#475569;font-size:13px;line-height:1.6}}
 </style></head><body>
-<h1>Valutazione contro le IA del gioco digitale (T4.7)</h1>
-<p class="meta">Checkpoint: {ckpt_txt}<br>
+<h1>Valutazione contro le IA del gioco digitale (T4.7 — mappa: {map_txt})</h1>
+<p class="meta">Mappa: <b>{map_txt}</b> · Checkpoint: {ckpt_txt}<br>
 Partite: <b>{summary['total_games']}</b> (completate: {summary['total_completed']}, stalli nel denominatore: {summary['total_stalled']}) ·
 Vittorie: <b>{summary['win_rate'] * 100:.1f}%</b> ({summary['total_wins']}), con le Coalizioni (<code>didWin</code>) <b>{summary['did_win_rate'] * 100:.1f}%</b> ({summary['total_did_wins']})<br>
 Fedeltà policy: <b>{summary['policy_fidelity'] * 100:.1f}%</b> ({summary['total_policy_matches']}/{summary['total_decisions']}, fallback: {summary['total_fallbacks']})<br>
@@ -684,6 +706,8 @@ def main() -> None:
     parser.add_argument("--checkpoint-vagabond", type=Path, default=None)
     parser.add_argument("--games-per-level", type=int, default=128, help="Partite per livello (multiplo di 16: ogni fazione in ogni seggio)")
     parser.add_argument("--levels", type=str, default="easy,medium,hard")
+    parser.add_argument("--map", dest="map_name", type=str, default="fall",
+                        help="mappa su cui giocare (fall, winter, lake, mountain)")
     parser.add_argument("--factions", type=str, default="",
                         help="solo le partite di queste fazioni dell'agente (es. 'vagabond,alliance'; vuoto = tutte), "
                              "con i seed del piano completo")
@@ -731,9 +755,11 @@ def main() -> None:
         if lv not in LEVEL_TO_ID:
             raise SystemExit(f"livello sconosciuto: {lv} (usa easy, medium, hard)")
 
-    templates = sorted((ROOT / "oracle/match_templates").glob("marquise_eyrie_alliance_vagabond_fall_*.json"))
-    if not templates:
-        raise SystemExit("nessun template 4p trovato in oracle/match_templates/")
+    map_name = args.map_name.strip().lower()
+    try:
+        templates = load_map_templates(map_name)
+    except (ValueError, FileNotFoundError) as err:
+        raise SystemExit(str(err)) from err
     try:
         all_jobs = filter_factions(build_jobs(levels, args.games_per_level, templates, args.seed), args.factions)
     except ValueError as err:
@@ -753,7 +779,7 @@ def main() -> None:
 
     t0 = time.perf_counter()
     print(
-        f"Avvio benchmark T4.7: checkpoint={args.checkpoint}, levels={levels}, "
+        f"Avvio benchmark T4.7: map={map_name}, checkpoint={args.checkpoint}, levels={levels}, "
         f"games_per_level={args.games_per_level} (tot={len(all_jobs)}), "
         f"bottles={args.bottles}, random_suits={random_suits}, search={search}",
         flush=True,
@@ -774,6 +800,7 @@ def main() -> None:
                 args.timeout,
                 search,
                 checkpoints_by_faction or None,
+                map_name,
             ): b + 1
             for b in range(args.bottles)
             if shards[b]
@@ -798,7 +825,7 @@ def main() -> None:
         for r in all_rows:
             fh.write(json.dumps(r) + "\n")
 
-    summary = summarize_results(all_rows, str(args.checkpoint), levels)
+    summary = summarize_results(all_rows, str(args.checkpoint), levels, map_name=map_name)
     summary["elapsed_seconds"] = round(time.perf_counter() - t0, 1)
     summary["worker_errors"] = worker_errors
     summary["search"] = search
