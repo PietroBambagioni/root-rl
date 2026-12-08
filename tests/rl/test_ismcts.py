@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import root_rs
 
-from rl.ismcts import MctsConfig, Node, ismcts_search, make_mcts_policy_fn
+from rl.ismcts import PRIOR_MIX, MctsConfig, Node, expand, ismcts_search, make_mcts_policy_fn
 from rl.search import NetEvaluator
 
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -62,6 +62,15 @@ def test_puct_follows_the_prior_until_the_values_disagree() -> None:
     assert node.actions[node.select(mask, 1.0)] == 9  # solo azioni legali in questo mondo
     mask[:] = 0
     assert node.select(mask, 1.0) == -1
+
+
+def test_expanded_children_are_the_likeliest_legal_actions_with_a_floor_on_the_prior() -> None:
+    logits = np.array([9.0, 30.0, 1.0, 0.0, 2.0, 25.0])  # la rete è quasi certa dell'azione 1
+    mask = np.array([1, 1, 1, 0, 1, 0], dtype=np.uint8)
+    node = expand(logits, mask, value=0.3, max_children=3)
+    assert node.actions.tolist() == [1, 0, 4] and node.value == 0.3
+    assert np.isclose(node.prior.sum(), 1.0) and node.prior.min() >= PRIOR_MIX / 3 - 1e-12
+    assert node.prior[0] > 0.8
 
 
 def test_config_validation() -> None:

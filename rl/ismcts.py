@@ -4,11 +4,12 @@ osservatore con PUCT sopra la rete, alla AlphaZero.
 Ogni simulazione gioca in uno dei mondi campionati alla radice da quello che sappiamo
 (`Game.determinize`, Law 1.2.1) e scende con PUCT nell'albero delle nostre decisioni del turno,
 indicizzato dalla sola sequenza delle nostre azioni (open-loop: dadi e pescate sono quelli del
-mondo, e in ogni mondo si sceglie solo fra le azioni legali lì). Un nodo nuovo dentro il turno si
-valuta con la rete (prior e quota di vittoria `win_share(V + Φ)`); a fine turno si prosegue come
-nell'opzione B fino alla nostra prima decisione del turno successivo, con gli avversari `TuberAi`
-o la rete, e lì vale la rete. Le simulazioni vanno a lotti con perdita virtuale; la mossa è il
-figlio della radice più visitato."""
+mondo, e in ogni mondo si sceglie solo fra le azioni legali lì). Un nodo nuovo prende dalla rete i
+prior e, come valore dei figli mai visitati, la quota di vittoria `win_share(V + Φ)`. Ogni foglia
+non terminale si valuta come nell'opzione B: si gioca fino alla nostra prima decisione del turno
+successivo (la rete nel nostro seggio, gli avversari `TuberAi` o la rete) e lì vale la rete. Il
+solo V a metà turno non basta: dà ragione al prior e l'albero non cambia mai la mossa della rete.
+Le simulazioni vanno a lotti con perdita virtuale; la mossa è il figlio della radice più visitato."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,6 +21,10 @@ import numpy as np
 from rl.search import CACHE_SIZE, NetEvaluator, drive, state_key
 
 VIRTUAL_LOSS = 1.0  # visite fittizie a valore 0 sui cammini di un lotto ancora da valutare
+# Quota uniforme nei prior dei figli (la frazione del rumore alla radice di AlphaZero, ma fissa): la
+# rete è quasi deterministica (prior mediano della sua mossa 1,00 su stati reali) e senza questa
+# quota PUCT non prova mai le alternative.
+PRIOR_MIX = 0.25
 MASK64 = (1 << 64) - 1
 
 
@@ -71,7 +76,7 @@ def expand(logits: np.ndarray, mask: np.ndarray, value: float, max_children: int
     order = legal[np.argsort(-logits[legal], kind="stable")][:max_children]
     z = logits[order] - logits[order].max()
     p = np.exp(z)
-    return Node(order, p / p.sum(), value)
+    return Node(order, (1.0 - PRIOR_MIX) * p / p.sum() + PRIOR_MIX / len(order), value)
 
 
 def turn_index(game: Any) -> int:
@@ -134,21 +139,18 @@ def ismcts_search(game: Any, net: NetEvaluator, cfg: MctsConfig, seed: int) -> t
         sims = [_descend(worlds[(done + j) % cfg.worlds].clone(), root, me, root_turn, cfg.c_puct)
                 for j in range(min(cfg.batch, cfg.simulations - done))]
         values = np.zeros(len(sims))
-        need = [i for i, s in enumerate(sims) if s[2] in ("expand", "evaluate")]
-        if need:
-            leaf_logits, leaf_shares = net.evaluate([sims[i][1] for i in need], me)
-            for j, i in enumerate(need):
-                _, g, kind, parent = sims[i]
-                values[i] = leaf_shares[j]
-                if kind == "expand":  # due simulazioni del lotto possono arrivare allo stesso nodo
-                    node, a = parent
-                    node.children.setdefault(a, expand(leaf_logits[j], g.action_mask(), float(leaf_shares[j]),
-                                                       cfg.max_children))
+        grow = [i for i, s in enumerate(sims) if s[2] == "expand"]
+        if grow:
+            leaf_logits, leaf_shares = net.evaluate([sims[i][1] for i in grow], me)
+            for j, i in enumerate(grow):  # due simulazioni del lotto possono arrivare allo stesso nodo
+                _, g, _, (node, a) = sims[i]
+                node.children.setdefault(a, expand(leaf_logits[j], g.action_mask(), float(leaf_shares[j]),
+                                                   cfg.max_children))
         for i, (_, g, kind, _) in enumerate(sims):
             if kind == "terminal":
                 winners = list(g.winners)
                 values[i] = 1.0 / len(winners) if me in winners else 0.0
-        roll = [i for i, s in enumerate(sims) if s[2] == "rollout"]
+        roll = [i for i, s in enumerate(sims) if s[2] != "terminal"]
         if roll:
             values[roll] = rollout_shares(game, [sims[i][1] for i in roll], net, cfg,
                                           (seed + (rnd + 1) * 0xBF58476D1CE4E5B9) & MASK64)
