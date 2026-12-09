@@ -120,9 +120,11 @@ valori più alti (C1 contro 3 copie della rete circa +124, B contro 3 TuberAi ci
 **Decisione e motivo.** Tenere il protocollo dei tavoli misti. Scegliere il protocollo dopo aver
 visto i risultati svuota il criterio.
 
-**Stato.** Aperta: Pietro decide se chiudere `T4.5` accettando il valore misurato o cambiando
-protocollo. Prima va rifatta la scala con il calendario corretto (D12), possibilmente con l'Elo
-che tiene conto delle fazioni (D16).
+**Stato.** Misura decisa da Pietro il 09/12 ("1, Elo con effetto fazione sulla scala nuova"), a
+scala nuova in corso (462 partite su 720, log senza Elo): il criterio si giudica su Esperto − rete
+nell'Elo con effetto fazione (D16) della scala a tavoli misti con il calendario corretto
+(`ladder_c1_stadi`, Esperto = C1 con `prune_z=2`), non sul valore 1 contro 3. Resta aperto cosa
+fare se il valore resta sotto 150: chiudere `T4.5` annotando lo scarto oppure no.
 
 ## D9. Screening notturno di C1 rafforzato
 
@@ -280,7 +282,7 @@ cambia il numero di chiamate, non quello delle decisioni. I risparmi veri sono q
 
 ## D16. Contare l'effetto delle fazioni nell'Elo
 
-09/12/2026 · `T4.5` · proposta di Claude dopo la revisione esterna
+09/12/2026 · `T4.5` · proposta di Claude dopo la revisione esterna, decisa da Pietro · `7765fb2`
 
 **Contesto.** Fra le fazioni ci sono fino a ~350 Elo (Alliance circa +130, Vagabond circa −200). In
 un modello logistico, ignorare un effetto così grande comprime le differenze fra giocatori anche
@@ -300,5 +302,5 @@ finito l'Elo di chi non vince mai; gli intervalli sono bootstrap sulle partite. 
 `faction_model` e lo stampa sotto il BT. Sui dati salvati rifà i numeri del fit precedente entro
 0,3 Elo (+122,2 nella scala con C1, +153,8 contro 3 copie della rete).
 
-**Stato.** Da decidere con D8, prima della scala nuova: se il criterio si giudica sull'Elo con
-l'effetto fazione.
+**Stato.** Deciso da Pietro con D8, prima dei risultati della scala nuova: il criterio si giudica
+sull'Elo con l'effetto fazione; il BT resta riportato accanto.
