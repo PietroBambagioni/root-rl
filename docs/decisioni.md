@@ -193,11 +193,26 @@ le varianti si confrontano senza il vantaggio di aver scelto sugli stessi dati.
   vantaggio è al massimo 1,5 volte e con 8 decisioni la GPU è più lenta. Converrebbe solo valutando
   insieme le ricerche di più partite nello stesso processo, che è un cambio più grande.
 
-**Decisione proposta.** Prima le mosse forzate (motore Rust, con un test che le valutazioni restino
-identiche), poi i mondi a stadi (opzione nuova della ricerca, spenta di default), poi verifica della
-forza contro 3 copie della rete sugli stessi seed.
+**Decisione.** Prima le mosse forzate (motore Rust, con un test che le valutazioni restino
+identiche), poi i mondi a stadi (opzione nuova della ricerca, spenta di default). Fatto dopo la
+seconda revisione esterna, che consiglia l'ordine D11 → D16 → scala nuova.
 
-**Stato.** In attesa dell'OK di Pietro, perché tocca il motore e le opzioni della ricerca.
+**Esito.**
+
+- Mosse forzate (`b6819e9`): il lotto applica da sé le decisioni con una sola azione legale, anche
+  degli avversari, ma solo dopo il controllo della foglia. Sulle 24 matrici di C1 di prova i valori
+  sono identici bit per bit e la ricerca passa da 0,85 a 0,67 s.
+- Mondi a stadi (`prune_z=2`, `e97369f`): i mondi di ogni stadio sono gli stessi della matrice
+  intera (`first_world` nel lotto). Su 43 stati nuovi la ricerca passa da 0,62 a 0,32 s (51%; la
+  stima dalle sole decisioni della rete era 43%, la differenza è probabilmente il costo fisso di
+  tre lotti invece di uno). La scelta è quella di C1 pieno in 43 casi su 43, e in tutti è quella
+  della regola analizzata applicata alla matrice intera.
+- Insieme (prodotto dei due rapporti): circa 0,4 del costo di prima, quindi C1 a circa 0,5 s per
+  decisione con un processo solo invece di 1,3 s.
+
+**Stato.** Fatto. La forza al tavolo non l'ho rimisurata: con la stessa scelta in 917 ricerche su
+920 (stima) e 43 su 43 (dal vivo) è in pratica lo stesso giocatore. La scala nuova userà come
+Esperto C1 con `prune_z=2`.
 
 ## D12. Correggere il calendario dei tavoli misti
 
