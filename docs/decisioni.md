@@ -318,3 +318,34 @@ e Vagabond −155.
 
 **Stato.** Deciso da Pietro con D8, prima dei risultati della scala nuova: il criterio si giudica
 sull'Elo con l'effetto fazione; il BT resta riportato accanto.
+
+## D17. Verificare la causa dello scarto contro 3 TuberAi Hard
+
+09/12/2026 · `T4.5`, dopo la chiusura · chiesta da Pietro ("valutiamo c1 contro tuber"), protocollo
+di Claude
+
+**Contesto.** Alla chiusura di `T4.5` la causa dello scarto Esperto − rete era solo probabile (D8):
+C1 simula gli avversari con la rete, mentre ai tavoli misti gli avversari sono in gran parte
+diversi. L'unico dato a favore era che contro 3 copie della rete C1 batte B di 11,7 punti (D5).
+
+**Decisione e motivo.** Misurare nel motore rete, C1 e B contro 3 `TuberAi Hard` sulle stesse 288
+partite (Autunno, seed `380000`, calendario corretto di D12, 72 partite per fazione). C1 è
+l'Esperto della scala (`prune_z=2`); B usa lo stesso margine `0,02`, quindi le due ricerche
+differiscono per chi gioca gli avversari nei rollout, oltre ai mondi a stadi che in D11 non
+cambiavano la scelta. Previsione detta prima dei risultati: se la causa è il modello degli
+avversari, qui C1 non batte B, perché nei rollout di B gli avversari li gioca proprio `TuberAi
+Hard`. È un incrocio con D5, non una misura dello scarto ai tavoli misti.
+
+**Esito.** Tavoli identici nei tre run e nessuna partita troncata (`e3_rete`, `e3_C1_stadi`,
+`e3_B_d1_m002` in `checkpoints/levels_t45/runs/`): rete 61,8% [56,1, 67,2], C1 70,5% [65,0, 75,5],
+B 86,5% [82,0, 89,9]. Appaiati: C1 − rete +8,7 punti (z 2,5), B − rete +24,7 (z 7,7), C1 − B −16,0
+(z −5,3; vince solo C1 in 18 partite, solo B in 64). B fa meglio di C1 con tutte le fazioni, di più
+con Eyrie (−25,0 punti per C1, z −3,9) e Alliance (−22,2, z −3,5); con l'Alliance C1 sta anche
+sotto la rete (−11,1, z −1,7). La previsione regge: contro TuberAi vince B, contro copie della rete
+vince C1 (D5). Ogni ricerca rende di più quando nei rollout simula gli avversari che ha al tavolo:
+qui il guadagno di C1 sulla rete è circa un terzo di quello di B. Il meccanismo indicato in D8 è
+quindi verificato, ma quanto pesi ai tavoli misti non è misurato. Nell'Elo con effetto fazione,
+con un fit per run e la media delle tre TuberAi come ancora (quindi solo indicativo), C1 − rete
+vale circa +49 contro TuberAi: lo scarto dei tavoli misti (+84) cade fra questo valore e quello
+contro copie della rete (+154), come ci si aspetta se conta il modello degli avversari. Costo per
+partita con un processo: C1 ~160 s, B ~35 s.

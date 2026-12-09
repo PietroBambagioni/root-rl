@@ -88,7 +88,9 @@ margine `0,10` (`crn_z=0.0`).
   appaiate): rete 28,9%, B 33,6%, **C1 45,3%**. Le mosse forzate applicate dal motore e i mondi a
   stadi (`prune_z=2`: tutte le candidate con 8 mondi, poi 16 e 32 solo quelle che possono ancora
   superare il margine) lo portano da 1,3 a ~0,5 s per decisione con un processo, con la stessa
-  scelta in 43 stati su 43. Non è stato misurato dal vivo.
+  scelta in 43 stati su 43. Non è stato misurato dal vivo. Contro 3 `TuberAi Hard` (288 partite
+  appaiate, D17) vince il 70,5%, contro l'86,5% di B con lo stesso margine: con avversari tipo
+  TuberAi B resta la ricerca migliore.
 - **Provati e scartati**: la rete fino a fine partita (D4), IS-MCTS (D6, poi rimosso: D13), C1 con
   64 mondi e margine `0,01` (D9, D10: nessun guadagno ai tavoli misti).
 
@@ -108,9 +110,12 @@ partite su Autunno, seed `370000`, checkpoint di `checkpoints/t44_v2_h192_4maps_
 Intermedio − Base +308 [+230, +437] ed Esperto − Intermedio +303 [+261, +353]: i 3 livelli a ≥ 200
 ci sono. **Esperto − rete +84 [+49, +119]**, sotto i 150 del criterio anche al limite superiore;
 nei 432 tavoli con entrambi vince 242 volte l'Esperto e 145 la rete. `T4.5` è chiuso con questo
-scarto annotato (D8, decisione di Pietro). Causa probabile, non verificata con un test diretto: C1
-simula gli avversari con la rete, mentre ai tavoli misti almeno due avversari su tre sono più deboli
-e giocano in modo diverso; contro 3 copie della rete lo stesso confronto vale +154.
+scarto annotato (D8, decisione di Pietro). Causa probabile: C1 simula gli avversari con la rete,
+mentre ai tavoli misti almeno due avversari su tre sono più deboli e giocano in modo diverso;
+contro 3 copie della rete lo stesso confronto vale +154. Il meccanismo è verificato dopo la
+chiusura (D17): contro 3 `TuberAi Hard` vince B, che nei rollout simula TuberAi (86,5% contro
+70,5% di C1, z −5,3), contro 3 copie della rete vince C1 (D5). Quanto pesi ai tavoli misti non è
+misurato.
 
 ### Benchmark contro le IA del gioco (384 partite, Autunno, semi casuali)
 
@@ -217,7 +222,7 @@ e giocano in modo diverso; contro 3 copie della rete lo stesso confronto vale +1
 4. **Nuove fazioni (`T3.9–T3.12`)** o **Visione (`T5.1–T5.3`)**.
    - `PolicyV2` (4 canali d'arco + pooling mascherato + FiLM) è già pronta ad accogliere le prossime fazioni e mappe.
 5. **Modello degli avversari nella ricerca (scarto di `T4.5`).**
-   - C1 simula gli avversari con la rete: ai tavoli misti, con avversari più deboli e diversi, l'Esperto supera la rete di +84 Elo invece dei 150 del criterio (D8). Non c'è un task in `PLAN.md`; il bersaglio naturale sono gli avversari della partita reale (M6).
+   - C1 simula gli avversari con la rete: ai tavoli misti, con avversari più deboli e diversi, l'Esperto supera la rete di +84 Elo invece dei 150 del criterio (D8). Dopo la chiusura il meccanismo è verificato (D17): ciascuna ricerca rende quando nei rollout simula gli avversari che ha al tavolo. Non c'è un task in `PLAN.md`; il bersaglio naturale sono gli avversari della partita reale (M6).
 
 ## Dove sono le cose
 
