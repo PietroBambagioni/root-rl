@@ -262,20 +262,6 @@ impl Slot {
     }
 }
 
-/// Le `TuberAi` di uno slot, seminate come quelle del rollout `rollout` di [`rollout_matrix`].
-fn slot_ais(cfg: &BatchConfig, viewer: usize, n: usize, rollout: usize) -> Vec<TuberAi> {
-    (0..n)
-        .map(|p| {
-            let d = if p == viewer {
-                cfg.viewer_difficulty.unwrap_or(cfg.difficulty)
-            } else {
-                cfg.difficulty
-            };
-            TuberAi::new(d, rollout_ai_seed(cfg.seed, rollout, p))
-        })
-        .collect()
-}
-
 /// Rollout determinizzati in cui le decisioni di chi decide (e, con `caller_opponents`, anche
 /// quelle degli avversari) le prende il chiamante (la rete, in Python), PLAN T4.5. Gli slot sono `rollouts × candidates` (indice `rollout · candidates +
 /// candidata`), con gli stessi mondi, seed e IA avversarie di [`rollout_matrix`]: guidando il
@@ -307,7 +293,16 @@ impl RolloutBatch {
                     .decode_action(index)
                     .ok_or_else(|| format!("azione {index} non legale"))?;
                 g.apply(action).map_err(|e| format!("{e:?}"))?;
-                let ais = slot_ais(&cfg, viewer, n, i);
+                let ais = (0..n)
+                    .map(|p| {
+                        let d = if p == viewer {
+                            cfg.viewer_difficulty.unwrap_or(cfg.difficulty)
+                        } else {
+                            cfg.difficulty
+                        };
+                        TuberAi::new(d, rollout_ai_seed(cfg.seed, i, p))
+                    })
+                    .collect();
                 let turn = turn_index(&g);
                 slots.push(Slot {
                     viewer_turns: viewer_turn_starts(root_turn, turn, viewer as u64, n as u64),
@@ -322,49 +317,6 @@ impl RolloutBatch {
         Ok(Self {
             viewer,
             candidates: candidates.len(),
-            cfg,
-            slots,
-        })
-    }
-
-    /// Slot da stati già pronti (T4.5, opzione C: le foglie di fine turno dell'albero di ricerca),
-    /// discendenti di `root`: uno slot per stato, profondità contata dal turno di `root`, `TuberAi`
-    /// dello slot `k` seminate come il rollout `k` di [`rollout_matrix`]. `cfg.rollouts` non conta.
-    pub fn from_states(
-        root: &GameState,
-        states: Vec<GameState>,
-        cfg: BatchConfig,
-    ) -> Result<Self, String> {
-        let Pending::Decision { player: viewer, .. } = root.pending() else {
-            return Err("nessuna decisione in attesa".into());
-        };
-        let viewer = *viewer;
-        if states.is_empty() {
-            return Err("serve almeno uno stato".into());
-        }
-        let n = root.num_players();
-        let root_turn = turn_index(root);
-        let slots = states
-            .into_iter()
-            .enumerate()
-            .map(|(k, g)| {
-                let turn = turn_index(&g);
-                if turn < root_turn {
-                    return Err(format!("lo stato {k} viene prima della radice"));
-                }
-                Ok(Slot {
-                    viewer_turns: viewer_turn_starts(root_turn, turn, viewer as u64, n as u64),
-                    ais: slot_ais(&cfg, viewer, n, k),
-                    g,
-                    steps: 0,
-                    turn_index: turn,
-                    status: SlotStatus::Running,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        Ok(Self {
-            viewer,
-            candidates: 1,
             cfg,
             slots,
         })

@@ -162,21 +162,6 @@ impl Game {
         self.g.turn()
     }
 
-    /// Giocatore di turno (anche quando decide un altro, es. chi si difende in battaglia).
-    #[getter]
-    fn current_player(&self) -> usize {
-        self.g.current_player()
-    }
-
-    /// Un mondo compatibile con quello che sa `viewer` (Law 1.2.1): mani altrui, mazzo ed esiti
-    /// casuali futuri ricampionati con `seed` (`GameState::determinize`).
-    fn determinize(&self, viewer: usize, seed: u64) -> PyResult<Self> {
-        self.check_player(viewer)?;
-        Ok(Self {
-            g: self.g.determinize(viewer, seed),
-        })
-    }
-
     fn vp(&self, player: usize) -> PyResult<u32> {
         self.check_player(player)?;
         Ok(self.g.vp(player))
@@ -344,16 +329,16 @@ impl Game {
         depth: Option<u32>,
         caller_opponents: bool,
     ) -> PyResult<RolloutBatch> {
-        let cfg = batch_config(
+        let cfg = BatchConfig {
             rollouts,
-            level,
+            difficulty: parse_difficulty(level)?,
+            viewer_difficulty: viewer_level.map(parse_difficulty).transpose()?,
             seed,
-            threads,
             max_steps,
-            viewer_level,
+            threads,
             depth,
             caller_opponents,
-        )?;
+        };
         Ok(RolloutBatch {
             inner: CoreRolloutBatch::new(&self.g, &candidates, cfg)
                 .map_err(PyValueError::new_err)?,
@@ -361,31 +346,8 @@ impl Game {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn batch_config(
-    rollouts: usize,
-    level: &str,
-    seed: u64,
-    threads: usize,
-    max_steps: usize,
-    viewer_level: Option<&str>,
-    depth: Option<u32>,
-    caller_opponents: bool,
-) -> PyResult<BatchConfig> {
-    Ok(BatchConfig {
-        rollouts,
-        difficulty: parse_difficulty(level)?,
-        viewer_difficulty: viewer_level.map(parse_difficulty).transpose()?,
-        seed,
-        max_steps,
-        threads,
-        depth,
-        caller_opponents,
-    })
-}
-
 /// Rollout guidati dall'esterno (T4.5): slot `rollouts × candidates`, indice
-/// `rollout · len(candidates) + candidata` (con `from_games`, uno slot per partita).
+/// `rollout · len(candidates) + candidata`.
 #[pyclass(module = "root_rs")]
 struct RolloutBatch {
     inner: CoreRolloutBatch,
@@ -406,40 +368,6 @@ impl RolloutBatch {
 
 #[pymethods]
 impl RolloutBatch {
-    /// Rollout da partite già pronte, discendenti di `root` che aspetta una nostra decisione (T4.5,
-    /// opzione C: le foglie di fine turno dell'albero): uno slot per partita, profondità contata
-    /// dal turno di `root`.
-    #[staticmethod]
-    #[pyo3(signature = (root, games, level = "hard", seed = 0, threads = 1, max_steps = 5000, viewer_level = None, depth = None, caller_opponents = false))]
-    #[allow(clippy::too_many_arguments)]
-    fn from_games(
-        root: PyRef<'_, Game>,
-        games: Vec<PyRef<'_, Game>>,
-        level: &str,
-        seed: u64,
-        threads: usize,
-        max_steps: usize,
-        viewer_level: Option<&str>,
-        depth: Option<u32>,
-        caller_opponents: bool,
-    ) -> PyResult<Self> {
-        let cfg = batch_config(
-            games.len(),
-            level,
-            seed,
-            threads,
-            max_steps,
-            viewer_level,
-            depth,
-            caller_opponents,
-        )?;
-        let states = games.iter().map(|g| g.g.clone()).collect();
-        Ok(Self {
-            inner: CoreRolloutBatch::from_states(&root.g, states, cfg)
-                .map_err(PyValueError::new_err)?,
-        })
-    }
-
     /// Il seggio di chi decide.
     #[getter]
     fn viewer(&self) -> usize {

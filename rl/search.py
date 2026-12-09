@@ -104,34 +104,12 @@ class NetEvaluator:
         logits, _ = self._forward(games, seat)
         return [int(a) for a in logits.argmax(-1)]
 
-    def evaluate(self, games: list[Any], seat: int) -> tuple[np.ndarray, np.ndarray]:
-        """Logit mascherati e quota di vittoria di `seat` (valore + potenziale dello shaping)."""
+    def win_shares(self, games: list[Any], seat: int) -> np.ndarray:
         from rl.ppo import potential
 
-        logits, value = self._forward(games, seat)
+        _, value = self._forward(games, seat)
         phi = np.array([potential(g, seat, self.shaping) for g in games])
-        return logits.numpy(), win_share(value.numpy().astype(np.float64) + phi, games[0].num_players)
-
-    def win_shares(self, games: list[Any], seat: int) -> np.ndarray:
-        return self.evaluate(games, seat)[1]
-
-
-def drive(batch: Any, net: NetEvaluator) -> None:
-    """Fa avanzare un `RolloutBatch` decidendo con la rete per ogni seggio che aspetta il
-    chiamante, finché ogni slot è una foglia o è finito."""
-    while True:
-        batch.advance()
-        waiting = batch.waiting()
-        if not waiting:
-            return
-        games = [batch.game(s) for s in waiting]
-        deciders = [g.decider for g in games]
-        actions = [0] * len(waiting)
-        for p in sorted(set(deciders)):  # una forward per seggio: ognuno osserva dal suo punto di vista
-            idx = [k for k, d in enumerate(deciders) if d == p]
-            for k, a in zip(idx, net.actions([games[k] for k in idx], p)):
-                actions[k] = a
-        batch.apply(waiting, actions)
+        return win_share(value.numpy().astype(np.float64) + phi, games[0].num_players)
 
 
 def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int, net: NetEvaluator) -> np.ndarray:
@@ -141,7 +119,19 @@ def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int
     batch = game.rollout_batch(cands, cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level,
                                cfg.depth or None, cfg.opponent_policy == "net")
     seat = batch.viewer
-    drive(batch, net)
+    while True:
+        batch.advance()
+        waiting = batch.waiting()
+        if not waiting:
+            break
+        games = [batch.game(s) for s in waiting]
+        deciders = [g.decider for g in games]
+        actions = [0] * len(waiting)
+        for p in sorted(set(deciders)):  # una forward per seggio: ognuno osserva dal suo punto di vista
+            idx = [k for k, d in enumerate(deciders) if d == p]
+            for k, a in zip(idx, net.actions([games[k] for k in idx], p)):
+                actions[k] = a
+        batch.apply(waiting, actions)
     leaves = batch.leaves()
     shares = net.win_shares([batch.game(s) for s in leaves], seat) if leaves else np.zeros(0)
     if leaves and cfg.lam < 1.0:

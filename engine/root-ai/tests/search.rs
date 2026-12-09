@@ -417,32 +417,3 @@ fn with_caller_opponents_the_rollout_still_stops_at_our_next_turn() {
     assert!(!leaves.is_empty() && leaves.iter().all(|s| decider(s) == decider(&g)));
     assert_eq!((values, leaves), run(false));
 }
-
-#[test]
-fn a_batch_from_given_states_matches_one_built_from_a_candidate() {
-    // stessi stati di partenza e stessi seed: `from_states` rifà gli slot di `new` (una candidata)
-    let g = midgame(120);
-    let cand = candidates(&g)[1];
-    let bc = batch_cfg(2, Some(1));
-    let mut built = RolloutBatch::new(&g, &[cand], bc).unwrap();
-    let states: Vec<GameState> = (0..built.len()).map(|s| built.state(s).clone()).collect();
-    let mut given = RolloutBatch::from_states(&g, states, bc).unwrap();
-    assert_eq!((given.viewer(), given.len()), (built.viewer(), built.len()));
-    drive_with_tuber(&mut built, 1);
-    drive_with_tuber(&mut given, 1);
-    assert_eq!(given.values(), built.values());
-    let leaf_states = |b: &RolloutBatch| -> Vec<GameState> {
-        b.leaves().iter().map(|&s| b.state(s).clone()).collect()
-    };
-    assert!(!leaf_states(&given).is_empty());
-    assert_eq!(leaf_states(&given), leaf_states(&built));
-}
-
-#[test]
-fn a_batch_needs_states_that_follow_a_pending_decision() {
-    let g = midgame(120);
-    assert!(RolloutBatch::from_states(&g, vec![], batch_cfg(1, None)).is_err());
-    let later = midgame(200);
-    // la radice deve venire prima degli stati: il conteggio dei turni parte da lì
-    assert!(RolloutBatch::from_states(&later, vec![g.clone()], batch_cfg(1, None)).is_err());
-}
