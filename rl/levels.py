@@ -10,6 +10,9 @@ Law 9.2.8: in Coalizione i vincitori sono due e fra loro non c'è confronto). Se
 vincere al tavolo è proporzionale a 10^(Elo/400) (Plackett–Luce sul solo vincitore), P(vince i |
 vince i oppure j) è esattamente quella di Bradley–Terry: le coppie danno una stima consistente, ma
 non indipendente dentro la stessa partita, quindi gli intervalli sono bootstrap sulle partite.
+Accanto c'è Plackett–Luce sul primo posto con un effetto per fazione (`faction_elo_report`, D16 in
+`docs/decisioni.md`): le fazioni distano fino a ~350 Elo e ignorarle comprime le differenze fra i
+giocatori anche con il calendario bilanciato.
 
 Uso:
   uv run python -m rl.levels --players levels.json --games 384 --workers 6 --out checkpoints/levels_elo.json
@@ -33,7 +36,7 @@ from typing import Any, Callable, Iterator, Sequence
 
 import numpy as np
 
-from rl.elo import fit_elo
+from rl.elo import K, fit_elo
 
 TUBER_LEVELS = ("easy", "medium", "hard")
 PLAYERS = 4
@@ -41,6 +44,8 @@ CHARACTERS = 9  # personaggi del Vagabondo nel motore (Law 9.3.1)
 Policy = Callable[[Any], int]
 # seed (partita e seggio) → policy per quella partita: `TuberAi` e temperatura hanno stato o RNG
 PlayerFactory = Callable[[int], Policy]
+# (giocatori per seggio, fazioni per seggio, seggi vincitori)
+FactionGame = tuple[Sequence[int], Sequence[int], Sequence[int]]
 
 
 @dataclass(frozen=True)
@@ -275,6 +280,91 @@ def elo_report(names: Sequence[str], games: Sequence[tuple[Sequence[int], Sequen
     }
 
 
+# effetti delle fazioni a somma zero: le prime tre hanno un parametro, la quarta l'opposto della somma
+_CONTRAST = np.vstack([np.eye(PLAYERS - 1), -np.ones(PLAYERS - 1)])
+# prior gaussiano largo sui parametri: come il pareggio fittizio di `fit_elo`, rende finito l'Elo di
+# chi non vince mai (anche solo in un ricampionamento bootstrap) senza spostare gli altri
+_PRIOR_ELO = 1000.0
+
+
+def _faction_design(pool: int, games: Sequence[FactionGame], anchor: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per partita e seggio: indicatori del giocatore (senza l'ancora) e della fazione (a somma zero),
+    e il peso del seggio fra i vincitori (1/|W|: in Coalizione i vincitori sono due, Law 9.2.8)."""
+    others = [p for p in range(pool) if p != anchor]
+    x = np.zeros((len(games), PLAYERS, len(others) + PLAYERS - 1))
+    w = np.zeros((len(games), PLAYERS))
+    for g, (players, factions, winners) in enumerate(games):
+        for s, (p, f) in enumerate(zip(players, factions)):
+            if p != anchor:
+                x[g, s, others.index(p)] = 1.0
+            x[g, s, len(others):] = _CONTRAST[f]
+        for s in winners:
+            w[g, s] = 1.0 / len(winners)
+    return x, w
+
+
+def _faction_fit(x: np.ndarray, w: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """Massimo a posteriori (Newton) della verosimiglianza del primo posto; `counts` dice quante volte
+    conta ogni partita (1, oppure i conteggi di un ricampionamento bootstrap)."""
+    precision = 1.0 / (K * _PRIOR_ELO) ** 2
+    cw = counts[:, None] * w
+    total = cw.sum(1)  # 0 nelle partite troncate
+    beta = np.zeros(x.shape[2])
+    for _ in range(100):
+        eta = x @ beta
+        p = np.exp(eta - eta.max(1, keepdims=True))
+        p /= p.sum(1, keepdims=True)
+        xp = np.einsum("gsk,gs->gk", x, p)
+        grad = np.einsum("gsk,gs->k", x, cw) - total @ xp - precision * beta
+        hess = (np.einsum("g,gsk,gs,gsl->kl", total, x, p, x) - np.einsum("g,gk,gl->kl", total, xp, xp)
+                + precision * np.eye(len(beta)))
+        step = np.linalg.solve(hess, grad)
+        step /= max(1.0, float(np.abs(step).max()))  # al massimo ~174 Elo per passo
+        beta += step
+        if np.abs(step).max() < 1e-9:
+            break
+    return beta
+
+
+def _faction_elo(beta: np.ndarray, pool: int, anchor: int) -> tuple[np.ndarray, np.ndarray]:
+    return np.insert(beta[:pool - 1], anchor, 0.0) / K, _CONTRAST @ beta[pool - 1:] / K
+
+
+def faction_elo_from_games(pool: int, games: Sequence[FactionGame], anchor: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Elo dei giocatori (`anchor` a 0) ed effetti delle fazioni (a somma zero) con Plackett–Luce sul
+    primo posto: P(vince il seggio s) ∝ 10^((Elo del giocatore + effetto della fazione)/400)."""
+    x, w = _faction_design(pool, games, anchor)
+    return _faction_elo(_faction_fit(x, w, np.ones(len(games))), pool, anchor)
+
+
+def faction_elo_report(names: Sequence[str], factions: Sequence[str], games: Sequence[FactionGame],
+                       anchor: int = 0, samples: int = 500, seed: int = 0) -> dict[str, Any]:
+    """Come `elo_report` per `faction_elo_from_games`, con l'effetto di ogni fazione e il suo
+    intervallo bootstrap al 95%."""
+    pool, n = len(names), len(games)
+    x, w = _faction_design(pool, games, anchor)
+    elo, fx = _faction_elo(_faction_fit(x, w, np.ones(n)), pool, anchor)
+    rng = np.random.default_rng(seed)
+    boot = [_faction_elo(_faction_fit(x, w, np.bincount(rng.integers(0, n, n), minlength=n).astype(float)),
+                         pool, anchor) for _ in range(samples)]
+    b_elo, b_fx = (np.stack(b) for b in zip(*boot))
+    lo, hi = np.percentile(b_elo, [2.5, 97.5], axis=0)
+    f_lo, f_hi = np.percentile(b_fx, [2.5, 97.5], axis=0)
+    diff = {}
+    for i, j in itertools.combinations(range(pool), 2):
+        d_lo, d_hi = np.percentile(b_elo[:, j] - b_elo[:, i], [2.5, 97.5])
+        diff[f"{names[j]} - {names[i]}"] = [float(elo[j] - elo[i]), float(d_lo), float(d_hi)]
+    return {
+        "anchor": names[anchor],
+        "games": n,
+        "elo": {name: float(e) for name, e in zip(names, elo)},
+        "ci95": {name: [float(a), float(b)] for name, a, b in zip(names, lo, hi)},
+        "diff": diff,
+        "factions": {f: float(e) for f, e in zip(factions, fx)},
+        "factions_ci95": {f: [float(a), float(b)] for f, a, b in zip(factions, f_lo, f_hi)},
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--players", type=Path, required=True, help="JSON: lista di PlayerSpec")
@@ -310,13 +400,17 @@ def main() -> None:
                       f"(con {args.workers} processi), ETA {eta / 60:.1f} min", flush=True)
     records.sort(key=lambda r: r["game"])
     rep = elo_report(names, [(r["players"], r["winners"]) for r in records], anchor, args.bootstrap, args.seed)
+    from rl.ppo import FACTIONS
+
+    frep = faction_elo_report(names, FACTIONS, [(r["players"], r["order"], r["winners"]) for r in records], anchor,
+                              args.bootstrap, args.seed)
     by_player: dict[str, dict[str, float]] = {}
     for k, name in enumerate(names):
         mine = [r for r in records if k in r["players"]]
         won = [r for r in mine if any(r["players"][w] == k for w in r["winners"])]
         by_player[name] = {"games": len(mine), "win_rate": len(won) / max(1, len(mine))}
     out = {"players": [asdict(s) for s in specs], "seed": args.seed, "map": args.map_name,
-           "truncated": sum(r["truncated"] for r in records), "by_player": by_player} | rep
+           "truncated": sum(r["truncated"] for r in records), "by_player": by_player} | rep | {"faction_model": frep}
     args.out.write_text(json.dumps(out, indent=1))
     print(f"{len(records)} partite ({out['truncated']} troncate), ancora {rep['anchor']}")
     for n in sorted(names, key=lambda n: rep["elo"][n]):
@@ -325,6 +419,15 @@ def main() -> None:
               f"vittorie {by_player[n]['win_rate']:.1%} su {by_player[n]['games']}")
     for k, (d, lo, hi) in rep["diff"].items():
         print(f"  {k:40s} {d:+7.1f}  [{lo:+7.1f}, {hi:+7.1f}]")
+    print("Plackett–Luce con effetto fazione:")
+    for n in sorted(names, key=lambda n: frep["elo"][n]):
+        lo, hi = frep["ci95"][n]
+        print(f"  {n:20s} Elo {frep['elo'][n]:+7.1f}  [{lo:+7.1f}, {hi:+7.1f}]")
+    for k, (d, lo, hi) in frep["diff"].items():
+        print(f"  {k:40s} {d:+7.1f}  [{lo:+7.1f}, {hi:+7.1f}]")
+    for f, e in frep["factions"].items():
+        lo, hi = frep["factions_ci95"][f]
+        print(f"  fazione {f:12s} {e:+7.1f}  [{lo:+7.1f}, {hi:+7.1f}]")
     print(f"→ {args.out}")
 
 

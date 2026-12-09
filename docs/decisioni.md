@@ -292,4 +292,13 @@ rafforzato; contro 3 copie della rete +154 invece di +142 con C1.
 l'effetto fazione, e giudicare il criterio su quello. È una correzione del modello di misura, da
 adottare prima di vedere i nuovi numeri e non perché li alza.
 
-**Stato.** In attesa dell'OK di Pietro, insieme alla scala da rifare con il calendario corretto.
+**Esito.** La prima parte è fatta dopo la seconda revisione esterna (ordine D11 → D16 → scala
+nuova): `faction_elo_report` in `rl/levels.py`, Plackett–Luce sul primo posto con un effetto per
+fazione a somma zero. In Coalizione ogni vincitore pesa 1/2 (Law 9.2.8). Il fit è un Newton in
+numpy con un prior gaussiano largo (σ = 1000 Elo) che, come il pareggio fittizio del BT, tiene
+finito l'Elo di chi non vince mai; gli intervalli sono bootstrap sulle partite. La CLI lo salva in
+`faction_model` e lo stampa sotto il BT. Sui dati salvati rifà i numeri del fit precedente entro
+0,3 Elo (+122,2 nella scala con C1, +153,8 contro 3 copie della rete).
+
+**Stato.** Da decidere con D8, prima della scala nuova: se il criterio si giudica sull'Elo con
+l'effetto fazione.

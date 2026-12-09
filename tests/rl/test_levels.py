@@ -15,6 +15,8 @@ from rl.levels import (
     PlayerSpec,
     elo_from_games,
     elo_report,
+    faction_elo_from_games,
+    faction_elo_report,
     load_player,
     pairs_from_winners,
     play_tables,
@@ -101,6 +103,45 @@ def test_elo_recovers_plackett_luce_ratings_with_a_bootstrap_interval() -> None:
         widen = (hi - lo) * (2.576 / 1.96 - 1.0) / 2.0
         assert lo <= rep["elo"][name] <= hi and lo - widen < true < hi + widen
     assert rep["wins"]["c"]["a"] > rep["wins"]["a"]["c"] > 0
+
+
+def _plackett_luce_faction_games(ratings: np.ndarray, effects: np.ndarray, games: int,
+                                 seed: int) -> list[tuple[tuple[int, ...], tuple[int, ...], list[int]]]:
+    """Partite simulate con un effetto per fazione: P(vince il seggio s) ∝ 10^((Elo + effetto) / 400)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for t in schedule(pool=len(ratings), games=games, seed=seed):
+        w = 10 ** ((ratings[list(t.players)] + effects[list(t.order)]) / 400)
+        out.append((t.players, t.order, [int(rng.choice(4, p=w / w.sum()))]))
+    return out
+
+
+def test_faction_elo_recovers_player_ratings_and_faction_effects() -> None:
+    # effetti come quelli misurati (Alleanza circa +130, Vagabondo circa −200), a somma zero
+    truth = np.array([0.0, 150.0, 300.0, 450.0])
+    effects = np.array([40.0, 30.0, 130.0, -200.0])
+    games = _plackett_luce_faction_games(truth, effects, 4000, seed=2)
+    elo, fx = faction_elo_from_games(4, games, anchor=0)
+    assert np.allclose(elo, truth, atol=60) and np.allclose(fx, effects, atol=40)
+    rep = faction_elo_report(["ancora", "a", "b", "c"], FACTIONS, games, anchor=0, samples=100, seed=0)
+    assert rep["elo"]["ancora"] == 0.0 and abs(sum(rep["factions"].values())) < 1e-6
+    for name, true in zip(["a", "b", "c"], truth[1:]):
+        lo, hi = rep["ci95"][name]
+        widen = (hi - lo) * (2.576 / 1.96 - 1.0) / 2.0  # intervallo al 99%, come per Bradley–Terry
+        assert lo <= rep["elo"][name] <= hi and lo - widen < true < hi + widen
+    d, lo, hi = rep["diff"]["c - a"]
+    assert lo <= d <= hi and np.isclose(d, rep["elo"]["c"] - rep["elo"]["a"])
+    assert all(lo <= rep["factions"][f] <= hi for f, (lo, hi) in rep["factions_ci95"].items())
+
+
+def test_faction_elo_counts_a_coalition_as_half_a_win_for_each_winner() -> None:
+    # Law 9.2.8: due Coalizioni vinte dai seggi 0 e 2 valgono quanto una vittoria del seggio 0 e una del
+    # seggio 2; le partite troncate (nessun vincitore) non contano
+    tables = [(t.players, t.order) for t in schedule(pool=5, games=40, seed=3)]
+    coalition = [(p, o, [0, 2]) for p, o in tables for _ in range(2)]
+    alone = [(p, o, [w]) for p, o in tables for w in (0, 2)] + [(tables[0][0], tables[0][1], [])]
+    for a, b in zip(faction_elo_from_games(5, coalition, anchor=1), faction_elo_from_games(5, alone, anchor=1)):
+        assert np.allclose(a, b)
 
 
 def test_player_spec_validation() -> None:
