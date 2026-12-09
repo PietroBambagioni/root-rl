@@ -60,7 +60,8 @@ coppie vincitore–sconfitto, TuberAi Hard a 0, intervalli bootstrap sulle parti
 
 **Esito.** Con B come Esperto, Esperto − rete +67 [+31, +105], molto meno dei +16 punti contro
 TuberAi. Diagnosi: nei rollout di B gli avversari li gioca TuberAi, mentre ai tavoli misti molti
-avversari sono reti. La ricerca simula avversari sbagliati.
+avversari sono reti. La ricerca simula avversari sbagliati. Il calendario dei tavoli aveva un
+difetto che falsa le differenze fra giocatori di questa e delle scale successive: vedi D12.
 
 ## D4. Scartare l'opzione A (la rete gioca fino alla fine)
 
@@ -93,8 +94,7 @@ con `c_puct` da 0,25 a 4 e anche dopo due correzioni (rollout su ogni foglia, qu
 alle alternative). Cause: la politica è quasi deterministica (prior mediano della sua mossa 1,00),
 le alternative ricevono 1–2 visite per lotto e, senza numeri casuali comuni, il valore di
 un'alternativa oscilla di ±0,04, più degli scarti da trovare (0,02–0,05). B quegli scarti li trova
-perché confronta le candidate sugli stessi mondi. Il codice resta in `rl/ismcts.py` con i suoi test;
-il supporto in `rl/levels.py` l'ho tolto perché senza uso era codice morto.
+perché confronta le candidate sugli stessi mondi. Il codice è stato poi rimosso: vedi D13.
 
 ## D7. Intermedio a temperatura 4 invece di 2
 
@@ -121,7 +121,8 @@ valori più alti (C1 contro 3 copie della rete circa +124, B contro 3 TuberAi ci
 visto i risultati svuota il criterio.
 
 **Stato.** Aperta: Pietro decide se chiudere `T4.5` accettando il valore misurato o cambiando
-protocollo.
+protocollo. Prima va rifatta la scala con il calendario corretto (D12), possibilmente con l'Elo
+che tiene conto delle fazioni (D16).
 
 ## D9. Screening notturno di C1 rafforzato
 
@@ -169,6 +170,7 @@ danno la scelta di C1, i mondi 33–64 stimano in modo indipendente il guadagno 
 le varianti si confrontano senza il vantaggio di aver scelto sugli stessi dati.
 
 **Cosa funziona.**
+
 - Mosse forzate: il 28,0% delle decisioni della rete dentro le simulazioni ha una sola azione
   legale. Applicarle nel motore senza chiedere alla rete dà risultati identici e circa il 28% di
   tempo in meno.
@@ -180,15 +182,99 @@ le varianti si confrontano senza il vantaggio di aver scelto sugli stessi dati.
   raccolti, da confermare con i tempi reali.
 
 **Cosa non funziona.**
+
 - Cercare solo quando la rete è incerta: la rete è sicura al 99% o più nel 63% delle ricerche, ma
   da quegli stati viene il 56% del guadagno di C1. È troppo sicura proprio dove la ricerca la
   corregge.
 - 3 candidate invece di 4: costo −14%, guadagno −26% (la quarta candidata è scelta in 17 cambi su
   83).
+- La rete su GPU (MPS) invece che su CPU: con lotti da 128 decisioni o più è 2–4 volte più veloce,
+  ma dentro una ricerca i lotti sono da 20–90 decisioni (meno ancora con i mondi a stadi), dove il
+  vantaggio è al massimo 1,5 volte e con 8 decisioni la GPU è più lenta. Converrebbe solo valutando
+  insieme le ricerche di più partite nello stesso processo, che è un cambio più grande.
 
 **Decisione proposta.** Prima le mosse forzate (motore Rust, con un test che le valutazioni restino
 identiche), poi i mondi a stadi (opzione nuova della ricerca, spenta di default), poi verifica della
 forza contro 3 copie della rete sugli stessi seed.
 
-**Stato.** In attesa dell'OK di Pietro, perché tocca il motore e le opzioni della ricerca. Il
-confronto CPU/GPU per la rete è da fare a macchina libera.
+**Stato.** In attesa dell'OK di Pietro, perché tocca il motore e le opzioni della ricerca.
+
+## D12. Correggere il calendario dei tavoli misti
+
+09/12/2026 · `T4.5` · segnalato da una revisione esterna incollata da Pietro, verificato e
+corretto da Claude · `5b2696b`
+
+**Contesto.** In `schedule()` la fazione `f` andava al giocatore `(f + i) mod 4` della quaterna:
+solo le 4 rotazioni cicliche delle 24 assegnazioni possibili. Ognuno faceva ogni fazione lo stesso
+numero di volte, ma due giocatori della stessa quaterna avevano sempre la stessa distanza di
+fazione. Nei dati: in E2 tre copie identiche della rete chiudono al 21,9%, 23,8% e 15,2%
+(rete_c − rete_b −77 Elo [−147, −15]) perché rete_c fa sempre la fazione che precede quella
+dell'agente; nelle scale rete ed Esperto si incontrano in 4 coppie di fazioni su 12 (con la rete
+Alliance l'Esperto è sempre Vagabond). L'Elo dipendeva dall'ordine dei giocatori nel file.
+
+**Decisione e motivo.** A ogni giro su tutte le quaterne le rotazioni partono da un'altra
+permutazione (una per laterale di S4 rispetto alle rotazioni): in 4 partite ognuno fa ogni fazione
+una volta, in 6 giri ogni quaterna fa tutte le 24 assegnazioni. Un test controlla che ogni coppia
+di giocatori si incontri con tutte le 12 coppie di fazioni lo stesso numero di volte.
+
+**Esito.** I numeri dell'agente contro 3 avversari identici (E1, E2) restano validi: per l'agente
+non conta quale copia siede dove. Le differenze fra giocatori delle scale a tavoli misti (D3, D4,
+D7, D10) vanno rimisurate. Il test che simula partite Plackett–Luce sopra il calendario controlla
+ora il valore vero contro l'intervallo al 99% invece che al 95%: con tre intervalli al 95% falliva
+per caso in circa un seme su sette, e il nuovo calendario ha cambiato le estrazioni.
+
+## D13. Rimuovere IS-MCTS
+
+09/12/2026 · `T4.5` · raccomandato dalla revisione esterna, eseguito da Claude · `876207d`
+
+**Contesto.** `rl/ismcts.py` non cambiava mai la mossa della rete (D6) e non lo usava niente. La
+revisione mostra anche perché, coi numeri: prior 25 a 1 per la mossa della rete, 8 lotti da 32
+simulazioni, perdita virtuale che dimezza il valore di un'alternativa appena visitata, nessun mondo
+in comune fra le alternative.
+
+**Decisione e motivo.** Tolti il modulo, i suoi test e gli strumenti aggiunti solo per lui
+(`RolloutBatch::from_states`, nei binding `Game.determinize`, `Game.current_player`,
+`RolloutBatch.from_games`). Non sono mai arrivati su main. Lasciarli avrebbe suggerito che la
+ricerca ad albero è stata provata e non funziona, mentre questa forma non poteva funzionare. Una
+ripresa dovrebbe confrontare le alternative sugli stessi mondi (per esempio Sequential Halving);
+il codice si recupera da `221d8ef`, `3efd7e8` e `ce4fcea`.
+
+## D14. Mettere l'adiacenza nella chiave della cache di ricerca
+
+09/12/2026 · `T4.5` · segnalato dalla revisione esterna, verificato e corretto da Claude · `197a9a4`
+
+**Contesto.** `state_key` faceva l'impronta di osservazione e maschera. L'osservazione conta i
+sentieri chiusi per radura ma non dice quali, quindi due stati con sentieri diversi (Montagna, o
+mappe diverse nella stessa cache) potevano avere la stessa chiave e ricevere la mossa dell'altro.
+
+**Decisione e motivo.** Anche l'adiacenza entra nell'impronta. Il seed dei rollout viene dalla
+chiave, quindi da qui in poi la ricerca non rifà bit per bit le mosse dei run passati: le
+statistiche sono le stesse.
+
+## D15. Non unificare le forward in `drive`
+
+09/12/2026 · `T4.5` · proposta della revisione esterna, respinta da Claude sui dati
+
+**Contesto.** La revisione indica come collo di bottiglia di C1 la copia degli stati e una forward
+della rete per seggio a ogni passo, invece di una sola.
+
+**Decisione e motivo.** Il profilo di D11 dice altro: copia degli stati 0,7% del tempo,
+osservazioni e codifica 3,8%, la rete 92%, con un tempo proporzionale alle decisioni valutate e un
+costo fisso per chiamata indistinguibile da zero (confrontando C1 a 32 e 64 mondi). Unire le forward
+cambia il numero di chiamate, non quello delle decisioni. I risparmi veri sono quelli di D11.
+
+## D16. Contare l'effetto delle fazioni nell'Elo
+
+09/12/2026 · `T4.5` · proposta di Claude dopo la revisione esterna
+
+**Contesto.** Fra le fazioni ci sono fino a ~350 Elo (Alliance circa +130, Vagabond circa −200). In
+un modello logistico, ignorare un effetto così grande comprime le differenze fra giocatori anche
+quando il calendario lo bilancia. Rifacendo il fit Plackett–Luce sui dati salvati, con un effetto
+per fazione: Esperto − rete +122 invece di +107 nella scala con C1, +87 invece di +77 con C1
+rafforzato; contro 3 copie della rete +154 invece di +142 con C1.
+
+**Decisione proposta.** Nella prossima scala riportare accanto al Bradley–Terry attuale l'Elo con
+l'effetto fazione, e giudicare il criterio su quello. È una correzione del modello di misura, da
+adottare prima di vedere i nuovi numeri e non perché li alza.
+
+**Stato.** In attesa dell'OK di Pietro, insieme alla scala da rifare con il calendario corretto.
