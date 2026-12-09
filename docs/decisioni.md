@@ -112,7 +112,7 @@ metà strada fra Base ed Esperto.
 
 ## D8. Non cambiare protocollo per far passare il criterio
 
-09/12/2026 · `T4.5` · proposta di Claude · `4d637ff`
+09/12/2026 · `T4.5` · proposta di Claude; misura e chiusura decise da Pietro · `4d637ff`
 
 **Contesto.** Nella scala con C1, Esperto − rete +111 [+74, +149]: sotto 150. Altri protocolli danno
 valori più alti (C1 contro 3 copie della rete circa +124, B contro 3 TuberAi circa +143–160).
@@ -126,11 +126,15 @@ dell'intervallo. La prima metà del criterio regge: Intermedio − Base +308 [+2
 Intermedio +303 [+261, +353]. Nei 432 tavoli in cui siedono entrambi vince 242 volte Esperto e 145
 la rete.
 
-**Stato.** Misura decisa da Pietro il 09/12 ("1, Elo con effetto fazione sulla scala nuova"), a
-scala nuova in corso (462 partite su 720, log senza Elo): il criterio si giudica su Esperto − rete
-nell'Elo con effetto fazione (D16) della scala a tavoli misti con il calendario corretto
-(`ladder_c1_stadi`, Esperto = C1 con `prune_z=2`), non sul valore 1 contro 3. Aperto: se chiudere
-`T4.5` annotando lo scarto.
+**Stato.** Chiusa. Misura decisa da Pietro il 09/12 ("1, Elo con effetto fazione sulla scala
+nuova"), a scala nuova in corso (462 partite su 720, log senza Elo): il criterio si giudica su
+Esperto − rete nell'Elo con effetto fazione (D16) della scala a tavoli misti con il calendario
+corretto (`ladder_c1_stadi`, Esperto = C1 con `prune_z=2`), non sul valore 1 contro 3. Visti i
+risultati, Pietro ha chiuso `T4.5` annotando lo scarto ("1, chiudi annotando lo scarto"): il
+criterio resta com'è, e lo scarto con la sua causa probabile è scritto nella riga di `T4.5` in
+`PLAN.md`. Alternativa scartata: tenere aperto il task per dare alla ricerca un altro modello degli
+avversari. È lavoro nuovo, rischierebbe di tarare la ricerca su questa scala di bot, e il suo
+bersaglio vero sono gli avversari della partita reale (M6). Per ora non c'è un task.
 
 ## D9. Screening notturno di C1 rafforzato
 
