@@ -41,16 +41,22 @@ class SearchConfig:
     # solo con "net": chi gioca gli avversari nei rollout, "tuber" = `TuberAi` a `level`, "net" = la
     # rete (azione più probabile) come modello degli avversari
     opponent_policy: str = "tuber"
+    # solo con "net", se > 0: mondi a stadi (D11 in docs/decisioni.md). Le candidate giocano un
+    # quarto dei mondi, poi metà, poi tutti; dopo ogni stadio esce l'alternativa la cui media dello
+    # scarto appaiato con la mossa della rete, più `prune_z` errori standard, non supera `margin`
+    prune_z: float = 0.0
 
     def __post_init__(self) -> None:
         if self.viewer_policy not in ("tuber", "net"):
             raise ValueError(f"viewer_policy sconosciuta: {self.viewer_policy!r} (attese: 'tuber', 'net')")
         if self.opponent_policy not in ("tuber", "net"):
             raise ValueError(f"opponent_policy sconosciuta: {self.opponent_policy!r} (attese: 'tuber', 'net')")
-        if self.depth < 0 or not 0.0 <= self.lam <= 1.0:
-            raise ValueError(f"servono depth >= 0 e 0 <= lam <= 1 (depth={self.depth}, lam={self.lam})")
-        if self.viewer_policy == "tuber" and (self.depth or self.lam != 1.0 or self.opponent_policy != "tuber"):
-            raise ValueError("depth, lam e opponent_policy valgono solo con viewer_policy='net'")
+        if self.depth < 0 or not 0.0 <= self.lam <= 1.0 or self.prune_z < 0.0:
+            raise ValueError("servono depth >= 0, 0 <= lam <= 1 e prune_z >= 0 "
+                             f"(depth={self.depth}, lam={self.lam}, prune_z={self.prune_z})")
+        if self.viewer_policy == "tuber" and (self.depth or self.lam != 1.0 or self.opponent_policy != "tuber"
+                                              or self.prune_z):
+            raise ValueError("depth, lam, opponent_policy e prune_z valgono solo con viewer_policy='net'")
         if self.opponent_policy == "net" and self.lam != 1.0:
             # il rollout della miscela lo giocano le `TuberAi` in tutti i seggi
             raise ValueError("con opponent_policy='net' la foglia è solo il valore della rete (lam=1)")
@@ -112,12 +118,14 @@ class NetEvaluator:
         return win_share(value.numpy().astype(np.float64) + phi, games[0].num_players)
 
 
-def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int, net: NetEvaluator) -> np.ndarray:
+def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int, net: NetEvaluator,
+                       first_world: int = 0, rollouts: int | None = None) -> np.ndarray:
     """Matrice mondi × candidate con la rete nel nostro seggio (`Game.rollout_batch`), e negli
     altri con `opponent_policy="net"`: fino alla fine con `depth=0`, altrimenti fino alle foglie
-    valutate con `λ·V + (1−λ)·rollout`."""
-    batch = game.rollout_batch(cands, cfg.rollouts, cfg.level, seed, cfg.threads, 5000, cfg.viewer_level,
-                               cfg.depth or None, cfg.opponent_policy == "net")
+    valutate con `λ·V + (1−λ)·rollout`. Con `first_world` e `rollouts` le sole righe
+    `first_world..first_world + rollouts` della matrice con tutti i mondi (mondi a stadi)."""
+    batch = game.rollout_batch(cands, cfg.rollouts if rollouts is None else rollouts, cfg.level, seed, cfg.threads,
+                               5000, cfg.viewer_level, cfg.depth or None, cfg.opponent_policy == "net", first_world)
     seat = batch.viewer
     while True:
         batch.advance()
@@ -144,6 +152,27 @@ def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int
     return mat
 
 
+def _staged_choice(game: Any, order: np.ndarray, cfg: SearchConfig, seed: int, net: NetEvaluator) -> int:
+    """Mondi a stadi (`prune_z`, D11 in docs/decisioni.md): le alternative rimaste giocano tutti i
+    mondi, gli stessi della matrice intera, e fra loro sceglie `_choose`."""
+    mat = np.empty((cfg.rollouts, len(order)))
+    active = list(range(1, len(order)))
+    done = 0
+    for stop in sorted({max(1, cfg.rollouts // 4), max(1, cfg.rollouts // 2), cfg.rollouts}):
+        cols = [0, *active]
+        mat[done:stop, cols] = net_rollout_matrix(game, [int(order[c]) for c in cols], cfg, seed, net,
+                                                  first_world=done, rollouts=stop - done)
+        done = stop
+        if stop > 1:  # con un mondo solo non c'è errore standard
+            d = mat[:stop, active] - mat[:stop, :1]
+            bound = d.mean(axis=0) + cfg.prune_z * d.std(axis=0, ddof=1) / np.sqrt(stop)
+            active = [j for j, b in zip(active, bound) if b > cfg.margin]
+        if not active:
+            return int(order[0])
+    cols = [0, *active]
+    return _choose(order[cols], mat[:, cols], cfg)
+
+
 def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int,
                   net: NetEvaluator | None = None) -> int:
     """Fra le `top_k` azioni legali con i logit più alti, quella con la quota di vittoria media
@@ -158,6 +187,8 @@ def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int,
         return int(order[0])
     cands = [int(i) for i in order]
     if net is not None and cfg.viewer_policy == "net":
+        if cfg.prune_z > 0.0:
+            return _staged_choice(game, order, cfg, seed, net)
         return _choose(order, net_rollout_matrix(game, cands, cfg, seed, net), cfg)
     if cfg.crn_z > 0.0 and hasattr(game, "rollout_matrix"):
         mat = np.asarray(

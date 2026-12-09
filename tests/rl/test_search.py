@@ -321,13 +321,18 @@ def test_search_config_rejects_bad_net_settings() -> None:
     with pytest.raises(ValueError):
         SearchConfig(viewer_policy="net", depth=1, lam=0.5, opponent_policy="net")  # miscela λ: TuberAi
     with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="net", prune_z=-1.0)
+    with pytest.raises(ValueError):
+        SearchConfig(viewer_policy="tuber", prune_z=2.0)  # mondi a stadi solo con la rete
+    with pytest.raises(ValueError):
         search_action(_midgame(150), np.zeros(3), SearchConfig(viewer_policy="net"), seed=0)  # serve la rete
 
 
-@pytest.mark.parametrize("depth,lam,opponents", [(0, 1.0, "tuber"), (1, 1.0, "tuber"), (1, 0.5, "tuber"),
-                                                 (1, 1.0, "net")])
-def test_search_with_the_network_in_our_seat_is_legal_and_deterministic(tmp_path: Path, depth: int,
-                                                                         lam: float, opponents: str) -> None:
+@pytest.mark.parametrize("depth,lam,opponents,prune_z", [(0, 1.0, "tuber", 0.0), (1, 1.0, "tuber", 0.0),
+                                                         (1, 0.5, "tuber", 0.0), (1, 1.0, "net", 0.0),
+                                                         (1, 1.0, "net", 2.0)])
+def test_search_with_the_network_in_our_seat_is_legal_and_deterministic(tmp_path: Path, depth: int, lam: float,
+                                                                         opponents: str, prune_z: float) -> None:
     from dataclasses import asdict
 
     import torch
@@ -338,8 +343,55 @@ def test_search_with_the_network_in_our_seat_is_legal_and_deterministic(tmp_path
     cfg = Config(envs=1, hidden=16, factions=",".join(FACTIONS), random_suits=True)
     model = make_model(SelfPlay(cfg).games[0], cfg)
     torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": 0}, tmp_path / "net.pt")
-    search = SearchConfig(rollouts=2, top_k=2, viewer_policy="net", depth=depth, lam=lam, opponent_policy=opponents)
+    search = SearchConfig(rollouts=2, top_k=2, viewer_policy="net", depth=depth, lam=lam, opponent_policy=opponents,
+                          prune_z=prune_z)
     g = _midgame(150)
     action = make_search_policy_fn(tmp_path / "net.pt", search, threads=1)(g)
     assert g.action_mask()[action]
     assert make_search_policy_fn(tmp_path / "net.pt", search, threads=1)(g.clone()) == action
+
+
+def test_staged_worlds_drop_the_alternatives_that_cannot_beat_the_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    # mondi a stadi (D11 in docs/decisioni.md): 8 → 16 → 32 mondi; dopo ogni stadio esce
+    # l'alternativa con media + 2·errore standard dello scarto appaiato con la mossa della rete <= margine
+    from rl import search
+
+    order = [1, 3, 2, 0]  # ordine della rete: colonna j della matrice = azione order[j]
+    logits = np.array([0.0, 3.0, 1.0, 2.0])
+    swing = np.r_[np.tile([0.5, -0.5], 4), np.full(8, -0.5), np.zeros(16)]  # alla pari su 8 mondi, sotto su 16
+    mat = np.column_stack([np.full(32, 0.5), np.full(32, 0.1), np.full(32, 0.9), 0.5 + swing])
+    calls: list[tuple[list[int], int, int | None]] = []
+
+    def fake(_game: Any, cands: list[int], cfg: SearchConfig, *_: Any, first_world: int = 0,
+             rollouts: int | None = None) -> np.ndarray:
+        calls.append((cands, first_world, rollouts))
+        n = cfg.rollouts if rollouts is None else rollouts
+        return mat[first_world:first_world + n][:, [order.index(c) for c in cands]]
+
+    monkeypatch.setattr(search, "net_rollout_matrix", fake)
+    cfg = SearchConfig(rollouts=32, top_k=4, viewer_policy="net", margin=0.02, prune_z=2.0)
+    game = FakeGame([1, 1, 1, 1], {})
+    assert search_action(game, logits, cfg, seed=0, net=object()) == 2
+    assert calls == [([1, 3, 2, 0], 0, 8), ([1, 2, 0], 8, 8), ([1, 2], 16, 16)]
+    # se escono tutte le alternative resta la mossa della rete, senza giocare i mondi restanti
+    mat[:, 2] = 0.1
+    calls.clear()
+    assert search_action(game, logits, cfg, seed=0, net=object()) == 1
+    assert calls == [([1, 3, 2, 0], 0, 8), ([1, 0], 8, 8)]
+
+
+def test_net_rollout_matrix_from_a_later_world_repeats_those_rows_of_the_full_matrix() -> None:
+    import torch
+
+    from rl.ppo import Config, SelfPlay, make_model
+    from rl.search import NetEvaluator, net_rollout_matrix
+
+    torch.manual_seed(0)
+    cfg = Config(envs=1, hidden=16, factions=",".join(FACTIONS), random_suits=True)
+    net = NetEvaluator(make_model(SelfPlay(cfg).games[0], cfg).eval(), cfg.shaping)
+    search = SearchConfig(rollouts=6, top_k=3, viewer_policy="net", depth=1, opponent_policy="net")
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:3]
+    full = net_rollout_matrix(g, cands, search, 7, net)
+    part = net_rollout_matrix(g, cands[1:], search, 7, net, first_world=4, rollouts=2)
+    np.testing.assert_allclose(part, full[4:, 1:], rtol=0.0, atol=1e-6)
