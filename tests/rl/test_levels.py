@@ -1,6 +1,8 @@
 """Livelli di forza ed Elo a tavoli misti da 4 (PLAN T4.5, `rl/levels.py`)."""
 from __future__ import annotations
 
+import itertools
+import math
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -48,6 +50,21 @@ def test_with_four_players_factions_and_vagabond_characters_are_balanced() -> No
     assert schedule(pool=4, games=36, seed=10) == tables
 
 
+def test_every_two_players_meet_with_every_pair_of_factions() -> None:
+    # con le sole rotazioni cicliche due giocatori della stessa quaterna avevano sempre la stessa
+    # distanza di fazione (4 coppie ordinate su 12): l'Elo dipendeva dall'ordine del pool
+    for pool, games in ((4, 24), (5, 120)):
+        seen: Counter[tuple[int, int, int, int]] = Counter()
+        for t in schedule(pool=pool, games=games, seed=3):
+            faction = {player: t.order[seat] for seat, player in enumerate(t.players)}
+            for a, b in itertools.permutations(t.players, 2):
+                seen[a, b, faction[a], faction[b]] += 1
+        pairs = {(a, b) for a, b, _, _ in seen}
+        assert len(pairs) == pool * (pool - 1) and len(seen) == 12 * len(pairs)  # 12 coppie di fazioni
+        # ogni quaterna fa le 24 assegnazioni: 2 per coppia di fazioni, in ogni quaterna con a e b
+        assert set(seen.values()) == {2 * math.comb(pool - 2, 2)}
+
+
 def test_with_more_than_four_players_every_foursome_plays_every_faction() -> None:
     tables = schedule(pool=5, games=40, seed=0)
     seen: Counter[tuple[tuple[int, ...], int, int]] = Counter()
@@ -79,7 +96,10 @@ def test_elo_recovers_plackett_luce_ratings_with_a_bootstrap_interval() -> None:
     assert rep["elo"]["ancora"] == 0.0
     for name, true in zip(["a", "b", "c"], truth[1:]):
         lo, hi = rep["ci95"][name]
-        assert lo <= rep["elo"][name] <= hi and lo < true < hi
+        # tre intervalli al 95% ne mancano uno per caso in circa un seme su sette: il valore vero
+        # deve stare nell'intervallo al 99% (stessa forma, ampiezza × 2,576 / 1,96)
+        widen = (hi - lo) * (2.576 / 1.96 - 1.0) / 2.0
+        assert lo <= rep["elo"][name] <= hi and lo - widen < true < hi + widen
     assert rep["wins"]["c"]["a"] > rep["wins"]["a"]["c"] > 0
 
 

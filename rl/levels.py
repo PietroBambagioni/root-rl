@@ -117,24 +117,34 @@ class Table:
     character: int  # personaggio assegnato al Vagabondo
 
 
+# una permutazione per laterale di S4 rispetto alle rotazioni: con le 4 rotazioni di ognuna si
+# ottengono tutte le 24 assegnazioni fazione → giocatore della quaterna
+_COSETS = [p for p in itertools.permutations(range(PLAYERS)) if p[0] == 0]
+
+
 def schedule(pool: int, games: int, seed: int) -> list[Table]:
-    """Le quaterne del pool a turno, 4 partite per volta: nella partita `i` la fazione `f` va al
-    giocatore `(f + i) mod 4` della quaterna. Il personaggio del Vagabondo cambia a ogni giro di
-    tutte le quaterne, quindi ogni giocatore fa il Vagabondo con ogni personaggio lo stesso numero
-    di volte; l'ordine di turno è casuale (Law 5.1.1)."""
+    """Le quaterne del pool a turno, 4 partite per volta: al giro `r` (un passaggio su tutte le
+    quaterne) nella partita `i` la fazione `f` va al giocatore `σ_r((f + i) mod 4)` della quaterna,
+    con `σ_r` che cambia a ogni giro. In 4 partite ognuno fa ogni fazione una volta; in 6 giri ogni
+    quaterna fa tutte le 24 assegnazioni, quindi due giocatori si incontrano con ogni coppia di
+    fazioni lo stesso numero di volte (con le sole rotazioni la loro distanza di fazione era fissa).
+    Il personaggio del Vagabondo cambia a ogni giro, quindi ogni giocatore fa il Vagabondo con ogni
+    personaggio lo stesso numero di volte; l'ordine di turno è casuale (Law 5.1.1)."""
     quads = list(itertools.combinations(range(pool), PLAYERS))
     if not quads:
         raise ValueError(f"servono almeno {PLAYERS} giocatori, non {pool}")
     tables = []
     for i in range(games):
         quad = quads[(i // PLAYERS) % len(quads)]
+        round_ = i // (PLAYERS * len(quads))
+        sigma = _COSETS[round_ % len(_COSETS)]
         order = tuple(int(f) for f in np.random.default_rng([seed, i]).permutation(PLAYERS))
         tables.append(Table(
             game=i,
             seed=seed + i,
-            players=tuple(quad[(f + i) % PLAYERS] for f in order),
+            players=tuple(quad[sigma[(f + i) % PLAYERS]] for f in order),
             order=order,
-            character=(i // (PLAYERS * len(quads))) % CHARACTERS,
+            character=round_ % CHARACTERS,
         ))
     return tables
 
