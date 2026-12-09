@@ -176,11 +176,12 @@ def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int,
 CACHE_SIZE = 4096
 
 
-def state_key(seat: int, obs: tuple[np.ndarray, np.ndarray], mask: np.ndarray) -> bytes:
-    """Impronta di quello che vede `seat` (osservazione Markoviana di T3.7 più maschera)."""
+def state_key(seat: int, obs: tuple[np.ndarray, np.ndarray], mask: np.ndarray, adjacency: np.ndarray) -> bytes:
+    """Impronta di quello che vede `seat` (osservazione Markoviana di T3.7, maschera e adiacenza:
+    l'osservazione conta i sentieri chiusi per radura ma non dice quali)."""
     nodes, glob = obs
     h = hashlib.blake2b(digest_size=16)
-    for part in (np.int64(seat), nodes, glob, mask):
+    for part in (np.int64(seat), nodes, glob, mask, adjacency):
         h.update(np.ascontiguousarray(part).tobytes())
     return h.digest()
 
@@ -205,10 +206,10 @@ def make_search_policy_fn(checkpoint_path: Path, cfg: SearchConfig, threads: int
     def act(game: Any) -> int:
         seat = game.decider
         assert seat is not None
-        obs, mask = game.observe(seat), game.action_mask()
-        key = state_key(seat, obs, mask)
+        obs, mask, adjacency = game.observe(seat), game.action_mask(), game.adjacency()
+        key = state_key(seat, obs, mask, adjacency)
         if key not in cache:
-            logits, _ = model(*tensors([obs], [mask], [game.adjacency()]))
+            logits, _ = model(*tensors([obs], [mask], [adjacency]))
             seed = cfg.seed ^ int.from_bytes(key[:8], "little")
             if len(cache) >= CACHE_SIZE:
                 cache.clear()

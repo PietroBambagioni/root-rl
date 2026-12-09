@@ -123,6 +123,20 @@ def test_search_policy_is_a_function_of_the_state_and_caches_it(tmp_path: Path) 
     assert make_search_policy_fn(tmp_path / "net.pt", search, threads=1)(game.game.clone()) == action
 
 
+def test_state_key_depends_on_the_paths_between_clearings() -> None:
+    # l'osservazione conta i sentieri chiusi per radura ma non dice quali: senza l'adiacenza due
+    # stati con sentieri diversi (Montagna, mappe diverse nella stessa cache) avrebbero la stessa chiave
+    from rl.search import state_key
+
+    g = _midgame(40)
+    seat = g.decider
+    obs, mask, adj = g.observe(seat), g.action_mask(), g.adjacency()
+    other = adj.copy()
+    other.flat[1] = 1.0 - other.flat[1]
+    assert state_key(seat, obs, mask, adj) == state_key(seat, obs, mask, adj.copy())
+    assert state_key(seat, obs, mask, adj) != state_key(seat, obs, mask, other)
+
+
 def test_rollout_values_reject_illegal_candidates_and_bad_levels() -> None:
     g = _midgame(10)
     illegal = int(np.flatnonzero(g.action_mask() == 0)[0])
