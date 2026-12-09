@@ -167,6 +167,9 @@ pub struct BatchConfig {
     /// Anche le decisioni degli avversari le prende il chiamante (es. la rete come modello degli
     /// avversari) invece delle loro `TuberAi`, che giocano solo in `playout_leaves`.
     pub caller_opponents: bool,
+    /// Indice del primo mondo: il lotto gioca i mondi `first_world..first_world + rollouts`, gli
+    /// stessi del lotto intero (mondi a stadi, D11 in `docs/decisioni.md`).
+    pub first_world: usize,
 }
 
 /// Stato di uno slot (un mondo × una candidata) di [`RolloutBatch`].
@@ -213,6 +216,18 @@ impl Slot {
         self.turn_index = new;
     }
 
+    /// Con una sola azione legale il chiamante non ha scelta (la rete prenderebbe quella): la
+    /// applica e restituisce `true`. Il 28% delle decisioni della rete nei rollout di C1 (D11).
+    fn apply_forced(&mut self, viewer: usize) -> Result<bool, String> {
+        let legal = self.g.legal_actions();
+        let [action] = legal.as_slice() else {
+            return Ok(false);
+        };
+        self.g.apply(*action).map_err(|e| format!("{e:?}"))?;
+        self.after_transition(viewer);
+        Ok(true)
+    }
+
     /// Avanza fino alla prossima decisione di un seggio guidato dal chiamante (o alla fine). Con
     /// `viewer_by_ai` tutti i seggi li giocano le loro `TuberAi` e si arriva sempre alla fine.
     fn run(&mut self, viewer: usize, cfg: &BatchConfig, viewer_by_ai: bool) -> Result<(), String> {
@@ -239,14 +254,17 @@ impl Slot {
                     self.after_transition(viewer);
                 }
                 Pending::Decision { player, .. } if *player == viewer && !viewer_by_ai => {
-                    self.status = if cfg.depth.is_some_and(|d| self.viewer_turns >= d) {
-                        SlotStatus::Leaf
-                    } else {
-                        SlotStatus::Waiting
-                    };
+                    // prima la foglia: anche una decisione forzata alla profondità è la foglia
+                    if cfg.depth.is_some_and(|d| self.viewer_turns >= d) {
+                        self.status = SlotStatus::Leaf;
+                    } else if !self.apply_forced(viewer)? {
+                        self.status = SlotStatus::Waiting;
+                    }
                 }
                 Pending::Decision { .. } if cfg.caller_opponents && !viewer_by_ai => {
-                    self.status = SlotStatus::Waiting;
+                    if !self.apply_forced(viewer)? {
+                        self.status = SlotStatus::Waiting;
+                    }
                 }
                 Pending::Decision { player, .. } => {
                     let player = *player;
@@ -285,7 +303,7 @@ impl RolloutBatch {
         let n = state.num_players();
         let root_turn = turn_index(state);
         let mut slots = Vec::with_capacity(cfg.rollouts * candidates.len());
-        for i in 0..cfg.rollouts {
+        for i in cfg.first_world..cfg.first_world + cfg.rollouts {
             let world = state.determinize(viewer, mix(cfg.seed, i as u64));
             for &index in candidates {
                 let mut g = world.clone();

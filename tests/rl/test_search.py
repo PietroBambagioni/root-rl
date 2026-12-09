@@ -274,6 +274,29 @@ def test_rollout_batch_with_caller_opponents_matches_rollout_matrix() -> None:
     assert batch.values() == g.rollout_matrix(cands, 4, "hard", 9, 2)
 
 
+def test_rollout_batch_from_a_later_world_repeats_those_rows_of_the_full_batch() -> None:
+    # mondi a stadi (D11 in docs/decisioni.md): il lotto dei mondi 4..6 rigioca quelle righe del
+    # lotto intero; le decisioni con una sola azione legale le applica il lotto, non il chiamante
+    g = _midgame(150)
+    cands = [int(i) for i in np.flatnonzero(g.action_mask())][:3]
+
+    def drive(batch: Any, n_cands: int, first_world: int) -> list[list[float | None]]:
+        ais = [[root_rs.TuberAi("hard", root_rs.rollout_ai_seed(9, first_world + s // n_cands, p))
+                for p in range(4)] for s in range(len(batch))]
+        while True:
+            batch.advance()
+            waiting = batch.waiting()
+            if not waiting:
+                return batch.values()
+            games = [batch.game(s) for s in waiting]
+            assert all(np.count_nonzero(gm.action_mask()) >= 2 for gm in games)
+            batch.apply(waiting, [ais[s][gm.decider].choose_action(gm) for s, gm in zip(waiting, games)])
+
+    full = drive(g.rollout_batch(cands, 6, "hard", 9, 2, 5000, None, None, True), 3, 0)
+    part = drive(g.rollout_batch(cands[1:], 2, "hard", 9, 2, 5000, None, None, True, first_world=4), 2, 4)
+    assert part == [row[1:] for row in full[4:6]]
+
+
 def test_win_share_from_the_value_head() -> None:
     # G = +1 al vincitore, −1/(N−1) agli sconfitti: E[G] = V + Φ → p = ((N−1)·E[G] + 1)/N
     from rl.search import win_share

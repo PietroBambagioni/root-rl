@@ -149,6 +149,7 @@ fn batch_cfg(threads: usize, depth: Option<u32>) -> BatchConfig {
         threads,
         depth,
         caller_opponents: false,
+        first_world: 0,
     }
 }
 
@@ -347,27 +348,87 @@ fn drive_every_seat_with_tuber(
     candidates: usize,
     players: usize,
 ) -> bool {
+    drive_every_seat_from_world(batch, candidates, players, 0).0
+}
+
+/// Come `drive_every_seat_with_tuber` per un lotto che parte dal mondo `first_world`; restituisce
+/// anche quante decisioni aspettavano con una sola azione legale.
+fn drive_every_seat_from_world(
+    batch: &mut RolloutBatch,
+    candidates: usize,
+    players: usize,
+    first_world: usize,
+) -> (bool, usize) {
     let mut ais: Vec<Vec<TuberAi>> = (0..batch.len())
         .map(|slot| {
             (0..players)
-                .map(|p| TuberAi::new(AiDifficulty::Hard, rollout_ai_seed(5, slot / candidates, p)))
+                .map(|p| {
+                    let world = first_world + slot / candidates;
+                    TuberAi::new(AiDifficulty::Hard, rollout_ai_seed(5, world, p))
+                })
                 .collect()
         })
         .collect();
-    let mut opponent = false;
+    let (mut opponent, mut forced) = (false, 0);
     loop {
         batch.advance().unwrap();
         let waiting = batch.waiting();
         if waiting.is_empty() {
-            return opponent;
+            return (opponent, forced);
         }
         for slot in waiting {
             let p = decider(batch.state(slot));
             opponent |= p != batch.viewer();
+            forced += usize::from(batch.state(slot).legal_actions().len() == 1);
             let index = ais[slot][p].choose_action_index(batch.state(slot)).unwrap();
             batch.apply(slot, index).unwrap();
         }
     }
+}
+
+#[test]
+fn forced_decisions_are_applied_without_asking_the_caller() {
+    // con una sola azione legale il chiamante non ha scelta: il lotto la applica da sé e i rollout
+    // restano quelli di `rollout_matrix` (D11 in docs/decisioni.md)
+    let g = midgame(120);
+    let cands = candidates(&g);
+    let bc = BatchConfig {
+        caller_opponents: true,
+        ..batch_cfg(2, None)
+    };
+    let mut batch = RolloutBatch::new(&g, &cands, bc).unwrap();
+    let (_, forced) = drive_every_seat_from_world(&mut batch, cands.len(), g.num_players(), 0);
+    assert_eq!(forced, 0);
+    assert_eq!(
+        finished(&batch),
+        rollout_matrix(&g, &cands, cfg(2)).unwrap()
+    );
+}
+
+#[test]
+fn a_batch_from_a_later_world_repeats_those_rows_of_the_full_batch() {
+    // mondi a stadi (D11): un lotto che parte dal mondo 5, anche con meno candidate, rifà i mondi
+    // 5.. del lotto intero
+    let g = midgame(120);
+    let cands = candidates(&g);
+    let full_cfg = BatchConfig {
+        caller_opponents: true,
+        ..batch_cfg(2, None)
+    };
+    let mut full = RolloutBatch::new(&g, &cands, full_cfg).unwrap();
+    drive_every_seat_with_tuber(&mut full, cands.len(), g.num_players());
+    let part_cfg = BatchConfig {
+        rollouts: 3,
+        first_world: 5,
+        ..full_cfg
+    };
+    let mut part = RolloutBatch::new(&g, &cands[1..], part_cfg).unwrap();
+    drive_every_seat_from_world(&mut part, cands.len() - 1, g.num_players(), 5);
+    let expected: Vec<Vec<f64>> = finished(&full)[5..]
+        .iter()
+        .map(|row| row[1..].to_vec())
+        .collect();
+    assert_eq!(finished(&part), expected);
 }
 
 #[test]

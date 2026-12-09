@@ -314,8 +314,10 @@ impl Game {
     /// `rollout_matrix`, ma le decisioni del nostro seggio le prende il chiamante (`advance`,
     /// `waiting`, `apply`). Con `depth` ogni rollout si ferma alla nostra prima decisione dal
     /// `depth`-esimo turno successivo (`leaves`), da valutare con la rete o con `playout_leaves`.
-    /// Con `caller_opponents` anche le decisioni degli avversari aspettano il chiamante.
-    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000, viewer_level = None, depth = None, caller_opponents = false))]
+    /// Con `caller_opponents` anche le decisioni degli avversari aspettano il chiamante. Le
+    /// decisioni con una sola azione legale le applica il lotto. `first_world` fa partire i mondi
+    /// da quell'indice, gli stessi del lotto intero (mondi a stadi).
+    #[pyo3(signature = (candidates, rollouts, level = "hard", seed = 0, threads = 1, max_steps = 5000, viewer_level = None, depth = None, caller_opponents = false, first_world = 0))]
     #[allow(clippy::too_many_arguments)]
     fn rollout_batch(
         &self,
@@ -328,6 +330,7 @@ impl Game {
         viewer_level: Option<&str>,
         depth: Option<u32>,
         caller_opponents: bool,
+        first_world: usize,
     ) -> PyResult<RolloutBatch> {
         let cfg = BatchConfig {
             rollouts,
@@ -338,6 +341,7 @@ impl Game {
             threads,
             depth,
             caller_opponents,
+            first_world,
         };
         Ok(RolloutBatch {
             inner: CoreRolloutBatch::new(&self.g, &candidates, cfg)
