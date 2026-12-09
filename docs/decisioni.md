@@ -120,11 +120,17 @@ valori più alti (C1 contro 3 copie della rete circa +124, B contro 3 TuberAi ci
 **Decisione e motivo.** Tenere il protocollo dei tavoli misti. Scegliere il protocollo dopo aver
 visto i risultati svuota il criterio.
 
+**Esito.** Scala nuova (`ladder_c1_stadi`, 720 partite, seed 370000): Esperto − rete +84 [+49,
++119] nell'Elo con effetto fazione (BT +75 [+39, +108]), sotto 150 anche al limite superiore
+dell'intervallo. La prima metà del criterio regge: Intermedio − Base +308 [+230, +437], Esperto −
+Intermedio +303 [+261, +353]. Nei 432 tavoli in cui siedono entrambi vince 242 volte Esperto e 145
+la rete.
+
 **Stato.** Misura decisa da Pietro il 09/12 ("1, Elo con effetto fazione sulla scala nuova"), a
 scala nuova in corso (462 partite su 720, log senza Elo): il criterio si giudica su Esperto − rete
 nell'Elo con effetto fazione (D16) della scala a tavoli misti con il calendario corretto
-(`ladder_c1_stadi`, Esperto = C1 con `prune_z=2`), non sul valore 1 contro 3. Resta aperto cosa
-fare se il valore resta sotto 150: chiudere `T4.5` annotando lo scarto oppure no.
+(`ladder_c1_stadi`, Esperto = C1 con `prune_z=2`), non sul valore 1 contro 3. Aperto: se chiudere
+`T4.5` annotando lo scarto.
 
 ## D9. Screening notturno di C1 rafforzato
 
@@ -238,7 +244,9 @@ di giocatori si incontri con tutte le 12 coppie di fazioni lo stesso numero di v
 non conta quale copia siede dove. Le differenze fra giocatori delle scale a tavoli misti (D3, D4,
 D7, D10) vanno rimisurate. Il test che simula partite Plackett–Luce sopra il calendario controlla
 ora il valore vero contro l'intervallo al 99% invece che al 95%: con tre intervalli al 95% falliva
-per caso in circa un seme su sette, e il nuovo calendario ha cambiato le estrazioni.
+per caso in circa un seme su sette, e il nuovo calendario ha cambiato le estrazioni. Nella scala
+nuova (D8) Esperto − rete vale +75 nel BT (+84 con l'effetto fazione), contro +111 (+122) della
+scala con C1 sul vecchio calendario; con intervalli di circa ±35 la differenza è in parte rumore.
 
 ## D13. Rimuovere IS-MCTS
 
@@ -300,7 +308,9 @@ fazione a somma zero. In Coalizione ogni vincitore pesa 1/2 (Law 9.2.8). Il fit 
 numpy con un prior gaussiano largo (σ = 1000 Elo) che, come il pareggio fittizio del BT, tiene
 finito l'Elo di chi non vince mai; gli intervalli sono bootstrap sulle partite. La CLI lo salva in
 `faction_model` e lo stampa sotto il BT. Sui dati salvati rifà i numeri del fit precedente entro
-0,3 Elo (+122,2 nella scala con C1, +153,8 contro 3 copie della rete).
+0,3 Elo (+122,2 nella scala con C1, +153,8 contro 3 copie della rete). Nella scala nuova porta
+Esperto − rete da +75 (BT) a +84, con effetti delle fazioni Marquise +25, Eyrie +10, Alliance +119
+e Vagabond −155.
 
 **Stato.** Deciso da Pietro con D8, prima dei risultati della scala nuova: il criterio si giudica
 sull'Elo con l'effetto fazione; il BT resta riportato accanto.
