@@ -527,7 +527,14 @@ fn describe(engine: &Projection, oracle: &Projection) -> String {
             out.push(format!("radura {i}: motore {x:?} / oracolo {y:?}"));
         }
     }
-    field!(deck);
+    // come in `distance`: dopo un rimescolamento il gioco non manda l'ordine vero del mazzo
+    let engine_deck = sorted(engine.deck.clone());
+    let oracle_deck = sorted(oracle.deck.clone());
+    if engine_deck != oracle_deck {
+        out.push(format!(
+            "deck: motore {engine_deck:?} / oracolo {oracle_deck:?}"
+        ));
+    }
     field!(discard);
     field!(items);
     field!(player_items);
@@ -2264,6 +2271,32 @@ mod tests {
         )
         .unwrap();
         assert!(mirror.state(None).unwrap().digital_sympathy_vp());
+    }
+
+    #[test]
+    fn describe_compares_deck_as_a_multiset() {
+        // Come in `distance`: un diverso ordine delle stesse carte nel mazzo (dopo un
+        // rimescolamento) non deve oscurare il vero campo divergente in `describe`
+        let a = crate::testutil::game(2).project();
+        let mut b = a.clone();
+        b.deck.reverse();
+        assert_ne!(a.deck, b.deck);
+        b.vp[0] += 1;
+        let msg = describe(&a, &b);
+        assert!(
+            !msg.contains("deck:"),
+            "deck riportato per solo ordine: {msg}"
+        );
+        assert!(msg.contains("vp:"), "manca la divergenza reale: {msg}");
+
+        // Se invece cambia davvero il multiset del mazzo, `describe` lo segnala
+        let mut c = a.clone();
+        c.deck.pop();
+        let msg_missing = describe(&a, &c);
+        assert!(
+            msg_missing.contains("deck:"),
+            "deck mancante quando il multiset differisce: {msg_missing}"
+        );
     }
 
     /// T3.3/T3.4: 0 differenze contro i log dell'oracolo. I replay sono solo in locale:
