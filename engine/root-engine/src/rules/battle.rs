@@ -26,7 +26,9 @@ impl GameState {
             };
         }
         (0..self.board.len())
-            .filter(|&c| self.board[c].warriors[attacker] > 0)
+            .filter(|&c| {
+                self.board[c].warriors[attacker] > 0 || self.hired_warriors(attacker, c) > 0
+            })
             .filter(|&c| !self.battle_defenders(attacker, c).is_empty())
             .collect()
     }
@@ -34,9 +36,17 @@ impl GameState {
     /// Nemici con pezzi nella radura (Law 4.3: il difensore è un nemico nella radura).
     pub(crate) fn battle_defenders(&self, attacker: usize, clearing: usize) -> Vec<usize> {
         let c = &self.board[clearing];
+        // Law 11.2.7.III: i mercenari non combattono contro la Compagnia
+        let company = match self.mercenaries() {
+            Some((buyer, company)) if buyer == attacker && c.warriors[attacker] == 0 => {
+                Some(company)
+            }
+            _ => None,
+        };
         (0..self.players.len())
             .filter(|&p| {
                 self.is_enemy(attacker, p)
+                    && Some(p) != company
                     && (c.warriors[p] > 0
                         || c.buildings_of(p) + c.tokens_of(p) > 0
                         || self.pawn_in(p, clearing))
@@ -53,7 +63,7 @@ impl GameState {
         clearing: usize,
         instigator: Option<usize>,
     ) {
-        let t = &mut self.turn_state;
+        let mut t = self.turn_state;
         t.despot_scored = false;
         t.battle_ally = None;
         t.ally_hits = 0;
@@ -61,6 +71,10 @@ impl GameState {
         t.arbiter_offered = false;
         t.arbiter = None;
         t.instigator = instigator;
+        t.hired = self
+            .mercenaries()
+            .is_some_and(|(buyer, company)| buyer == attacker && company != defender);
+        self.turn_state = t;
         self.stack.push(Step::BattleAmbush {
             attacker,
             defender,
@@ -101,7 +115,7 @@ impl GameState {
     /// reazioni alla rimozione (es. Ospedali da campo) si risolvono subito.
     pub(crate) fn resolve_ambush(&mut self, attacker: usize, defender: usize, clearing: usize) {
         // la pedina del Vagabondo non si toglie: la sua battaglia continua sempre
-        if u32::from(self.board[clearing].warriors[attacker]) > AMBUSH_HITS
+        if u32::from(self.battle_warriors(attacker, clearing)) > AMBUSH_HITS
             || self.players[attacker].faction == Faction::Vagabond
         {
             self.stack.push(Step::BattleRoll {
@@ -195,12 +209,23 @@ impl GameState {
         self.push_remove_pieces(attacker, defender, clearing, to_defender.1);
     }
 
-    /// Toglie i guerrieri colpiti: (guerrieri tolti, colpi rimasti per edifici e segnalini).
+    /// Toglie i guerrieri colpiti: (guerrieri di `taker` tolti, colpi rimasti per edifici e
+    /// segnalini). Law 11.2.7.IIIa: chi ha mercenari divide i colpi, il dispari ai propri.
     fn remove_warriors(&mut self, taker: usize, clearing: usize, hits: u32) -> (u8, u32) {
+        let hired = match self.mercenaries() {
+            Some((buyer, company)) if self.turn_state.hired && buyer == taker => Some(company),
+            _ => None,
+        };
         let c = &mut self.board[clearing];
-        let warriors = hits.min(u32::from(c.warriors[taker])) as u8;
-        c.warriors[taker] -= warriors;
-        (warriors, hits - u32::from(warriors))
+        let own = u32::from(c.warriors[taker]);
+        let mercenaries = hired.map_or(0, |company| u32::from(c.warriors[company]));
+        let hit = hits.min(own + mercenaries);
+        let own_hits = own.min(hit - mercenaries.min(hit / 2));
+        c.warriors[taker] -= own_hits as u8;
+        if let Some(company) = hired {
+            c.warriors[company] -= (hit - own_hits) as u8;
+        }
+        (own_hits as u8, hits - hit)
     }
 
     fn push_remove_pieces(&mut self, dealer: usize, taker: usize, clearing: usize, left: u32) {
@@ -306,7 +331,7 @@ impl GameState {
         }
         // Law 4.3.6: chi subisce sceglie l'ordine dei propri pezzi; fra pezzi di crafting
         // uguali toglie prima uno già attivato nel turno (Law 4.1.1), che non gli serve più
-        if piece == self.players[taker].faction.crafting_piece() {
+        if self.players[taker].faction.crafts_with(piece) {
             let used = &mut self.board[clearing].crafters_used[taker];
             *used = used.saturating_sub(1);
         }

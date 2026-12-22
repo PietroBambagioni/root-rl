@@ -50,6 +50,24 @@ pub(crate) fn new_game_on(
     GameState::new(Arc::new(map), Arc::new(cards), config)
 }
 
+/// Tavolo sulla mappa Autunno senza setup di fazione: nessun pezzo, mani vuote, è il turno di
+/// `current` e in pila resta solo `Step::Turn`.
+pub(crate) fn bare_table(factions: &[Faction], current: usize) -> GameState {
+    let mut g = new_game_on("fall", factions, 2).unwrap();
+    let outcome = g.sample_chance().unwrap();
+    g.resolve_chance(outcome).unwrap();
+    g.stack = vec![Step::Turn];
+    for c in &mut g.board {
+        c.warriors = Default::default();
+        c.buildings.clear();
+    }
+    for p in 0..factions.len() {
+        clear_hand(&mut g, p);
+    }
+    g.current = current;
+    g
+}
+
 impl GameState {
     /// Avvia un passo sopra la domanda in attesa, come farebbe un'azione di fazione.
     pub(crate) fn start(&mut self, step: Step) {

@@ -293,8 +293,12 @@ def test_train_viewer_mountain_and_lake_exact_replay(tmp_path: Path) -> None:
         run_dir = tmp_path / f"run_{map_name}"
         (run_dir / "games").mkdir(parents=True)
         map_json = (DATA / "maps" / f"{map_name}.json").read_text()
-        torch.manual_seed(0)
+        # pesi a zero: mosse uniformi, quindi le partite dipendono solo dal seme e non cambiano se
+        # crescono azioni e osservazione del motore
         model = make_policy(new_game(map_json, cards_json, 0), 16)
+        with torch.no_grad():
+            for weight in model.parameters():
+                weight.zero_()
         cfg = Config(
             factions="marquise,eyrie",
             map_name=map_name,
@@ -305,8 +309,7 @@ def test_train_viewer_mountain_and_lake_exact_replay(tmp_path: Path) -> None:
             seed=0,
         )
         recorded: list[dict] = []
-        # il seme fissa la partita casuale: va scelto perché il Traghetto si muova su Lake
-        # (cambia se cambiano azioni o osservazione del motore)
+        # il seme va scelto perché il Traghetto si muova su Lake e un sentiero si apra su Mountain
         rates = evaluate(model, cfg, opponent=random_bot, games=1, seed=0, record=recorded)
         (run_dir / "metrics.jsonl").write_text(
             json.dumps({"iteration": 1, "vs_greedy": rates}) + "\n",

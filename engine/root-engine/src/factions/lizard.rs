@@ -8,6 +8,8 @@ use crate::factions::{Faction, FactionState};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Question, Step, StepInfo};
 
+/// Law 10.3.1.
+pub(crate) const WARRIORS: usize = 25;
 /// Law 10.3.2, 10.3.4: giardini di ogni seme.
 const GARDENS: usize = 5;
 /// Law 10.5.3: punti dello spazio vuoto più a destra con 1, 2... giardini del seme sulla mappa
@@ -590,48 +592,21 @@ impl GameState {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::SUITS;
     use crate::board::{Building, BuildingKind, Piece, Token, TokenKind};
-    use crate::cards::{CardDb, CardId, Item};
+    use crate::cards::{CardId, Item};
     use crate::factions::Faction;
-    use crate::map::{Map, Suit};
-    use crate::state::{
-        Action, Button, Chance, ChanceOutcome, Config, GameState, Pending, Question, Step,
-    };
-    use crate::testutil::{card, clear_hand, give, place_buildings};
+    use crate::map::Suit;
+    use crate::state::{Action, Button, Chance, ChanceOutcome, GameState, Pending, Question, Step};
+    use crate::testutil::{bare_table, card, give, new_game_on, place_buildings};
 
     // Mappa Autunno: 0 volpe, 1 coniglio, 2 topo... (data/maps/fall.json); angoli 0-8 e 2-11.
     const CULT: usize = 1;
 
-    fn new_game(factions: &[Faction]) -> GameState {
-        let map = Map::from_json(include_str!("../../../../data/maps/fall.json")).unwrap();
-        let cards = CardDb::from_json(include_str!("../../../../data/cards/base.json")).unwrap();
-        let config = Config {
-            factions: factions.to_vec(),
-            seed: 1,
-            random_suits: false,
-        };
-        let mut g = GameState::new(Arc::new(map), Arc::new(cards), config).unwrap();
-        let outcome = g.sample_chance().unwrap();
-        g.resolve_chance(outcome).unwrap();
-        g
-    }
-
-    /// Generic, Culto e un'altra fazione senza setup: plance vuote, Emarginato volpe, mani vuote.
+    /// Generic, Culto e un'altra fazione, con l'Emarginato volpe.
     fn cult_with(third: Faction) -> GameState {
-        let mut g = new_game(&[Faction::Generic, Faction::Lizard, third]);
-        g.stack.truncate(1); // resta Step::Turn: niente setup
-        for c in &mut g.board {
-            c.warriors = Default::default();
-            c.buildings.clear();
-        }
-        for p in 0..3 {
-            clear_hand(&mut g, p);
-        }
+        let mut g = bare_table(&[Faction::Generic, Faction::Lizard, third], CULT);
         g.lizard_mut(CULT).outcast = Some(Suit::Fox);
-        g.current = CULT;
         g
     }
 
@@ -668,6 +643,14 @@ mod tests {
     fn birdsong(g: &mut GameState) {
         g.stack.push(Step::Daylight);
         g.start(Step::Birdsong);
+    }
+
+    /// Partita dal setup di fazione, sulla mappa Autunno.
+    fn new_game(factions: &[Faction]) -> GameState {
+        let mut g = new_game_on("fall", factions, 2).unwrap();
+        let outcome = g.sample_chance().unwrap();
+        g.resolve_chance(outcome).unwrap();
+        g
     }
 
     fn souls(g: &mut GameState, kinds: &[&str]) {

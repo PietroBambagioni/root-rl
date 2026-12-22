@@ -1,26 +1,46 @@
 //! Movimento (Law 4.2). La sequenza di domande è in `state.rs` (passi `Move*`).
 
+use crate::board::MAX_CLEARINGS;
+use crate::factions::Faction;
 use crate::state::GameState;
 
 impl GameState {
-    /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe. Law V.6.2:
-    /// mai nella radura della Terra bruciata.
+    /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe.
+    fn rules_one_end(&self, player: usize, from: usize, to: usize) -> bool {
+        self.ruler(from) == Some(player) || self.ruler(to) == Some(player)
+    }
+
+    /// Law V.6.2: mai nella radura della Terra bruciata. Law 11.2.2: lungo un fiume la Compagnia
+    /// muove anche senza governare.
     pub(crate) fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
         !self.board[to].scorched
-            && (self.ruler(from) == Some(player) || self.ruler(to) == Some(player))
+            && (self.rules_one_end(player, from, to)
+                || (self.players[player].faction == Faction::Riverfolk
+                    && self.river_links(player, from).any(|c| c == to)))
     }
 
     /// Radure adiacenti (Law 2.2.1), o raggiungibili col Traghetto (Law M.3.5), verso cui il
     /// giocatore può muovere da `from`.
     pub(crate) fn move_destinations(&self, player: usize, from: usize) -> Vec<usize> {
-        let mut to: Vec<usize> = self.map.adjacent[from]
-            .iter()
-            .copied()
+        let mut to: Vec<usize> = self
+            .adjacent_to(player, from)
             .chain(self.ferry_destinations(from))
             .filter(|&to| self.may_move_between(player, from, to))
             .collect();
         to.sort_unstable();
+        // un sentiero e un fiume possono unire le stesse due radure
+        to.dedup();
         to
+    }
+
+    /// Law M.3.5: "you may move": chi può nuotare fino a `to` e può anche prendere il Traghetto
+    /// sceglie (passo `Crossing`). La pedina del Vagabondo non ha bisogno di governare (9.2.4).
+    pub(crate) fn may_ride_or_swim(&self, player: usize, from: usize, to: usize) -> bool {
+        from < MAX_CLEARINGS
+            && self.adjacent_to(player, from).any(|c| c == to)
+            && self.ferry_destinations(from).contains(&to)
+            && (self.players[player].faction == Faction::Vagabond
+                || self.rules_one_end(player, from, to))
     }
 
     /// Radure con guerrieri del giocatore da cui esiste almeno un movimento legale.
@@ -40,9 +60,9 @@ impl GameState {
     pub(crate) fn move_warriors(&mut self, player: usize, from: usize, to: usize, n: u8) {
         self.board[from].warriors[player] -= n;
         self.board[to].warriors[player] += n;
-        // sul Lago le radure costiere non sono mai adiacenti fra loro: se non c'è un sentiero
-        // il movimento è col Traghetto
-        if !self.map.adjacent[from].contains(&to) {
+        // sul Lago le radure costiere non sono mai adiacenti fra loro: se non c'è un sentiero (o
+        // un fiume, per chi lo usa) il movimento è col Traghetto
+        if !self.adjacent_to(player, from).any(|c| c == to) {
             self.use_ferry(player, to);
         }
         self.check_outrage(player, to);

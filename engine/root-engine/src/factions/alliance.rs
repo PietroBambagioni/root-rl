@@ -8,7 +8,7 @@ use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
 /// Law 8.3.1: guerrieri dell'Alleanza (ufficiali compresi).
-const WARRIORS: usize = 10;
+pub(crate) const WARRIORS: usize = 10;
 /// Law 8.2.5: segnalini Simpatia.
 pub(crate) const SYMPATHY: usize = 10;
 /// Law 8.4.2.II, 8.4.2.III: costo in sostenitori e punti di ogni spazio del tracciato Simpatia,
@@ -37,13 +37,6 @@ pub(crate) struct AllianceState {
 }
 
 impl GameState {
-    pub(crate) fn alliance(&self, player: usize) -> &AllianceState {
-        let Some(a) = self.players[player].state.alliance() else {
-            unreachable!("stato dell'Alleanza chiesto per un'altra fazione");
-        };
-        a
-    }
-
     pub(crate) fn alliance_mut(&mut self, player: usize) -> &mut AllianceState {
         let FactionState::Alliance(a) = &mut self.players[player].state else {
             unreachable!("stato dell'Alleanza chiesto per un'altra fazione");
@@ -83,16 +76,6 @@ impl GameState {
         } else {
             self.alliance_mut(player).supporters.push(card);
         }
-    }
-
-    /// Law 1.5.3: guerrieri nella riserva (né sulla mappa né ufficiali).
-    pub(crate) fn alliance_warrior_supply(&self, player: usize) -> usize {
-        let on_map: usize = self
-            .board
-            .iter()
-            .map(|c| usize::from(c.warriors[player]))
-            .sum();
-        WARRIORS.saturating_sub(on_map + usize::from(self.alliance(player).officers))
     }
 
     pub(crate) fn sympathy_on_map(&self, player: usize) -> usize {
@@ -211,9 +194,9 @@ impl GameState {
         let matching = (0..self.board.len())
             .filter(|&c| self.map.clearings[c].suit == suit && self.sympathetic(player, c))
             .count();
-        let warriors = matching.min(self.alliance_warrior_supply(player));
+        let warriors = matching.min(self.warrior_supply(player));
         self.board[clearing].warriors[player] += warriors as u8;
-        if self.alliance_warrior_supply(player) > 0 {
+        if self.warrior_supply(player) > 0 {
             self.alliance_mut(player).officers += 1;
         }
     }
@@ -237,9 +220,9 @@ impl GameState {
             .filter(|&c| !self.sympathetic(player, c) && self.can_place(player, c))
             .filter(|&c| {
                 on_map == 0
-                    || self.map.adjacent[c]
-                        .iter()
-                        .any(|&a| self.sympathetic(player, a))
+                    || self
+                        .adjacent_to(player, c)
+                        .any(|a| self.sympathetic(player, a))
             })
             .filter(|&c| {
                 self.matching_supporters(player, c).len()
@@ -306,7 +289,7 @@ impl GameState {
     /// Law 8.5.3: carte della mano del seme di una radura con una Base (uccelli jolly, 2.1.1);
     /// serve un guerriero nella riserva da far diventare ufficiale.
     pub(crate) fn train_cards(&self, player: usize) -> Vec<CardId> {
-        if self.alliance_warrior_supply(player) == 0 {
+        if self.warrior_supply(player) == 0 {
             return Vec::new();
         }
         let base_suits: Vec<Suit> = (0..self.board.len())
@@ -350,7 +333,7 @@ impl GameState {
 
     /// Law 8.6.1.III: radure con una Base, se c'è un guerriero nella riserva.
     pub(crate) fn alliance_recruit_options(&self, player: usize) -> Vec<usize> {
-        if self.alliance_warrior_supply(player) == 0 {
+        if self.warrior_supply(player) == 0 {
             return Vec::new();
         }
         (0..self.board.len())
@@ -627,7 +610,7 @@ pub(crate) mod tests {
         // Law 8.4.1.III: un guerriero per radura simpatetica topo (4 e 9) e un ufficiale
         assert_eq!(c.warriors[2], 2);
         assert_eq!(g.officers(2), 1);
-        assert_eq!(g.alliance_warrior_supply(2), 7);
+        assert_eq!(g.warrior_supply(2), 7);
         // Law 3.2.1: un punto per il reclutatore tolto
         assert_eq!(g.vp(2), vp + 1);
         assert_eq!(g.supporters(2), &[anvil]);
@@ -847,7 +830,7 @@ pub(crate) mod tests {
         assert!(g.discard().ends_with(&[mouse]));
         // ufficiali dalla riserva: senza guerrieri nella riserva niente Addestramento
         g.board[4].warriors[2] = 9;
-        assert_eq!(g.alliance_warrior_supply(2), 0);
+        assert_eq!(g.warrior_supply(2), 0);
         assert!(g.train_cards(2).is_empty());
     }
 

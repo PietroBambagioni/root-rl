@@ -172,6 +172,10 @@ impl GameState {
     /// e segnalini (es. Oltraggio), che si risolvono prima.
     pub(crate) fn remove_enemy_pieces(&mut self, player: usize, c: usize, pawn_damage: bool) {
         for enemy in self.enemies(player) {
+            // Law 11.2.7.III: i mercenari non sono pezzi nemici
+            if self.mercenaries() == Some((player, enemy)) {
+                continue;
+            }
             let w = std::mem::take(&mut self.board[c].warriors[enemy]);
             if w > 0 {
                 if self.players[player].faction == Faction::Vagabond {
@@ -294,8 +298,12 @@ impl GameState {
     pub(crate) fn steal_card(&mut self, player: usize, from: usize, index: usize, scores: bool) {
         let card = self.players[from].hand.remove(index);
         self.players[player].hand.push(card);
-        // la vittima sa quale carta ha perso
-        self.reveal(player, &[card], 1 << from);
+        // la vittima sa quale carta ha perso; dalla mano scoperta della Compagnia (11.2.3) tutti
+        let observers = match self.players[from].faction {
+            Faction::Riverfolk => u8::MAX,
+            _ => 1 << from,
+        };
+        self.reveal(player, &[card], observers);
         if scores {
             self.score(from, 1);
         }

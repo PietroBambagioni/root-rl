@@ -7,7 +7,7 @@ use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
 /// Law 6.3.1: guerrieri e legno della Marquise.
-const WARRIORS: usize = 25;
+pub(crate) const WARRIORS: usize = 25;
 const WOOD: usize = 8;
 /// Bonus di pesca del tracciato dei reclutatori (scheda della fazione, dati del gioco):
 /// lo spazio i si scopre quando ci sono più di i reclutatori sulla mappa.
@@ -89,26 +89,18 @@ impl GameState {
             .sum()
     }
 
-    /// Law 1.5.3: i pezzi sono limitati; la riserva è quello che non è sulla mappa.
+    /// Law 1.5.3: i pezzi sono limitati; la riserva è quello che non è in gioco.
     pub(crate) fn supply(&self, player: usize, what: Placement) -> usize {
-        let on_map: usize = match what {
-            Placement::Wood => self
-                .board
-                .iter()
-                .flat_map(|c| &c.tokens)
-                .filter(|t| t.owner == player && t.kind == TokenKind::Wood)
-                .count(),
-            Placement::Warrior => self
-                .board
-                .iter()
-                .map(|c| usize::from(c.warriors[player]))
-                .sum(),
-        };
-        let total = match what {
-            Placement::Wood => WOOD,
-            Placement::Warrior => WARRIORS,
-        };
-        total.saturating_sub(on_map)
+        match what {
+            Placement::Wood => WOOD.saturating_sub(
+                self.board
+                    .iter()
+                    .flat_map(|c| &c.tokens)
+                    .filter(|t| t.owner == player && t.kind == TokenKind::Wood)
+                    .count(),
+            ),
+            Placement::Warrior => self.warrior_supply(player),
+        }
     }
 
     fn source_kind(what: Placement) -> BuildingKind {
@@ -229,7 +221,7 @@ impl GameState {
         let mut todo = vec![start];
         seen[start] = true;
         while let Some(c) = todo.pop() {
-            for &n in &self.map.adjacent[c] {
+            for n in self.adjacent_to(player, c) {
                 if !seen[n] && self.ruler(n) == Some(player) {
                     seen[n] = true;
                     todo.push(n);

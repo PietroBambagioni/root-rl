@@ -12,8 +12,9 @@ use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
 use crate::factions::lizard::LizardStep;
+use crate::factions::riverfolk::RiverfolkStep;
 use crate::factions::vagabond::{self, Character, ItemState, QuestId};
-use crate::factions::{alliance, marquise};
+use crate::factions::{alliance, marquise, riverfolk};
 use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
 use crate::rng::Rng;
@@ -204,11 +205,25 @@ pub enum Button {
     Score,
     /// Law 10.5.4: Sacrificio.
     Sacrifice,
+    /// Law 11.2.6–11.2.7: basta servizi della Compagnia, o quale comprare.
+    EndServices,
+    BuyCard,
+    BuyRiverboats,
+    BuyMercenaries,
+    /// Law 11.5.4: pesca una carta.
+    DrawCard,
+    /// Law 11.5.6: stazione commerciale con presidio.
+    TradePost,
+    /// Law 11.5.3.I: Esportazione invece del beneficio della carta.
+    Export,
+    /// Law M.3.5, 11.2.2: attraversare il lago col Traghetto o a nuoto.
+    TakeFerry,
+    Swim,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 36] = [
+    pub const ALL: [Button; 45] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -245,6 +260,15 @@ impl Button {
         Button::Sanctify,
         Button::Score,
         Button::Sacrifice,
+        Button::EndServices,
+        Button::BuyCard,
+        Button::BuyRiverboats,
+        Button::BuyMercenaries,
+        Button::DrawCard,
+        Button::TradePost,
+        Button::Export,
+        Button::TakeFerry,
+        Button::Swim,
     ];
     pub const COUNT: usize = Button::ALL.len();
     /// Bottoni delle fazioni base: nello spazio delle azioni gli altri vanno in coda, dopo le
@@ -798,10 +822,23 @@ pub enum Step {
     DiscardRandom {
         player: usize,
     },
+    /// Law M.3.5, 11.2.2: chi può nuotare e prendere il Traghetto sceglie. `n`: guerrieri, 0 per
+    /// la pedina del Vagabondo.
+    Crossing {
+        player: usize,
+        from: usize,
+        to: usize,
+        n: u8,
+    },
     /// Law 10: Culto delle Lucertole.
     Lizard {
         player: usize,
         step: LizardStep,
+    },
+    /// Law 11: Compagnia del Fiume; `player` è chi decide, anche il compratore di un servizio.
+    Riverfolk {
+        player: usize,
+        step: RiverfolkStep,
     },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
@@ -832,15 +869,17 @@ impl Step {
     pub(crate) fn info(&self) -> Option<StepInfo> {
         match self {
             Step::Lizard { step, .. } => Some(step.info()),
+            Step::Riverfolk { step, .. } => Some(step.info()),
             _ => None,
         }
     }
 
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = Self::LIZARD + LizardStep::KINDS;
+    pub(crate) const KINDS: usize = Self::RIVERFOLK + RiverfolkStep::KINDS;
     /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
     /// `step:N` dell'osservazione: si aggiungono solo in coda.
-    const LIZARD: usize = 106;
+    const LIZARD: usize = 107;
+    const RIVERFOLK: usize = Self::LIZARD + LizardStep::KINDS;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -953,9 +992,14 @@ impl Step {
             Step::VagabondOrder { .. } => (103, [None, None]),
             Step::VagabondExplore { .. } => (104, [None, None]),
             Step::DiscardRandom { .. } => (105, [None, None]),
+            Step::Crossing { from, to, .. } => (106, [Some(*from), Some(*to)]),
             Step::Lizard { step, .. } => {
                 let info = step.info();
                 (Self::LIZARD + info.kind, info.focus)
+            }
+            Step::Riverfolk { step, .. } => {
+                let info = step.info();
+                (Self::RIVERFOLK + info.kind, info.focus)
             }
         }
     }
@@ -997,6 +1041,15 @@ pub(crate) struct TurnState {
     pub(crate) arbiter: Option<usize>,
     /// Law V.4.2: il Vagrant che ha istigato la battaglia in corso.
     pub(crate) instigator: Option<usize>,
+    /// Finita l'Alba.
+    pub(crate) daylight: bool,
+    /// Law 11.2.7.II–III: servizi della Compagnia comprati in questo turno...
+    pub(crate) riverboats: bool,
+    pub(crate) mercenaries: bool,
+    /// ...e se nella battaglia in corso i mercenari combattono (non contro la Compagnia).
+    pub(crate) hired: bool,
+    /// Law M.3.5: l'ultimo movimento della pedina è stato col Traghetto.
+    pub(crate) pawn_ferried: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1166,15 +1219,21 @@ impl GameState {
         &self.cards
     }
 
-    /// Law 2.5, con i Signori della Foresta (7.2.2) e i Pellegrini (10.2.4).
+    /// Law 2.5, con i Signori della Foresta (7.2.2), i Pellegrini (10.2.4) e i mercenari.
     pub fn ruler(&self, clearing: usize) -> Option<usize> {
         let c = &self.board[clearing];
         // Law 10.2.4: dove c'è un giardino governa il Culto, anche sui Signori della Foresta
         let garden = c.buildings.iter().find(|b| b.kind == BuildingKind::Garden);
-        match garden {
-            Some(garden) => Some(garden.owner),
-            None => c.ruler(self.lords_of_the_forest()),
+        if let Some(garden) = garden {
+            return Some(garden.owner);
         }
+        // Law 11.2.7.III: i mercenari contano per chi li ha comprati
+        if let Some((buyer, company)) = self.mercenaries() {
+            let mut hired = c.clone();
+            hired.warriors[buyer] += std::mem::take(&mut hired.warriors[company]);
+            return hired.ruler(self.lords_of_the_forest());
+        }
+        c.ruler(self.lords_of_the_forest())
     }
 
     pub fn board(&self) -> &[ClearingState] {
@@ -1394,10 +1453,42 @@ impl GameState {
             }
             (Some(Step::MoveCount { player, from, to }), Action::Number(n)) => {
                 self.crusade_arrives(to);
-                self.move_warriors(player, from, to, n as u8);
+                let n = n as u8;
+                if self.may_ride_or_swim(player, from, to) {
+                    self.stack.push(Step::Crossing {
+                        player,
+                        from,
+                        to,
+                        n,
+                    });
+                } else {
+                    self.move_warriors(player, from, to, n);
+                }
+            }
+            (
+                Some(Step::Crossing {
+                    player,
+                    from,
+                    to,
+                    n,
+                }),
+                Action::Button(i),
+            ) => {
+                let ferry = i == 0;
+                if n == 0 {
+                    self.place_pawn(player, to, ferry);
+                } else {
+                    if ferry {
+                        self.use_ferry(player, to);
+                    }
+                    self.move_warriors(player, from, to, n);
+                }
             }
             (Some(Step::Lizard { player, step }), action) => {
                 self.lizard_apply(player, step, action);
+            }
+            (Some(Step::Riverfolk { player, step }), action) => {
+                self.riverfolk_apply(player, step, action);
             }
             (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
@@ -1498,17 +1589,13 @@ impl GameState {
                 });
             }
             (Some(Step::VagabondSlip { player }), Action::Clearing(node)) => {
-                let from = self.pawn(player);
                 self.move_pawn(player, node);
-                self.after_pawn_move(player, from, node);
             }
             (Some(Step::VagabondMove { player }), Action::Clearing(to)) => {
                 for _ in 0..self.boots_to_enter(player, to) {
                     self.vagabond_mut(player).exhaust(Item::Boot);
                 }
-                let from = self.pawn(player);
                 self.move_pawn(player, to);
-                self.after_pawn_move(player, from, to);
             }
             (Some(Step::VagabondAllyMove { player, from, to }), Action::Player(ally)) => {
                 self.stack.push(Step::VagabondAllyCount {
@@ -2833,6 +2920,12 @@ impl GameState {
                                 player,
                                 step: LizardStep::Corner,
                             },
+                            Faction::Riverfolk => Step::Riverfolk {
+                                player,
+                                step: RiverfolkStep::Setup {
+                                    left: riverfolk::STARTING_WARRIORS,
+                                },
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -3206,11 +3299,15 @@ impl GameState {
                     if self.dominance_win(self.current) {
                         self.winner = Some(self.current);
                     } else {
+                        // Law 11.2.6: i servizi della Compagnia dopo gli altri effetti "a inizio
+                        // Alba" (in pila in ordine inverso)
+                        self.offer_services(self.current);
                         self.birdsong_start(self.current);
                     }
                 }
                 Step::DaylightStart => {
                     self.stack.pop();
+                    self.turn_state.daylight = true;
                     self.daylight_start(self.current);
                 }
                 Step::EveningStart => {
@@ -3263,6 +3360,18 @@ impl GameState {
                     if let Some(decision) = self.ask(player, question) {
                         return decision;
                     }
+                }
+                Step::Riverfolk { player, step } => {
+                    let question = self.riverfolk_question(player, step);
+                    if let Some(decision) = self.ask(player, question) {
+                        return decision;
+                    }
+                }
+                Step::Crossing { player, .. } => {
+                    return Pending::Decision {
+                        player,
+                        question: Question::Buttons(vec![Button::TakeFerry, Button::Swim]),
+                    };
                 }
                 Step::BetterBurrowBank { player } => {
                     return Pending::Decision {
@@ -3422,6 +3531,7 @@ impl GameState {
             let step = self.stack.pop();
             match step {
                 Some(Step::Lizard { player, step }) => self.lizard_apply(player, step, only),
+                Some(Step::Riverfolk { player, step }) => self.riverfolk_apply(player, step, only),
                 _ => unreachable!("domanda di fazione senza il passo che la chiede"),
             }
             return None;

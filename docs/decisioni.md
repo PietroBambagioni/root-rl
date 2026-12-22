@@ -436,3 +436,28 @@ I log grezzi non sono persi: ogni cartella `raw_logs` e otto cartelle di `extrac
   meno del dovuto.
 
 **Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.
+
+## D23. Compagnia del Fiume: letture della Law da confermare
+
+22/12/2026 · `T3.9` · proposta di Claude
+
+**Contesto.** Punti della Compagnia (Law 11) in cui la Law tace o si presta a più letture.
+
+**Decisione e motivo.**
+- *Quando si comprano i servizi (11.2.6).* All'inizio dell'Alba, dopo il controllo del Dominio e la
+  Banca della tana. La 1.1.3 lascia scegliere l'ordine a chi è di turno: qui è fisso.
+- *Di chi è il fondo impegnato, speso o tolto (11.5, 11.2.5.I).* Lo sceglie la Compagnia, con una
+  domanda se nei Fondi ci sono guerrieri di più fazioni.
+- *Esportazione (11.5.3.I).* È comunque un crafting: se l'oggetto non è nella riserva (4.1.2) o
+  l'effetto permanente è già in gioco (4.1.4), la carta non si può nemmeno esportare.
+- *Fiumi come sentieri (11.2.7.II).* Anche per l'adiacenza, non solo per muovere: la Simpatia si
+  diffonde e il legno viaggia lungo i fiumi. Solo la Compagnia ci muove senza governare (11.2.2).
+- *Mercenari (11.2.7.III).* Nel Giorno e nella Sera del compratore contano per lui e non per la
+  Compagnia, anche dove lui non ha pezzi: lì può governare e combattere (mai contro la Compagnia).
+- *Lago (M.3.5).* Chi può nuotare e parte dalla radura del Traghetto sceglie se prenderlo.
+- *Riserva vuota.* La stazione si può piazzare anche senza guerriero di presidio (1.5.4).
+
+Limiti noti: la carta che la Compagnia dà ai Sostenitori con l'Oltraggio era scoperta, ma gli altri
+non la ricordano; le IA ufficiali portate in `root-ai` non comprano servizi.
+
+**Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.

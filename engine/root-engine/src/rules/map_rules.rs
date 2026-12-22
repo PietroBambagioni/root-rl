@@ -6,7 +6,7 @@ use crate::state::{GameState, Step};
 
 impl GameState {
     /// Pezzi di fazione nella radura, pedina del Vagabondo compresa (glossario G.10).
-    fn has_pieces(&self, player: usize, clearing: usize) -> bool {
+    pub(crate) fn has_pieces(&self, player: usize, clearing: usize) -> bool {
         let c = &self.board[clearing];
         c.warriors[player] > 0
             || c.buildings_of(player) > 0

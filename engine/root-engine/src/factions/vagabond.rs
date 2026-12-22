@@ -528,9 +528,7 @@ impl GameState {
         let forests = &self.map.forests;
         let mut options: Vec<usize> = if node < MAX_CLEARINGS {
             let touching = (0..forests.len()).filter(|&f| forests[f].clearings.contains(&node));
-            self.map.adjacent[node]
-                .iter()
-                .copied()
+            self.adjacent_to(player, node)
                 .chain(self.ferry_destinations(node))
                 .chain(touching.map(|f| MAX_CLEARINGS + f))
                 .collect()
@@ -542,15 +540,38 @@ impl GameState {
         // Law V.6.2: mai nella radura della Terra bruciata
         options.retain(|&n| n >= MAX_CLEARINGS || !self.board[n].scorched);
         options.sort_unstable();
+        options.dedup();
         options
     }
 
     /// Muove la pedina; fra due radure non adiacenti il movimento è col Traghetto (Law M.3.5).
     pub(crate) fn move_pawn(&mut self, player: usize, to: usize) {
         let from = self.pawn(player);
+        if self.may_ride_or_swim(player, from, to) {
+            self.stack.push(Step::Crossing {
+                player,
+                from,
+                to,
+                n: 0,
+            });
+            return;
+        }
+        let ferry = from < MAX_CLEARINGS
+            && to < MAX_CLEARINGS
+            && !self.adjacent_to(player, from).any(|c| c == to);
+        self.place_pawn(player, to, ferry);
+    }
+
+    /// Fine del movimento della pedina, poi gli Alleati possono seguirla.
+    pub(crate) fn place_pawn(&mut self, player: usize, to: usize, ferry: bool) {
+        let from = self.pawn(player);
         self.vagabond_mut(player).pawn = Some(to);
-        if from < MAX_CLEARINGS && to < MAX_CLEARINGS && !self.map.adjacent[from].contains(&to) {
+        self.turn_state.pawn_ferried = ferry;
+        if ferry {
             self.use_ferry(player, to);
+        }
+        if from < MAX_CLEARINGS && to < MAX_CLEARINGS {
+            self.stack.push(Step::VagabondAllyMove { player, from, to });
         }
     }
 
@@ -569,9 +590,7 @@ impl GameState {
         let node = self.pawn(player);
         let boots = self.vagabond(player).ready(Item::Boot);
         let to: Vec<usize> = if node < MAX_CLEARINGS {
-            self.map.adjacent[node]
-                .iter()
-                .copied()
+            self.adjacent_to(player, node)
                 .chain(self.ferry_destinations(node))
                 .collect()
         } else {
@@ -582,6 +601,7 @@ impl GameState {
             .filter(|&c| self.boots_to_enter(player, c) <= boots && !self.board[c].scorched)
             .collect();
         to.sort_unstable();
+        to.dedup();
         to
     }
 
@@ -778,7 +798,17 @@ impl GameState {
                 };
                 v.undamaged_swords() + ally
             }
-            None => self.board[clearing].warriors[player],
+            // Law 11.2.7.III: più i mercenari che combattono per lui
+            None => {
+                let c = &self.board[clearing];
+                let hired = match self.mercenaries() {
+                    Some((buyer, company)) if self.turn_state.hired && buyer == player => {
+                        c.warriors[company]
+                    }
+                    _ => 0,
+                };
+                c.warriors[player] + hired
+            }
         }
     }
 
@@ -842,17 +872,10 @@ impl GameState {
     pub(crate) fn move_allies(&mut self, ally: usize, from: usize, to: usize, n: u8) {
         self.board[from].warriors[ally] -= n;
         self.board[to].warriors[ally] += n;
-        if !self.map.adjacent[from].contains(&to) {
+        if self.turn_state.pawn_ferried {
             self.stack.push(Step::Draw { player: ally, n: 1 });
         }
         self.check_outrage(ally, to);
-    }
-
-    /// Dopo un movimento della pedina fra due radure, gli Alleati possono seguirla.
-    pub(crate) fn after_pawn_move(&mut self, player: usize, from: usize, to: usize) {
-        if from < MAX_CLEARINGS && to < MAX_CLEARINGS {
-            self.stack.push(Step::VagabondAllyMove { player, from, to });
-        }
     }
 
     /// Law 9.2.9.IId: a fine battaglia l'Alleato diventa Ostile se ha perso più guerrieri di

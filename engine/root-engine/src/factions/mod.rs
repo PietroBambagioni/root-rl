@@ -2,16 +2,18 @@
 //! della fazione; qui solo le proprietà che servono alle regole comuni.
 
 use crate::board::{BuildingKind, Piece, TokenKind};
-use crate::state::{Button, GameState};
+use crate::state::{Button, GameState, Step};
 use alliance::AllianceState;
 use eyrie::EyrieState;
 use lizard::LizardState;
+use riverfolk::{RiverfolkState, RiverfolkStep};
 use vagabond::VagabondState;
 
 pub(crate) mod alliance;
 pub(crate) mod eyrie;
 pub(crate) mod lizard;
 pub(crate) mod marquise;
+pub(crate) mod riverfolk;
 pub mod vagabond;
 
 /// Stato proprio di una fazione oltre ai pezzi sulla mappa, alla mano e ai punti.
@@ -23,6 +25,7 @@ pub(crate) enum FactionState {
     Alliance(AllianceState),
     Vagabond(VagabondState),
     Lizard(LizardState),
+    Riverfolk(RiverfolkState),
 }
 
 impl FactionState {
@@ -32,6 +35,7 @@ impl FactionState {
             Faction::Alliance => FactionState::Alliance(AllianceState::default()),
             Faction::Vagabond => FactionState::Vagabond(VagabondState::default()),
             Faction::Lizard => FactionState::Lizard(LizardState::default()),
+            Faction::Riverfolk => FactionState::Riverfolk(RiverfolkState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -70,6 +74,8 @@ pub enum Faction {
     // Le fazioni di espansione stanno dopo Generic: è l'ordine del one-hot nell'osservazione
     /// Culto delle Lucertole (Law 10).
     Lizard,
+    /// Compagnia del Fiume (Law 11).
+    Riverfolk,
 }
 
 impl Faction {
@@ -78,18 +84,20 @@ impl Faction {
         self as usize > Faction::Generic as usize
     }
 
-    /// Law 4.1.1: il pezzo di crafting della fazione (sezione Crafting della sua scheda).
-    pub(crate) fn crafting_piece(self) -> Piece {
+    /// Law 4.1.1: pezzi di crafting della fazione (sezione Crafting della sua scheda). Il
+    /// Vagabondo esaurisce martelli (9.2.1) e la Compagnia impegna fondi (11.2.1): non ne hanno.
+    pub(crate) fn crafts_with(self, piece: Piece) -> bool {
         match self {
-            Faction::Marquise | Faction::Generic => Piece::Building(BuildingKind::Workshop),
+            Faction::Marquise | Faction::Generic => {
+                piece == Piece::Building(BuildingKind::Workshop)
+            }
             // Law 7.2.1
-            Faction::Eyrie => Piece::Building(BuildingKind::Roost),
+            Faction::Eyrie => piece == Piece::Building(BuildingKind::Roost),
             // Law 8.2.1
-            Faction::Alliance => Piece::Token(TokenKind::Sympathy),
+            Faction::Alliance => piece == Piece::Token(TokenKind::Sympathy),
             // Law 10.2.1
-            Faction::Lizard => Piece::Building(BuildingKind::Garden),
-            // Law 9.2.1: il Vagabondo fabbrica esaurendo martelli, senza pezzi sulla mappa
-            Faction::Vagabond => unreachable!("il Vagabondo non ha pezzi di crafting"),
+            Faction::Lizard => piece == Piece::Building(BuildingKind::Garden),
+            Faction::Vagabond | Faction::Riverfolk => false,
         }
     }
 
@@ -111,6 +119,7 @@ impl Faction {
             Faction::Vagabond => Some('D'),
             // E è il secondo Vagabondo
             Faction::Lizard => Some('F'),
+            Faction::Riverfolk => Some('G'),
             Faction::Generic => None,
         }
     }
@@ -118,10 +127,12 @@ impl Faction {
     /// Guerrieri della fazione (Law 1.5.1; sezioni Setup).
     pub(crate) fn warriors(self) -> usize {
         match self {
-            Faction::Marquise | Faction::Lizard | Faction::Generic => 25,
-            Faction::Eyrie => 20,
-            Faction::Alliance => 10,
+            Faction::Marquise | Faction::Generic => marquise::WARRIORS,
+            Faction::Eyrie => eyrie::WARRIORS,
+            Faction::Alliance => alliance::WARRIORS,
             Faction::Vagabond => 0,
+            Faction::Lizard => lizard::WARRIORS,
+            Faction::Riverfolk => riverfolk::WARRIORS,
         }
     }
 
@@ -138,27 +149,37 @@ impl GameState {
         self.players.iter().position(|p| p.faction == faction)
     }
 
-    /// Law 1.5.1, 1.5.3: guerrieri nella riserva, cioè né sulla mappa né sulla plancia.
+    /// Law 1.5.1, 1.5.3: guerrieri nella riserva, cioè né sulla mappa né su una plancia.
     pub(crate) fn warrior_supply(&self, player: usize) -> usize {
+        let total = self.players[player].faction.warriors();
+        total.saturating_sub(self.warriors_in_play(player))
+    }
+
+    /// Guerrieri sulla mappa, sulla propria plancia e su quella della Compagnia (11.2.6.I).
+    fn warriors_in_play(&self, player: usize) -> usize {
         let on_map: usize = self
             .board
             .iter()
             .map(|c| usize::from(c.warriors[player]))
             .sum();
-        let on_board = match &self.players[player].state {
-            FactionState::Alliance(a) => usize::from(a.officers),
-            FactionState::Lizard(l) => usize::from(l.acolytes),
-            _ => 0,
-        };
-        self.players[player]
-            .faction
-            .warriors()
-            .saturating_sub(on_map + on_board)
+        let on_boards: u8 = self
+            .players
+            .iter()
+            .enumerate()
+            .map(|(p, other)| match &other.state {
+                FactionState::Alliance(a) if p == player => a.officers,
+                FactionState::Lizard(l) if p == player => l.acolytes,
+                FactionState::Riverfolk(r) => r.held(player),
+                _ => 0,
+            })
+            .sum();
+        on_map + usize::from(on_boards)
     }
 
     pub(crate) fn expansion_daylight_buttons(&self, player: usize) -> Vec<Button> {
         match self.players[player].faction {
             Faction::Lizard => self.lizard_daylight_buttons(player),
+            Faction::Riverfolk => self.riverfolk_daylight_buttons(player),
             _ => Vec::new(),
         }
     }
@@ -168,21 +189,29 @@ impl GameState {
     pub(crate) fn expansion_daylight(&mut self, player: usize, button: Button) -> bool {
         match self.players[player].faction {
             Faction::Lizard => self.lizard_daylight(player, button),
+            Faction::Riverfolk => self.riverfolk_daylight(player, button),
             _ => false,
         }
     }
 
     /// Mette in pila i passi dell'Alba, in ordine inverso.
     pub(crate) fn expansion_birdsong(&mut self, player: usize) {
-        if self.players[player].faction == Faction::Lizard {
-            self.lizard_birdsong(player);
+        match self.players[player].faction {
+            Faction::Lizard => self.lizard_birdsong(player),
+            Faction::Riverfolk => self.stack.push(Step::Riverfolk {
+                player,
+                step: RiverfolkStep::Business,
+            }),
+            _ => {}
         }
     }
 
     /// Mette in pila i passi della Sera, in ordine inverso.
     pub(crate) fn expansion_evening(&mut self, player: usize) {
-        if self.players[player].faction == Faction::Lizard {
-            self.lizard_evening(player);
+        match self.players[player].faction {
+            Faction::Lizard => self.lizard_evening(player),
+            Faction::Riverfolk => self.riverfolk_evening(player),
+            _ => {}
         }
     }
 
@@ -198,6 +227,7 @@ impl GameState {
         match self.players[taker].faction {
             Faction::Alliance => self.alliance_piece_removed(dealer, taker, clearing, piece),
             Faction::Lizard => self.garden_removed(taker),
+            Faction::Riverfolk => self.trade_post_removed(taker, clearing),
             _ => {}
         }
     }
@@ -215,7 +245,7 @@ mod tests {
     use crate::testutil::new_game_on;
 
     /// Fazioni di espansione già scritte.
-    const EXPANSIONS: [Faction; 1] = [Faction::Lizard];
+    const EXPANSIONS: [Faction; 2] = [Faction::Lizard, Faction::Riverfolk];
     const BASE: [Faction; 4] = [
         Faction::Marquise,
         Faction::Eyrie,
@@ -238,7 +268,7 @@ mod tests {
                 }
                 FactionState::Alliance(a) => cards.extend(&a.supporters),
                 FactionState::Lizard(l) => cards.extend(l.lost_souls.iter().chain(&l.revealed)),
-                FactionState::Board | FactionState::Vagabond(_) => {}
+                FactionState::Board | FactionState::Vagabond(_) | FactionState::Riverfolk(_) => {}
             }
         }
         cards.sort_unstable();
@@ -256,17 +286,15 @@ mod tests {
             Piece::Token(T::Keep) => 1,
             Piece::Token(T::Wood) => 8,
             Piece::Token(T::Sympathy) => 10,
+            Piece::Token(T::TradePost) => 9,
         }
     }
 
     fn check(g: &GameState, cards: &[CardId]) {
         assert_eq!(all_cards(g), cards, "carte perse o doppie");
         for (p, player) in g.players.iter().enumerate() {
-            let on_map: usize = g.board.iter().map(|c| usize::from(c.warriors[p])).sum();
-            assert!(
-                on_map <= player.faction.warriors(),
-                "troppi guerrieri a {p}"
-            );
+            let used = g.warriors_in_play(p);
+            assert!(used <= player.faction.warriors(), "troppi guerrieri a {p}");
         }
         let mut pieces: BTreeMap<String, (Piece, usize)> = BTreeMap::new();
         for (c, state) in g.board.iter().enumerate() {

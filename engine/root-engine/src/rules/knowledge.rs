@@ -37,6 +37,11 @@ impl GameState {
             let hand = &p.hand;
             p.known.retain(|(c, _)| hand.contains(c));
         }
+        // Law 11.2.3: la mano della Compagnia è scoperta
+        if let Some(company) = self.seat_of(Faction::Riverfolk) {
+            let p = &mut self.players[company];
+            p.known = p.hand.iter().map(|&c| (c, !(1 << company))).collect();
+        }
     }
 
     /// Un mondo possibile per `viewer`, per la ricerca al tavolo (T4.5). Law 1.2.1: le mani sono

@@ -45,20 +45,24 @@ const PIECES: [Piece; 10] = [
 /// Pezzi delle fazioni di espansione, col loro nome. Ogni tipo è di una sola fazione, quindi basta
 /// una colonna per nodo (quanti ce ne sono) invece di una per giocatore; come azioni stanno in
 /// coda allo spazio.
-const EXTRA_PIECES: [(&str, Piece); 1] = [("Garden", Piece::Building(BuildingKind::Garden))];
+const EXTRA_PIECES: [(&str, Piece); 2] = [
+    ("Garden", Piece::Building(BuildingKind::Garden)),
+    ("TradePost", Piece::Token(TokenKind::TradePost)),
+];
 const BUILDINGS: usize = BUILDING_KINDS.len();
 const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 /// Fazioni nell'ordine di `Faction as usize` (il one-hot della fazione).
-const FACTION_KINDS: [Faction; 6] = [
+const FACTION_KINDS: [Faction; 7] = [
     Faction::Marquise,
     Faction::Eyrie,
     Faction::Alliance,
     Faction::Vagabond,
     Faction::Generic,
     Faction::Lizard,
+    Faction::Riverfolk,
 ];
 const FACTIONS: usize = FACTION_KINDS.len();
 const QUESTIONS: usize = 15;
@@ -414,6 +418,7 @@ impl GameState {
         names.extend(seats("step_player:0"));
         names.extend(seats("step_player:1"));
         names.extend(Self::lizard_feature_names(&kinds));
+        names.extend(Self::riverfolk_feature_names());
         names
     }
 
@@ -462,6 +467,7 @@ impl GameState {
             + 2 * Step::KINDS
             + Self::step_features(k)
             + Self::lizard_features(k)
+            + Self::RIVERFOLK_FEATURES
     }
 
     /// Parametri del passo corrente che non stanno sulla plancia (la carta scelta, la colonna del
@@ -699,6 +705,7 @@ impl GameState {
         f.counts(Step::KINDS, below);
         self.encode_step(&mut f, viewer);
         self.encode_lizard(&mut f);
+        self.encode_riverfolk(&mut f, viewer);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
@@ -846,7 +853,9 @@ impl GameState {
             Some(Step::Outrage {
                 player, alliance, ..
             }) => [Some(*player), Some(*alliance)],
-            Some(Step::Lizard { player, .. }) => [Some(*player), info.and_then(|i| i.other)],
+            Some(Step::Lizard { player, .. } | Step::Riverfolk { player, .. }) => {
+                [Some(*player), info.and_then(|i| i.other)]
+            }
             _ => [None, None],
         };
         for p in players {

@@ -134,7 +134,7 @@ impl GameState {
     }
 
     pub fn eyrie_warrior_supply_for(&self, player: usize) -> usize {
-        self.eyrie_warrior_supply(player)
+        self.warrior_supply(player)
     }
 
     pub fn eyrie_roost_supply_for(&self, player: usize) -> usize {
@@ -186,7 +186,7 @@ impl GameState {
     }
 
     pub fn alliance_warrior_supply_for(&self, player: usize) -> usize {
-        self.alliance_warrior_supply(player)
+        self.warrior_supply(player)
     }
 
     pub fn alliance_has_unbuilt_base(&self, player: usize, suit: Suit) -> bool {

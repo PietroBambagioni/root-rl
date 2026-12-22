@@ -12,28 +12,23 @@ use crate::map::Suit;
 use crate::state::{GameState, Step};
 
 impl GameState {
-    /// Pezzi di crafting del giocatore nella radura (il Vagabondo non ne ha, Law 9.2.1).
+    /// Pezzi di crafting del giocatore nella radura (`Faction::crafts_with`).
     pub(crate) fn crafters(&self, player: usize, clearing: usize) -> u8 {
-        if self.players[player].faction == Faction::Vagabond {
-            return 0;
-        }
+        let faction = self.players[player].faction;
         // Law 10.2.1: solo i giardini dal seme uguale all'Emarginato
-        if self.players[player].faction == Faction::Lizard && !self.is_outcast(player, clearing) {
+        if faction == Faction::Lizard && !self.is_outcast(player, clearing) {
             return 0;
         }
         let c = &self.board[clearing];
-        (match self.players[player].faction.crafting_piece() {
-            Piece::Building(kind) => c
-                .buildings
-                .iter()
-                .filter(|b| b.owner == player && b.kind == kind)
-                .count(),
-            Piece::Token(kind) => c
-                .tokens
-                .iter()
-                .filter(|t| t.owner == player && t.kind == kind)
-                .count(),
-        }) as u8
+        let buildings = c
+            .buildings
+            .iter()
+            .filter(|b| b.owner == player && faction.crafts_with(Piece::Building(b.kind)));
+        let tokens = c
+            .tokens
+            .iter()
+            .filter(|t| t.owner == player && faction.crafts_with(Piece::Token(t.kind)));
+        (buildings.count() + tokens.count()) as u8
     }
 
     /// Pezzi di crafting non ancora attivati in questo turno, per radura.
@@ -55,12 +50,16 @@ impl GameState {
     /// L'icona da pagare quando ne restano `left`: prima i semi precisi, poi quelli qualsiasi
     /// (così i pezzi scelti per i qualsiasi non tolgono quelli che servono a un seme preciso).
     pub(crate) fn craft_icon(&self, card: CardId, left: u8) -> Suit {
+        let mut cost = self.craft_cost(card).to_vec();
+        cost.sort_by_key(|&s| s == Suit::Bird);
+        cost[cost.len() - usize::from(left)]
+    }
+
+    pub(crate) fn craft_cost(&self, card: CardId) -> &[Suit] {
         let Some(craft) = &self.card(card).craft else {
             unreachable!("carta pagata senza costo di crafting");
         };
-        let mut cost = craft.cost.clone();
-        cost.sort_by_key(|&s| s == Suit::Bird);
-        cost[cost.len() - usize::from(left)]
+        &craft.cost
     }
 
     /// Attiva un pezzo in `clearing` per l'icona corrente; con l'ultima la carta è fabbricata.
@@ -86,8 +85,10 @@ impl GameState {
     }
 
     pub(crate) fn can_pay(&self, player: usize, cost: &[Suit]) -> bool {
-        if self.players[player].faction == Faction::Vagabond {
-            return self.vagabond_can_pay(player, cost);
+        match self.players[player].faction {
+            Faction::Vagabond => return self.vagabond_can_pay(player, cost),
+            Faction::Riverfolk => return self.riverfolk_can_pay(player, cost),
+            _ => {}
         }
         let need = |s: Suit| cost.iter().filter(|&&c| c == s).count() as u32;
         let specific = [Suit::Fox, Suit::Rabbit, Suit::Mouse];

@@ -39,6 +39,8 @@ pub enum TokenKind {
     Wood,
     /// Law 8.2.5: segnalino Simpatia dell'Alleanza.
     Sympathy,
+    /// Law 11.2.5: stazione commerciale; il seme stampato è quello della sua radura (11.5.6.III).
+    TradePost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

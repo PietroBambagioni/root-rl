@@ -9,7 +9,7 @@ use crate::state::{GameState, Step};
 /// Law 7.3.2: guerrieri sulla radura iniziale.
 const STARTING_WARRIORS: u8 = 6;
 /// Law 7.3.1: guerrieri e posatoi dell'Eyrie.
-const WARRIORS: usize = 20;
+pub(crate) const WARRIORS: usize = 20;
 pub(crate) const ROOSTS: usize = 7;
 /// Law 7.6: tracciato dei posatoi, punti e carte bonus per spazio scoperto.
 const ROOST_VP: [u32; ROOSTS] = [0, 1, 2, 3, 4, 4, 5];
@@ -170,16 +170,6 @@ impl GameState {
         self.board[clearing].warriors[player] += STARTING_WARRIORS;
     }
 
-    /// Law 7.3.3–7.3.4 e 7.7.3: nuovo leader, Visir nelle colonne indicate.
-    pub(crate) fn eyrie_warrior_supply(&self, player: usize) -> usize {
-        let on_map: usize = self
-            .board
-            .iter()
-            .map(|c| usize::from(c.warriors[player]))
-            .sum();
-        WARRIORS.saturating_sub(on_map)
-    }
-
     pub(crate) fn roosts_on_map(&self, player: usize) -> usize {
         self.buildings_on_map(player, BuildingKind::Roost)
     }
@@ -198,7 +188,7 @@ impl GameState {
     /// posatoio e tre guerrieri si possono piazzare.
     pub(crate) fn new_roost_options(&self, player: usize) -> Vec<usize> {
         if self.roosts_on_map(player) > 0
-            || self.eyrie_warrior_supply(player) < usize::from(NEW_ROOST_WARRIORS)
+            || self.warrior_supply(player) < usize::from(NEW_ROOST_WARRIORS)
         {
             return Vec::new();
         }
@@ -282,7 +272,7 @@ impl GameState {
         let candidates: Vec<usize> = match action {
             // Law 7.5.2.I: un guerriero in una radura con un posatoio
             DecreeAction::Recruit => {
-                if self.eyrie_warrior_supply(player) == 0 {
+                if self.warrior_supply(player) == 0 {
                     return Vec::new();
                 }
                 (0..self.board.len())
@@ -319,7 +309,7 @@ impl GameState {
                 } else {
                     1
                 };
-                let placed = n.min(self.eyrie_warrior_supply(player));
+                let placed = n.min(self.warrior_supply(player));
                 self.board[clearing].warriors[player] += placed as u8;
                 // Law 7.7: il Carismatico con un solo guerriero nella riserva ne piazza uno e la
                 // carta non è risolta del tutto: Tumulto (come nel gioco)
@@ -740,7 +730,7 @@ mod tests {
             DecreeAction::Move,
         );
         // un solo guerriero nella riserva
-        let extra = g.eyrie_warrior_supply(1) as u8 - 1;
+        let extra = g.warrior_supply(1) as u8 - 1;
         g.board[5].warriors[1] += extra;
         let on_map = |g: &GameState| {
             g.board()
