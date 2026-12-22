@@ -692,15 +692,17 @@ impl GameState {
             .collect()
     }
 
-    /// Law 9.5.6: si colpisce un nemico con guerrieri o altri pezzi rimovibili; la pedina
-    /// dell'altro Vagabondo non si rimuove (Law 9.2.2).
+    /// Law 9.5.6: si colpisce un nemico con guerrieri o, senza guerrieri, con altri pezzi; la
+    /// pedina dell'altro Vagabondo (Law 9.2.2) e il Signore della Guerra (14.2.2) non si rimuovono.
     pub(crate) fn strike_targets(&self, player: usize) -> Vec<usize> {
         let c = self.pawn(player);
         self.factions_here(player)
             .into_iter()
             .filter(|&p| {
+                let warriors = self.board[c].warriors[p];
                 self.is_enemy(player, p)
-                    && (self.board[c].warriors[p] > 0 || !self.pieces_of(p, c).is_empty())
+                    && (self.common_warriors(p, c) > 0
+                        || (warriors == 0 && !self.pieces_of(p, c).is_empty()))
             })
             .collect()
     }
@@ -772,8 +774,12 @@ impl GameState {
         }
     }
 
-    /// Law 9.5.4: oggetti fabbricati della fazione aiutata, uno per tipo.
+    /// Law 9.5.4: oggetti fabbricati della fazione aiutata, uno per tipo. Law 14.2.4: quelli delle
+    /// Centurie sono nel Tesoro, che non è il riquadro degli oggetti fabbricati.
     pub(crate) fn aid_items(&self, target: usize) -> Vec<(Item, ItemState)> {
+        if self.players[target].faction == Faction::Hundreds {
+            return Vec::new();
+        }
         ITEMS
             .iter()
             .filter(|i| self.players[target].items.contains(i))
@@ -875,7 +881,7 @@ impl GameState {
     pub(crate) fn allies_to_move(&self, player: usize, from: usize, to: usize) -> Vec<usize> {
         self.allies_here(player, from, player)
             .into_iter()
-            .filter(|&a| self.may_move_between(a, from, to))
+            .filter(|&a| self.common_warriors(a, from) > 0 && self.may_move_between(a, from, to))
             .collect()
     }
 

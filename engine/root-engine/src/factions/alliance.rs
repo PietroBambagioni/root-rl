@@ -174,7 +174,8 @@ impl GameState {
             self.full_removal(enemy, clearing);
         }
         for enemy in self.enemies(player) {
-            let warriors = std::mem::take(&mut self.board[clearing].warriors[enemy]);
+            let warriors = self.common_warriors(enemy, clearing);
+            self.board[clearing].warriors[enemy] -= warriors;
             if warriors > 0 {
                 self.warriors_removed(enemy, clearing, warriors);
             }

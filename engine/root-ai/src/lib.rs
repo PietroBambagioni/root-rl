@@ -71,7 +71,7 @@ impl TuberAi {
         }
 
         if state.faction(player).is_expansion() {
-            // nessun profilo da portare: mosse legali a caso
+            // il loro profilo ufficiale non è ancora stato portato: mosse legali a caso
             return Some(legal[self.rng.below(legal.len() as u64) as usize]);
         }
 

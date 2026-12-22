@@ -13,6 +13,7 @@ use crate::factions::corvid::CorvidStep;
 use crate::factions::duchy::DuchyStep;
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
+use crate::factions::hundreds::{HundredsStep, MOB_DIE};
 use crate::factions::lizard::LizardStep;
 use crate::factions::riverfolk::RiverfolkStep;
 use crate::factions::vagabond::{self, Character, ItemState, QuestId};
@@ -240,11 +241,33 @@ pub enum Button {
     Trick,
     /// Law 13.2.4: un nemico dei Corvi prova a indovinare un complotto coperto.
     Expose,
+    /// Law 14.5.3: fai avanzare il Signore della Guerra.
+    Advance,
+    /// Law 14.2.3: l'oggetto fabbricato va nel Tesoro, o si toglie per i punti.
+    Hoard,
+    Scrap,
+    /// Law 14.2.5: dichiara il Saccheggio.
+    Loot,
+    /// Il Signore della Guerra è fra i guerrieri mossi, o fra quelli tolti.
+    Warlord,
+    /// Law 14.7.3: tira il dado della folla.
+    RollMob,
+    /// No a una proposta di fazione.
+    Decline,
+    /// Law 14.7: gli umori delle Centurie.
+    Bitter,
+    Grandiose,
+    Jubilant,
+    Lavish,
+    Relentless,
+    Rowdy,
+    Stubborn,
+    Wrathful,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 59] = [
+    pub const ALL: [Button; 74] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -304,6 +327,21 @@ impl Button {
         Button::Plot,
         Button::Trick,
         Button::Expose,
+        Button::Advance,
+        Button::Hoard,
+        Button::Scrap,
+        Button::Loot,
+        Button::Warlord,
+        Button::RollMob,
+        Button::Decline,
+        Button::Bitter,
+        Button::Grandiose,
+        Button::Jubilant,
+        Button::Lavish,
+        Button::Relentless,
+        Button::Rowdy,
+        Button::Stubborn,
+        Button::Wrathful,
     ];
     pub const COUNT: usize = Button::ALL.len();
     /// Bottoni delle fazioni base: nello spazio delle azioni gli altri vanno in coda, dopo le
@@ -363,6 +401,8 @@ pub enum Chance {
     /// Law 9.7.1: quale dei due Vagabondi prepara per primo (`ChanceOutcome::Index`: 0 = quello
     /// col seggio più basso).
     FirstVagabond,
+    /// Law 14.4.1: il dado della folla (`ChanceOutcome::Index`: volpe, coniglio, topo).
+    MobDie,
 }
 
 /// I 12 segnalini seme: 4 volpi, 4 conigli, 4 topi.
@@ -885,6 +925,15 @@ pub enum Step {
         player: usize,
         step: CorvidStep,
     },
+    /// Law 14: Signore delle Centurie.
+    Hundreds {
+        player: usize,
+        step: HundredsStep,
+    },
+    /// Law 14.4.1, 14.7.3: il dado della folla, se la folla può allargarsi.
+    MobDie {
+        player: usize,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -917,18 +966,20 @@ impl Step {
             Step::Riverfolk { step, .. } => Some(step.info()),
             Step::Duchy { step, .. } => Some(step.info()),
             Step::Corvid { step, .. } => Some(step.info()),
+            Step::Hundreds { step, .. } => Some(step.info()),
             _ => None,
         }
     }
 
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = Self::CORVID + CorvidStep::KINDS;
+    pub(crate) const KINDS: usize = Self::HUNDREDS + HundredsStep::KINDS + 1;
     /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
     /// `step:N` dell'osservazione: si aggiungono solo in coda.
     const LIZARD: usize = 107;
     const RIVERFOLK: usize = Self::LIZARD + LizardStep::KINDS;
     const DUCHY: usize = Self::RIVERFOLK + RiverfolkStep::KINDS;
     const CORVID: usize = Self::DUCHY + DuchyStep::KINDS;
+    const HUNDREDS: usize = Self::CORVID + CorvidStep::KINDS;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -1058,6 +1109,11 @@ impl Step {
                 let info = step.info();
                 (Self::CORVID + info.kind, info.focus)
             }
+            Step::Hundreds { step, .. } => {
+                let info = step.info();
+                (Self::HUNDREDS + info.kind, info.focus)
+            }
+            Step::MobDie { .. } => (Self::HUNDREDS + HundredsStep::KINDS, [None, None]),
         }
     }
 }
@@ -1107,6 +1163,11 @@ pub(crate) struct TurnState {
     pub(crate) hired: bool,
     /// Law M.3.5: l'ultimo movimento della pedina è stato col Traghetto.
     pub(crate) pawn_ferried: bool,
+    /// Battaglia in corso: Saccheggio dichiarato (Law 14.2.5), Bitter già offerto (14.7.1) e chi ha
+    /// già ignorato il primo colpo (14.7.7).
+    pub(crate) looting: bool,
+    pub(crate) bitter_offered: bool,
+    pub(crate) hit_ignored: [bool; MAX_PLAYERS],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1553,6 +1614,9 @@ impl GameState {
             (Some(Step::Corvid { player, step }), action) => {
                 self.corvid_apply(player, step, action);
             }
+            (Some(Step::Hundreds { player, step }), action) => {
+                self.hundreds_apply(player, step, action);
+            }
             (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
             }
@@ -1685,6 +1749,7 @@ impl GameState {
                         unreachable!("colpi all'Alleato senza Alleato");
                     };
                     self.board[c].warriors[ally] -= n;
+                    self.warlord_hit(ally, c, 0);
                     self.turn_state.ally_hits += n;
                     self.warriors_removed(ally, c, n);
                 }
@@ -2218,6 +2283,10 @@ impl GameState {
             Pending::Chance(Chance::FirstVagabond) => {
                 Ok(ChanceOutcome::Index(self.rng.below(2) as usize))
             }
+            Pending::Chance(Chance::MobDie) => {
+                let sides = MOB_DIE.len() as u64;
+                Ok(ChanceOutcome::Index(self.rng.below(sides) as usize))
+            }
             Pending::Chance(
                 Chance::SuitMarkers { clearings: n }
                 | Chance::Quests { cards: n }
@@ -2289,6 +2358,12 @@ impl GameState {
             {
                 self.place_ruin_items(&perm);
                 self.stack.pop();
+            }
+            (Chance::MobDie, ChanceOutcome::Index(i)) if i < MOB_DIE.len() => {
+                let Some(Step::MobDie { player }) = self.stack.pop() else {
+                    unreachable!("dado della folla senza il suo passo");
+                };
+                self.mob_rolled(player, MOB_DIE[i]);
             }
             (Chance::FirstVagabond, ChanceOutcome::Index(i)) if i < 2 => {
                 let Some(Step::VagabondOrder { first, second }) = self.stack.pop() else {
@@ -2512,6 +2587,9 @@ impl GameState {
                         self.stack.push(Step::VagabondEnlist { defender, arbiter });
                         continue;
                     }
+                    if self.offer_bitter([attacker, defender], clearing) {
+                        continue;
+                    }
                     return Pending::Chance(Chance::BattleDice);
                 }
                 Step::VagabondEnlist { defender, arbiter } => {
@@ -2611,8 +2689,9 @@ impl GameState {
                     });
                 }
                 Step::RuinItems => {
+                    // Law 14.3.3: una serie anche per le Centurie senza Vagabondi
                     return Pending::Chance(Chance::RuinItems {
-                        items: self.ruins() * self.vagabonds().len(),
+                        items: self.ruins() * self.vagabonds().len().max(1),
                     });
                 }
                 Step::VagabondOrder { .. } => return Pending::Chance(Chance::FirstVagabond),
@@ -2693,7 +2772,7 @@ impl GameState {
                         player,
                         question: Question::Number {
                             min: 0,
-                            max: u32::from(self.board[from].warriors[ally]),
+                            max: u32::from(self.common_warriors(ally, from)),
                         },
                     };
                 }
@@ -3006,6 +3085,10 @@ impl GameState {
                             Faction::Corvid => Step::Corvid {
                                 player,
                                 step: CorvidStep::Scatter { suit: Suit::Fox },
+                            },
+                            Faction::Hundreds => Step::Hundreds {
+                                player,
+                                step: HundredsStep::Corner,
                             },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
@@ -3460,6 +3543,18 @@ impl GameState {
                         return decision;
                     }
                 }
+                Step::Hundreds { player, step } => {
+                    let question = self.hundreds_question(player, step);
+                    if let Some(decision) = self.ask(player, question) {
+                        return decision;
+                    }
+                }
+                Step::MobDie { player } => {
+                    if self.mobs_can_spread(player) {
+                        return Pending::Chance(Chance::MobDie);
+                    }
+                    self.stack.pop();
+                }
                 Step::Crossing { player, .. } => {
                     return Pending::Decision {
                         player,
@@ -3629,6 +3724,7 @@ impl GameState {
                 Some(Step::Riverfolk { player, step }) => self.riverfolk_apply(player, step, only),
                 Some(Step::Duchy { player, step }) => self.duchy_apply(player, step, only),
                 Some(Step::Corvid { player, step }) => self.corvid_apply(player, step, only),
+                Some(Step::Hundreds { player, step }) => self.hundreds_apply(player, step, only),
                 _ => unreachable!("domanda di fazione senza il passo che la chiede"),
             }
             return None;

@@ -30,6 +30,8 @@ pub enum BuildingKind {
     /// Law 12: cittadelle e mercati del Ducato.
     Citadel,
     Market,
+    /// Law 14: roccaforte delle Centurie.
+    Stronghold,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +58,8 @@ pub enum TokenKind {
     Snare,
     Extortion,
     Raid,
+    /// Law 14: folla delle Centurie.
+    Mob,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

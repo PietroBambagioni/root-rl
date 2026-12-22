@@ -377,9 +377,9 @@ impl GameState {
     }
 
     /// Nemici con un guerriero da convertire nella radura.
-    fn convert_targets(&self, player: usize, clearing: usize) -> Vec<usize> {
+    pub(crate) fn convert_targets(&self, player: usize, clearing: usize) -> Vec<usize> {
         let mut enemies = self.enemies(player);
-        enemies.retain(|&e| self.board[clearing].warriors[e] > 0);
+        enemies.retain(|&e| self.common_warriors(e, clearing) > 0);
         enemies
     }
 

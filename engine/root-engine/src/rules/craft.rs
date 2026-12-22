@@ -6,6 +6,7 @@
 use crate::board::Piece;
 use crate::cards::{Card, CardId, CraftEffect, Item};
 use crate::factions::eyrie::Leader;
+use crate::factions::hundreds::HundredsStep;
 use crate::factions::vagabond::ItemState;
 use crate::factions::Faction;
 use crate::map::Suit;
@@ -167,6 +168,15 @@ impl GameState {
             unreachable!("carta fabbricata senza costo di crafting");
         };
         match craft.effect {
+            // Law 14.2.3: le Centurie scelgono se tenere l'oggetto o prendere i punti
+            CraftEffect::Item(item) if self.players[player].faction == Faction::Hundreds => {
+                self.item_supply[item as usize] -= 1;
+                self.play_card(player, card);
+                self.stack.push(Step::Hundreds {
+                    player,
+                    step: HundredsStep::Trade { card },
+                });
+            }
             CraftEffect::Item(item) => {
                 self.item_supply[item as usize] -= 1;
                 if self.players[player].faction == Faction::Vagabond {

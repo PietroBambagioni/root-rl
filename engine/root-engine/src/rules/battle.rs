@@ -2,7 +2,7 @@
 //! radura → difensore → imboscata del difensore → imboscata dell'attaccante (sventa) → dadi.
 //! Effetti "prima/dopo il tiro" delle carte e regole di fazione arrivano con crafting e T3.3+.
 
-use crate::board::{Piece, MAX_CLEARINGS};
+use crate::board::{Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::CardId;
 use crate::factions::eyrie::Leader;
 use crate::factions::Faction;
@@ -71,10 +71,16 @@ impl GameState {
         t.arbiter_offered = false;
         t.arbiter = None;
         t.instigator = instigator;
+        t.looting = false;
+        t.bitter_offered = false;
+        t.hit_ignored = [false; MAX_PLAYERS];
         t.hired = self
             .mercenaries()
             .is_some_and(|(buyer, company)| buyer == attacker && company != defender);
         self.turn_state = t;
+        if self.offer_loot(attacker, defender, clearing) {
+            return;
+        }
         self.stack.push(Step::BattleAmbush {
             attacker,
             defender,
@@ -114,8 +120,9 @@ impl GameState {
     /// guerrieri la battaglia continua con il tiro. Il tiro va in pila prima dei colpi, così le
     /// reazioni alla rimozione (es. Ospedali da campo) si risolvono subito.
     pub(crate) fn resolve_ambush(&mut self, attacker: usize, defender: usize, clearing: usize) {
+        let hits = self.ignore_first_hit(attacker, clearing, AMBUSH_HITS);
         // la pedina del Vagabondo non si toglie: la sua battaglia continua sempre
-        if u32::from(self.battle_warriors(attacker, clearing)) > AMBUSH_HITS
+        if u32::from(self.battle_warriors(attacker, clearing)) > hits
             || self.players[attacker].faction == Faction::Vagabond
         {
             self.stack.push(Step::BattleRoll {
@@ -124,7 +131,7 @@ impl GameState {
                 clearing,
             });
         }
-        self.deal_hits(defender, attacker, clearing, AMBUSH_HITS);
+        self.deal_hits(defender, attacker, clearing, hits);
     }
 
     /// Law 4.3.3: tiro. Il più alto all'attaccante, il più basso al difensore, al massimo i
@@ -146,6 +153,10 @@ impl GameState {
             Some(a) if !self.digital_arbiter => self.vagabond(a).undamaged_swords(),
             _ => 0,
         };
+        // Law 14.2.5: chi saccheggia non infligge colpi tirati
+        if self.turn_state.looting {
+            high = 0;
+        }
         let rolled = [
             high.min(self.battle_warriors(attacker, clearing)),
             low.min(self.battle_warriors(defender, clearing) + arbiter),
@@ -186,8 +197,12 @@ impl GameState {
         }
         // Law 13.2.5: Agenti Infiltrati
         defender_hits += u32::from(self.embedded_agents(defender, clearing));
+        attacker_hits += u32::from(self.wrathful(attacker, clearing));
         attacker_hits += u32::from(mods.brutal) + u32::from(mods.swift_strike[0]);
         defender_hits += u32::from(mods.sappers) + u32::from(mods.swift_strike[1]);
+        // Law 4.3.5.III: colpi ignorati
+        let attacker_hits = self.ignore_first_hit(defender, clearing, attacker_hits);
+        let defender_hits = self.ignore_first_hit(attacker, clearing, defender_hits);
         // Law 4.3.6: prima i guerrieri di entrambi; poi edifici e segnalini, prima quelli del
         // difensore (come nel gioco: i colpi dell'attaccante e poi quelli del difensore); le
         // reazioni alla rimozione (es. Ospedali da campo) a battaglia finita
@@ -227,6 +242,7 @@ impl GameState {
         if let Some(company) = hired {
             c.warriors[company] -= (hit - own_hits) as u8;
         }
+        self.warlord_hit(taker, clearing, own_hits as u8);
         (own_hits as u8, hits - hit)
     }
 

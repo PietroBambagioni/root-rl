@@ -136,7 +136,7 @@ impl GameState {
             .filter(|&c| left & 1 << c != 0)
             .filter(|&c| {
                 self.enemies(player).into_iter().any(|e| {
-                    self.board[c].warriors[e] > 0
+                    self.common_warriors(e, c) > 0
                         || !self.pieces_of(e, c).is_empty()
                         || self.pawn_in(e, c)
                 })
@@ -176,7 +176,8 @@ impl GameState {
             if self.mercenaries() == Some((player, enemy)) {
                 continue;
             }
-            let w = std::mem::take(&mut self.board[c].warriors[enemy]);
+            let w = self.common_warriors(enemy, c);
+            self.board[c].warriors[enemy] -= w;
             if w > 0 {
                 if self.players[player].faction == Faction::Vagabond {
                     self.warrior_removed_by_vagabond(player, enemy);
@@ -317,7 +318,7 @@ impl GameState {
 
     pub(crate) fn own_warrior_clearings(&self, player: usize) -> Vec<usize> {
         (0..self.board.len())
-            .filter(|&c| self.board[c].warriors[player] > 0)
+            .filter(|&c| self.common_warriors(player, c) > 0)
             .collect()
     }
 

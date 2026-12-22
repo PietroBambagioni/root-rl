@@ -316,6 +316,7 @@ impl GameState {
             }
             (CorvidStep::LastExposure, Action::Clearing(clearing)) => {
                 self.push_corvid(player, CorvidStep::LastExposure);
+                self.incite_again(player);
                 self.push_corvid(player, CorvidStep::ExposeCard { clearing });
             }
             (CorvidStep::ExposeCard { clearing }, Action::Card(card)) => {
@@ -586,6 +587,8 @@ impl GameState {
             Faction::Vagabond => 1,
             // Law 11.6.2: i tre prezzi
             Faction::Riverfolk => 3,
+            // Law 14.6: prima di Opprimere, che conta i pezzi nemici
+            Faction::Hundreds => 3,
             Faction::Generic => 0,
             // pesca e scarto
             _ => 2,
@@ -1104,6 +1107,27 @@ mod tests {
         assert_eq!(evening(Faction::Marquise), 1);
         assert_eq!(evening(Faction::Alliance), 1);
         assert_eq!(evening(Faction::Vagabond), 2);
+        assert_eq!(evening(Faction::Hundreds), 1);
+    }
+
+    #[test]
+    fn the_hundreds_may_incite_again_after_an_exposure() {
+        // Law 13.2.4, 14.6.1: il complotto tolto può liberare una radura da Opprimere
+        let mut g = table(Faction::Hundreds);
+        g.board[0].warriors[2] = 1;
+        facedown(&mut g, 0, Plot::Raid);
+        give(&mut g, 2, "fox_anvil");
+        g.current = 2;
+        g.start(Step::Evening);
+        g.apply(Action::Pass).unwrap(); // niente folla, per ora
+        g.apply(Action::Clearing(0)).unwrap();
+        g.apply(guess(Plot::Raid)).unwrap();
+        assert_eq!(g.vp(2), 1);
+        // la carta mostrata è ancora in mano e si può spendere per la folla
+        assert_eq!(g.legal_actions(), vec![Action::Clearing(0), Action::Pass]);
+        g.apply(Action::Clearing(0)).unwrap();
+        assert_eq!(g.vp(2), 2);
+        assert!(g.board[0].tokens.iter().any(|t| t.kind == TokenKind::Mob));
     }
 
     #[test]

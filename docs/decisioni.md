@@ -511,3 +511,32 @@ le ipotesi sbagliate, che seguono il segnalino negli scambi. I mondi ipotetici d
 esempio da come giocano i Corvi, non ci sono.
 
 **Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.
+
+## D26. Signore delle Centurie: letture della Law da confermare
+
+22/12/2026 · `T3.11` · proposta di Claude
+
+**Contesto.** Punti delle Centurie (Law 14) in cui la Law tace o si presta a più letture.
+
+**Decisione e motivo.**
+- *Il Signore della Guerra (14.2.2)* è un guerriero contato nella sua radura. In battaglia, se i colpi
+  non tolgono tutti i guerrieri, chi li subisce decide se lui è fra i caduti (4.3.6): può convenire,
+  perché l'Unzione lo rimette dove si vuole. Fuori battaglia non lo toglie niente: Favori, Rivolta,
+  Bomba, Terra bruciata, Conversione, Esattore. Con lui da solo nella radura il Vagabondo non può
+  usare il Colpo neanche sui pezzi, che la Law (9.5.6) concede solo contro chi non ha guerrieri lì.
+- *Tesoro (14.2.4).* Non è il riquadro degli oggetti fabbricati, quindi l'Aiuto del Vagabondo non può
+  prenderne.
+- *Saccheggio (14.2.5).* Si dichiara prima dell'imboscata. Se alla fine le Centurie governano, un
+  oggetto lo prendono per forza, e scelgono quale.
+- *Raze (14.4.1).* Le radure si risolvono in ordine fisso, come nel gioco digitale: l'esito non cambia.
+  Il dado si tira solo se almeno un seme avrebbe una radura; le tre facce sono equiprobabili.
+- *Avanzata (14.5.3).* Non si può spendere senza muovere né combattere.
+- *Opprimere e Rowdy (14.6.2, 14.7.6).* La pedina del Vagabondo è un pezzo nemico, i mercenari no
+  (glossario, "Enemy Piece"); il gioco digitale fa lo stesso per Opprimere.
+- *Bitter (14.7.1)* vale anche in difesa, e si offre solo se c'è un guerriero da piazzare.
+- *Stubborn (14.7.7).* Il primo colpo ignorato può essere quello di un'imboscata; poi nella stessa
+  battaglia si contano tutti.
+- *Esposizione dei Corvi (13.2.4).* L'ultima occasione è prima di Opprimere, perché togliere un
+  complotto può liberare una radura; dopo si può ancora incitare.
+
+**Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.

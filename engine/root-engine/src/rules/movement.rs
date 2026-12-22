@@ -111,6 +111,7 @@ impl GameState {
             self.use_ferry(player, to);
         }
         self.check_outrage(player, to);
+        self.warlord_follows(player, from, to);
     }
 }
 

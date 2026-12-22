@@ -45,7 +45,7 @@ const PIECES: [Piece; 10] = [
 /// Pezzi delle fazioni di espansione, col loro nome. Ogni tipo è di una sola fazione, quindi basta
 /// una colonna per nodo (quanti ce ne sono) invece di una per giocatore; come azioni stanno in
 /// coda allo spazio.
-const EXTRA_PIECES: [(&str, Piece); 10] = [
+const EXTRA_PIECES: [(&str, Piece); 12] = [
     ("Garden", Piece::Building(BuildingKind::Garden)),
     ("TradePost", Piece::Token(TokenKind::TradePost)),
     ("Citadel", Piece::Building(BuildingKind::Citadel)),
@@ -56,6 +56,8 @@ const EXTRA_PIECES: [(&str, Piece); 10] = [
     ("Snare", Piece::Token(TokenKind::Snare)),
     ("Extortion", Piece::Token(TokenKind::Extortion)),
     ("Raid", Piece::Token(TokenKind::Raid)),
+    ("Stronghold", Piece::Building(BuildingKind::Stronghold)),
+    ("Mob", Piece::Token(TokenKind::Mob)),
 ];
 /// Azioni delle fazioni di espansione: bottoni, pezzi e la Tana del Ducato (12.2.2).
 const EXTRA_BUTTONS: usize = Button::COUNT - Button::BASE_COUNT;
@@ -66,7 +68,7 @@ const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 /// Fazioni nell'ordine di `Faction as usize` (il one-hot della fazione).
-const FACTION_KINDS: [Faction; 9] = [
+const FACTION_KINDS: [Faction; 10] = [
     Faction::Marquise,
     Faction::Eyrie,
     Faction::Alliance,
@@ -76,6 +78,7 @@ const FACTION_KINDS: [Faction; 9] = [
     Faction::Riverfolk,
     Faction::Duchy,
     Faction::Corvid,
+    Faction::Hundreds,
 ];
 const FACTIONS: usize = FACTION_KINDS.len();
 const QUESTIONS: usize = 15;
@@ -128,7 +131,7 @@ pub const CLEARING_ACTIONS: usize = CLEARING;
 const NODE_FOREST: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 4;
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
 pub const CLEARING_FEATURES: usize =
-    NODE_FOREST + 1 + 2 * MAX_PLAYERS + EXTRA_PIECES.len() + GameState::PLOT_FEATURES;
+    NODE_FOREST + 1 + 2 * MAX_PLAYERS + EXTRA_PIECES.len() + GameState::PLOT_FEATURES + 1;
 
 /// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
 /// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
@@ -170,6 +173,7 @@ pub fn clearing_feature_names() -> Vec<String> {
         .extend((0..MAX_PLAYERS).flat_map(|r| [format!("p{r}:buildings"), format!("p{r}:tokens")]));
     names.extend(EXTRA_PIECES.map(|(name, _)| format!("piece:{name}")));
     names.extend(GameState::plot_feature_names());
+    names.push("warlord".to_string());
     names
 }
 
@@ -439,6 +443,7 @@ impl GameState {
         names.extend(Self::lizard_feature_names(&kinds));
         names.extend(Self::riverfolk_feature_names());
         names.extend(Self::duchy_feature_names(&kinds));
+        names.extend(Self::hundreds_feature_names());
         names
     }
 
@@ -489,6 +494,7 @@ impl GameState {
             + Self::lizard_features(k)
             + Self::RIVERFOLK_FEATURES
             + Self::duchy_features(k)
+            + Self::HUNDREDS_FEATURES
     }
 
     /// Parametri del passo corrente che non stanno sulla plancia (la carta scelta, la colonna del
@@ -583,6 +589,7 @@ impl GameState {
                 f.push(state.count_of(piece) as f32);
             }
             self.encode_plots(&mut f, viewer, c);
+            f.flag(self.has_warlord(c));
         }
         // Law 2.4: le righe delle foreste, segnate da `NODE_FOREST`
         for i in 0..self.map.forests.len() {
@@ -729,6 +736,7 @@ impl GameState {
         self.encode_lizard(&mut f);
         self.encode_riverfolk(&mut f, viewer);
         self.encode_duchy(&mut f);
+        self.encode_hundreds(&mut f);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
@@ -880,7 +888,8 @@ impl GameState {
                 Step::Lizard { player, .. }
                 | Step::Riverfolk { player, .. }
                 | Step::Duchy { player, .. }
-                | Step::Corvid { player, .. },
+                | Step::Corvid { player, .. }
+                | Step::Hundreds { player, .. },
             ) => [Some(*player), info.and_then(|i| i.other)],
             _ => [None, None],
         };

@@ -7,6 +7,7 @@ use alliance::AllianceState;
 use corvid::CorvidState;
 use duchy::{DuchyState, DuchyStep};
 use eyrie::EyrieState;
+use hundreds::HundredsState;
 use lizard::LizardState;
 use riverfolk::{RiverfolkState, RiverfolkStep};
 use vagabond::VagabondState;
@@ -15,6 +16,7 @@ pub(crate) mod alliance;
 pub(crate) mod corvid;
 pub(crate) mod duchy;
 pub(crate) mod eyrie;
+pub(crate) mod hundreds;
 pub(crate) mod lizard;
 pub(crate) mod marquise;
 pub(crate) mod riverfolk;
@@ -32,6 +34,7 @@ pub(crate) enum FactionState {
     Riverfolk(RiverfolkState),
     Duchy(DuchyState),
     Corvid(CorvidState),
+    Hundreds(HundredsState),
 }
 
 impl FactionState {
@@ -44,6 +47,7 @@ impl FactionState {
             Faction::Riverfolk => FactionState::Riverfolk(RiverfolkState::default()),
             Faction::Duchy => FactionState::Duchy(DuchyState::default()),
             Faction::Corvid => FactionState::Corvid(CorvidState::default()),
+            Faction::Hundreds => FactionState::Hundreds(HundredsState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -88,10 +92,12 @@ pub enum Faction {
     Duchy,
     /// Congiura dei Corvi (Law 13).
     Corvid,
+    /// Signore delle Centurie (Law 14).
+    Hundreds,
 }
 
 impl Faction {
-    /// Le fazioni fuori dalla scatola base: l'IA ufficiale (`root-ai`) non ha il loro profilo.
+    /// Le fazioni fuori dalla scatola base: in `root-ai` manca il loro profilo.
     pub fn is_expansion(self) -> bool {
         self as usize > Faction::Generic as usize
     }
@@ -125,6 +131,8 @@ impl Faction {
                         | TokenKind::Raid
                 )
             ),
+            // Law 14.2.1
+            Faction::Hundreds => piece == Piece::Building(BuildingKind::Stronghold),
             Faction::Vagabond | Faction::Riverfolk => false,
         }
     }
@@ -151,11 +159,12 @@ impl Faction {
             Faction::Riverfolk => Some('G'),
             Faction::Duchy => Some('H'),
             Faction::Corvid => Some('I'),
+            Faction::Hundreds => Some('J'),
             Faction::Generic => None,
         }
     }
 
-    /// Guerrieri della fazione (Law 1.5.1; sezioni Setup).
+    /// Guerrieri della fazione (Law 1.5.1; sezioni Setup), senza il Signore della Guerra (14.2.2).
     pub(crate) fn warriors(self) -> usize {
         match self {
             Faction::Marquise | Faction::Generic => marquise::WARRIORS,
@@ -166,14 +175,19 @@ impl Faction {
             Faction::Riverfolk => riverfolk::WARRIORS,
             Faction::Duchy => duchy::WARRIORS,
             Faction::Corvid => corvid::WARRIORS,
+            Faction::Hundreds => hundreds::WARRIORS,
         }
     }
 
-    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2, 12.3.3).
+    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2, 12.3.3, 14.3.2).
     pub(crate) fn starts_in_corner(self) -> bool {
         matches!(
             self,
-            Faction::Marquise | Faction::Eyrie | Faction::Lizard | Faction::Duchy
+            Faction::Marquise
+                | Faction::Eyrie
+                | Faction::Lizard
+                | Faction::Duchy
+                | Faction::Hundreds
         )
     }
 }
@@ -210,7 +224,12 @@ impl GameState {
                 _ => 0,
             })
             .sum();
-        on_map + usize::from(on_boards)
+        // Law 14.2.2: il Signore della Guerra sta nella radura ma non viene dalla riserva
+        let warlord = match &self.players[player].state {
+            FactionState::Hundreds(h) => usize::from(h.warlord.is_some()),
+            _ => 0,
+        };
+        on_map + usize::from(on_boards) - warlord
     }
 
     pub(crate) fn expansion_daylight_buttons(&self, player: usize) -> Vec<Button> {
@@ -219,6 +238,7 @@ impl GameState {
             Faction::Riverfolk => self.riverfolk_daylight_buttons(player),
             Faction::Duchy => self.duchy_daylight_buttons(player),
             Faction::Corvid => self.corvid_daylight_buttons(player),
+            Faction::Hundreds => self.hundreds_daylight_buttons(player),
             _ => Vec::new(),
         }
     }
@@ -231,6 +251,7 @@ impl GameState {
             Faction::Riverfolk => self.riverfolk_daylight(player, button),
             Faction::Duchy => self.duchy_daylight(player, button),
             Faction::Corvid => self.corvid_daylight(player, button),
+            Faction::Hundreds => self.hundreds_daylight(player, button),
             _ => false,
         }
     }
@@ -248,6 +269,7 @@ impl GameState {
                 step: DuchyStep::Muster,
             }),
             Faction::Corvid => self.corvid_birdsong(player),
+            Faction::Hundreds => self.hundreds_birdsong(player),
             _ => {}
         }
     }
@@ -259,6 +281,7 @@ impl GameState {
             Faction::Riverfolk => self.riverfolk_evening(player),
             Faction::Duchy => self.duchy_evening(player),
             Faction::Corvid => self.corvid_evening(player),
+            Faction::Hundreds => self.hundreds_evening(player),
             _ => {}
         }
     }
@@ -295,11 +318,12 @@ mod tests {
     use crate::testutil::new_game_on;
 
     /// Fazioni di espansione già scritte.
-    const EXPANSIONS: [Faction; 4] = [
+    const EXPANSIONS: [Faction; 5] = [
         Faction::Lizard,
         Faction::Riverfolk,
         Faction::Duchy,
         Faction::Corvid,
+        Faction::Hundreds,
     ];
     const BASE: [Faction; 4] = [
         Faction::Marquise,
@@ -327,7 +351,8 @@ mod tests {
                 FactionState::Board
                 | FactionState::Vagabond(_)
                 | FactionState::Riverfolk(_)
-                | FactionState::Corvid(_) => {}
+                | FactionState::Corvid(_)
+                | FactionState::Hundreds(_) => {}
             }
         }
         cards.sort_unstable();
@@ -343,6 +368,7 @@ mod tests {
             Piece::Building(B::Base(_)) => 1,
             Piece::Building(B::Garden) => 15,
             Piece::Building(B::Citadel | B::Market) => 3,
+            Piece::Building(B::Stronghold) => 6,
             Piece::Token(T::Keep) => 1,
             Piece::Token(T::Wood) => 8,
             Piece::Token(T::Sympathy) => 10,
@@ -350,6 +376,7 @@ mod tests {
             Piece::Token(T::Tunnel) => 3,
             Piece::Token(T::Plot) => 8,
             Piece::Token(T::Bomb | T::Snare | T::Extortion | T::Raid) => 2,
+            Piece::Token(T::Mob) => 5,
         }
     }
 
@@ -371,6 +398,17 @@ mod tests {
         }
         for (name, (piece, n)) in pieces {
             assert!(n <= limit(piece), "{n} pezzi {name}");
+        }
+        if let Some(p) = g.seat_of(Faction::Hundreds) {
+            let items = &g.players[p].items;
+            // Law 14.2.4: quattro per tracciato, più quello che si sta scambiando
+            assert!(items.len() <= 9, "Tesoro: {items:?}");
+            if let Some(c) = g.hundreds(p).warlord {
+                assert!(
+                    g.board[c].warriors[p] > 0,
+                    "Signore della Guerra fuori da {c}"
+                );
+            }
         }
         if let Some(p) = g.seat_of(Faction::Corvid) {
             // un tipo per ogni segnalino coperto, due segnalini per tipo in tutto
@@ -439,36 +477,58 @@ mod tests {
         false
     }
 
-    #[test]
-    fn random_games_with_the_expansions_keep_every_piece() {
-        for new in EXPANSIONS {
-            let (mut finished, mut games, mut turns) = (0, 0, 0);
-            for seed in 0..48u64 {
-                let mut rng = Rng::new(seed ^ 0x3a7);
-                // la fazione nuova e altre 1–4 fra tutte, in ordine di turno casuale
-                let mut others: Vec<Faction> = BASE.into_iter().chain(EXPANSIONS).collect();
-                others.retain(|&f| f != new);
-                let order = rng.permutation(others.len());
-                let n = 1 + rng.below(4) as usize;
-                let mut factions: Vec<Faction> =
-                    order.into_iter().take(n).map(|i| others[i]).collect();
-                factions.insert(rng.below(n as u64 + 1) as usize, new);
-                let map = MAPS[seed as usize % 4];
-                let Ok(mut g) = new_game_on(map, &factions, seed) else {
-                    // Law 5: al massimo quattro fazioni negli angoli
-                    let corners = factions.iter().filter(|f| f.starts_in_corner()).count();
-                    assert!(corners > 4, "{factions:?}");
-                    continue;
-                };
-                games += 1;
-                finished += usize::from(play(&mut g, seed, 6_000));
-                turns += g.turn();
-            }
-            eprintln!("{new:?}: finite {finished} su {games}, {turns} giri in tutto");
-            assert!(
-                finished * 3 > games,
-                "{new:?}: finite {finished} partite su {games}"
-            );
+    /// 48 partite a caso con la fazione `new` e altre 1–4 fra tutte, sulle quattro mappe.
+    fn random_games(new: Faction) {
+        let (mut finished, mut games, mut turns) = (0, 0, 0);
+        for seed in 0..48u64 {
+            let mut rng = Rng::new(seed ^ 0x3a7);
+            let mut others: Vec<Faction> = BASE.into_iter().chain(EXPANSIONS).collect();
+            others.retain(|&f| f != new);
+            let order = rng.permutation(others.len());
+            let n = 1 + rng.below(4) as usize;
+            let mut factions: Vec<Faction> = order.into_iter().take(n).map(|i| others[i]).collect();
+            factions.insert(rng.below(n as u64 + 1) as usize, new);
+            let map = MAPS[seed as usize % 4];
+            let Ok(mut g) = new_game_on(map, &factions, seed) else {
+                // Law 5: al massimo quattro fazioni negli angoli
+                let corners = factions.iter().filter(|f| f.starts_in_corner()).count();
+                assert!(corners > 4, "{factions:?}");
+                continue;
+            };
+            games += 1;
+            finished += usize::from(play(&mut g, seed, 6_000));
+            turns += g.turn();
         }
+        eprintln!("{new:?}: finite {finished} su {games}, {turns} giri in tutto");
+        assert!(
+            finished * 3 > games,
+            "{new:?}: finite {finished} partite su {games}"
+        );
+    }
+
+    // un test per fazione, così girano in parallelo
+    #[test]
+    fn random_games_with_the_lizards() {
+        random_games(Faction::Lizard);
+    }
+
+    #[test]
+    fn random_games_with_the_riverfolk() {
+        random_games(Faction::Riverfolk);
+    }
+
+    #[test]
+    fn random_games_with_the_duchy() {
+        random_games(Faction::Duchy);
+    }
+
+    #[test]
+    fn random_games_with_the_corvids() {
+        random_games(Faction::Corvid);
+    }
+
+    #[test]
+    fn random_games_with_the_hundreds() {
+        random_games(Faction::Hundreds);
     }
 }
