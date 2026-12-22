@@ -67,9 +67,10 @@ def test_collected_chains_and_rewards_are_consistent():
     play = SelfPlay(cfg)
     b = play.collect(make_policy(play.games[0], cfg.hidden))
     assert play.finished, "una partita casuale a 4 dura meno di 1500 decisioni"
-    # senza shaping la ricompensa c'è solo a fine partita: +1 (+1/2 in coalizione) o -1/3
+    # senza shaping la ricompensa c'è solo a fine partita: +1 o -1/3, in coalizione +1/2 o -1/2
     assert set(np.unique(b["reward"][~b["done"]])) <= {0.0}
-    assert all(np.isclose(r, [1.0, 0.5, -1 / 3]).any() for r in np.unique(b["reward"][b["done"]]))
+    finals = np.unique(b["reward"][b["done"]])
+    assert all(np.isclose(r, [1.0, 0.5, -1 / 3, -1 / 2]).any() for r in finals)
     # una decisione finale per giocatore in ogni partita finita
     assert b["done"].sum() == len(FACTIONS) * len(play.finished)
     linked = b["next"][b["next"] >= 0]
