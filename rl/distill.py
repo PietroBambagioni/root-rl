@@ -48,6 +48,7 @@ from rl.ppo import (
     PolicyV2,
     _resolve_vagabond_character,
     _sync_cpu_model,
+    checkpoint,
     make_model,
     new_game,
     playing,
@@ -687,16 +688,13 @@ def train_distill(cfg: DistillConfig, out_dir: Path) -> tuple[Policy | PolicyV2,
                     flush=True,
                 )
                 # Salvataggio rigorosamente dalla copia CPU
-                ckpt = {"model": student_cpu.state_dict(), "config": asdict(ppo_cfg), "iteration": global_epoch}
+                ckpt = checkpoint(student_cpu, ppo_cfg, global_epoch)
                 torch.save(ckpt, out_dir / "student_latest.pt")
                 if float(val_m["loss"]) < best_val_loss:
                     best_val_loss = float(val_m["loss"])
                     torch.save(ckpt, out_dir / "student_best.pt")
 
-            torch.save(
-                {"model": student_cpu.state_dict(), "config": asdict(ppo_cfg), "iteration": global_epoch},
-                out_dir / f"student_round{r_idx:02d}.pt",
-            )
+            torch.save(checkpoint(student_cpu, ppo_cfg, global_epoch), out_dir / f"student_round{r_idx:02d}.pt")
             rounds_summary.append({**c_stats, "epochs": round_epochs})
 
     summary: dict[str, Any] = {

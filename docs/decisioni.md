@@ -349,3 +349,49 @@ con un fit per run e la media delle tre TuberAi come ancora (quindi solo indicat
 vale circa +49 contro TuberAi: lo scarto dei tavoli misti (+84) cade fra questo valore e quello
 contro copie della rete (+154), come ci si aspetta se conta il modello degli avversari. Costo per
 partita con un processo: C1 ~160 s, B ~35 s.
+
+## D18. Prima tutte le fazioni, poi l'assistenza al tavolo
+
+22/12/2026 · `T3.9`–`T3.11` · deciso da Pietro
+
+**Contesto.** Finita la Fase 4 si poteva partire dall'assistente al tavolo con le 4 fazioni base, o
+completare prima il motore.
+
+**Decisione e motivo.** Prima le sei fazioni mancanti (Lucertole, Compagnia del Fiume, Ducato, Corvi,
+Centurie, Custodi), poi l'assistenza manuale, poi il riconoscimento del tavolo: così l'assistente
+nasce già per tutte le fazioni. Esuli e Partigiani, Landmarks, Hirelings e Advanced Setup (`T3.12`)
+restano fuori da questo giro.
+
+Dove una regola è ambigua si legge la Law alla lettera; dove la Law tace vale il gioco ufficiale. Ogni
+scelta è registrata qui come proposta aperta, da confermare o cambiare.
+
+## D19. Lasciare il repo pubblico
+
+22/12/2026 · deciso da Pietro ("push, resta pubblico")
+
+**Contesto.** `PLAN.md` §5 dice che il progetto non è pubblico, ma il repo su GitHub lo è. Se n'è
+accorto Claude prima di un push.
+
+**Decisione.** Il repo resta pubblico. Restano fuori, come prima, il gioco (`game/`), ciò che se ne
+estrae (`extracted/`) e i PDF.
+
+## D20. Adattare le reti per nome quando la codifica cresce
+
+22/12/2026 · `T3.9` · proposta di Claude, decisa da Pietro
+
+**Contesto.** Ogni fazione aggiunge pezzi, bottoni e stato, quindi cambia le dimensioni di
+osservazione e azioni. Le reti salvate hanno gli strati di ingresso e di uscita su misura e non si
+caricherebbero più; prima si buttavano (`t46_*`, `ppo_rs_*` e altre).
+
+**Alternative.** Riaddestrare tutto dopo le fazioni (giorni di calcolo, e senza riferimento per
+confrontare); tenere due codifiche nel motore (doppio codice per sempre).
+
+**Decisione e motivo.** Ogni voce della codifica ha un nome (`global_feature_names`,
+`clearing_feature_names`, `action_names`) che non cambia significato. Al caricamento `rl/layout.py`
+mette ogni peso sulla voce con lo stesso nome; le voci nuove partono da zero. I checkpoint nuovi
+salvano la propria disposizione, per quelli vecchi c'è `rl/base_layout.json`, congelata dal motore di
+`5c1a568`. Le azioni nuove vanno in coda, dopo le carte: le partite registrate e gli shard di
+imitazione salvano indici, che così restano validi. I tipi di passo si numerano solo in coda.
+
+Il grafo resta di 22 nodi: `Policy` v1 fa la media anche sui nodi vuoti, quindi un nodo in più
+cambierebbe le mosse delle reti attuali. La Tana del Ducato avrà un'azione e delle voci globali sue.

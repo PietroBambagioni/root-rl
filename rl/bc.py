@@ -15,7 +15,7 @@ import concurrent.futures
 import json
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +25,8 @@ import torch.nn.functional as F
 
 from rl.baselines import greedy_bot
 from rl.env import DATA
-from rl.ppo import (FACTIONS, Config, Policy, PolicyV2, evaluate, make_model, model_state, new_game, playing,
+from rl.layout import adapt_columns, current_layout
+from rl.ppo import (FACTIONS, Config, Policy, PolicyV2, checkpoint, evaluate, make_model, model_state, new_game, playing,
                     random_opponent)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,6 +138,7 @@ def export_shard(
             mask=np.concatenate(mask_list, axis=0),
             action=np.concatenate(action_list, axis=0),
             faction=np.concatenate(faction_list, axis=0),
+            layout=json.dumps(current_layout()),
         )
         tmp.replace(out_shard)
     return stats
@@ -144,10 +146,12 @@ def export_shard(
 
 def _load_shard(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     with np.load(path) as data:
+        # le azioni si aggiungono in coda (encoding.rs): gli indici salvati restano validi
+        layout = json.loads(str(data["layout"])) if "layout" in data else None
         return (
-            data["clearings"],
-            data["global_"],
-            data["mask"],
+            adapt_columns(data["clearings"], "clearings", layout),
+            adapt_columns(data["global_"], "global", layout),
+            adapt_columns(data["mask"], "actions", layout),
             data["action"],
             data["faction"],
         )
@@ -303,7 +307,7 @@ def train_bc(
                 "val_acc": round(val_acc, 4),
                 "val_by_faction": {k: round(v, 4) for k, v in val_by_fac.items()},
             }
-            ckpt = {"model": model.state_dict(), "config": asdict(ppo_cfg), "iteration": epoch}
+            ckpt = checkpoint(model, ppo_cfg, epoch)
             torch.save(ckpt, out_dir / "bc_latest.pt")
             if mean_fac_acc > best_acc:
                 best_acc = mean_fac_acc

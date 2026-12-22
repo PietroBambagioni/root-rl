@@ -121,6 +121,12 @@ impl Game {
         self.g.global_features()
     }
 
+    /// Nome di ogni elemento del vettore globale di `observe` (es. `p1:vp`, `hand:fox_anvil`).
+    #[getter]
+    fn global_feature_names(&self) -> Vec<String> {
+        self.g.global_feature_names()
+    }
+
     #[getter]
     fn digital_sympathy_vp(&self) -> bool {
         self.g.digital_sympathy_vp()

@@ -9,6 +9,7 @@ use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::factions::vagabond::{quests, ItemState, Relationship, CHARACTERS, ITEMS, QUEST_CARDS};
+use crate::factions::Faction;
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Pending, Question, Step};
 
@@ -46,7 +47,15 @@ const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
-const FACTIONS: usize = 5;
+/// Fazioni nell'ordine di `Faction as usize` (il one-hot della fazione).
+const FACTION_KINDS: [Faction; 5] = [
+    Faction::Marquise,
+    Faction::Eyrie,
+    Faction::Alliance,
+    Faction::Vagabond,
+    Faction::Generic,
+];
+const FACTIONS: usize = FACTION_KINDS.len();
 const QUESTIONS: usize = 15;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
@@ -248,11 +257,133 @@ impl GameState {
             }));
         }
         names.extend((0..QUEST_CARDS).map(|q| format!("quest:{q}")));
+        names.extend(self.card_kind_names().iter().map(|k| format!("card:{k}")));
+        names
+    }
+
+    /// Nome del tipo di ogni carta, per `kind_index`.
+    fn card_kind_names(&self) -> Vec<String> {
         let mut kinds = vec![String::new(); self.cards.kinds];
         for card in &self.cards.cards {
-            kinds[card.kind_index] = format!("card:{}", card.kind);
+            kinds[card.kind_index].clone_from(&card.kind);
         }
-        names.extend(kinds);
+        kinds
+    }
+
+    /// Nome di ogni elemento di `Observation::global`, nello stesso ordine di `observe`
+    /// (`p1:vp`, `hand:fox_anvil`, `step:17`...). Serve ad adattare per nome le reti salvate
+    /// quando la codifica cresce (`rl/layout.py`): un nome non cambia mai significato, e i passi
+    /// (`Step::kind`) e le domande si aggiungono solo in coda.
+    pub fn global_feature_names(&self) -> Vec<String> {
+        const SUIT_KINDS: [Suit; SUITS] = [Suit::Fox, Suit::Rabbit, Suit::Mouse, Suit::Bird];
+        let kinds = self.card_kind_names();
+        let cards = |prefix: &str| -> Vec<String> {
+            kinds.iter().map(|k| format!("{prefix}:{k}")).collect()
+        };
+        let suits = |prefix: &str| SUIT_KINDS.map(|s| format!("{prefix}:{s:?}"));
+        let seats = |prefix: &str| -> Vec<String> {
+            (0..MAX_PLAYERS).map(|r| format!("{prefix}:{r}")).collect()
+        };
+        let numbered = |prefix: &str, n: usize| -> Vec<String> {
+            (0..n).map(|i| format!("{prefix}:{i}")).collect()
+        };
+        let mut names: Vec<String> = Vec::with_capacity(self.global_features());
+        for rel in 0..MAX_PLAYERS {
+            let p = format!("p{rel}");
+            names.push(format!("{p}:present"));
+            names.extend(FACTION_KINDS.map(|f| format!("{p}:faction:{f:?}")));
+            names.push(format!("{p}:vp"));
+            names.push(format!("{p}:hand_size"));
+            names.extend(ITEMS.map(|i| format!("{p}:item:{i:?}")));
+            names.extend(suits(&format!("{p}:dominance")));
+            names.extend(cards(&format!("{p}:crafted")));
+            names.extend(cards(&format!("{p}:known")));
+            names.extend(LEADER_KINDS.map(|l| format!("{p}:leader:{l:?}")));
+            names.extend(LEADER_KINDS.map(|l| format!("{p}:leader_available:{l:?}")));
+            for column in DECREE_COLUMNS {
+                names.extend(suits(&format!("{p}:decree:{column:?}")));
+            }
+            names.push(format!("{p}:supporters"));
+            names.push(format!("{p}:officers"));
+            names.extend(CHARACTERS.map(|c| format!("{p}:character:{c:?}")));
+            for item in ITEMS {
+                names.extend(numbered(
+                    &format!("{p}:satchel:{item:?}"),
+                    ItemState::STATES.len(),
+                ));
+            }
+            for other in 0..MAX_PLAYERS {
+                names.push(format!("{p}:relationship:{other}:hostile"));
+                names.extend(numbered(
+                    &format!("{p}:relationship:{other}:track"),
+                    RELATIONSHIPS - 1,
+                ));
+            }
+            names.extend(suits(&format!("{p}:quests_done")));
+            names.extend(seats(&format!("{p}:coalition")));
+        }
+        names.extend(cards("hand"));
+        names.extend(cards("supporters"));
+        names.extend(cards("discard"));
+        names.push("deck".to_string());
+        names.extend(ITEMS.map(|i| format!("supply:{i:?}")));
+        names.extend(suits("dominance_available"));
+        names.extend(seats("current"));
+        names.extend(
+            [
+                "actions",
+                "turn",
+                "crafted",
+                "opened_path",
+                "ferry_used",
+                "acted",
+                "recruited",
+                "despot_scored",
+                "tax_collected",
+                "stood_and_delivered",
+                "codebroken",
+                "improvised",
+                "instigated",
+            ]
+            .map(String::from),
+        );
+        names.extend(numbered("quest", QUEST_CARDS));
+        names.push("quest_deck".to_string());
+        names.extend(seats("aided"));
+        names.extend(seats("battle_ally"));
+        names.push("ally_hits".to_string());
+        names.push("item_hits".to_string());
+        names.extend(numbered("question", QUESTIONS));
+        names.extend(numbered("step", Step::KINDS));
+        names.extend(numbered("step_below", Step::KINDS));
+        // `encode_step`
+        names.extend(cards("step_card"));
+        names.extend(DECREE_COLUMNS.map(|c| format!("step_column:{c:?}")));
+        names.extend(suits("step_suit"));
+        names.extend(suits("step_used"));
+        names.extend(["step_place:Wood", "step_place:Warrior"].map(String::from));
+        names.extend(numbered("step_starting_building", STARTING_BUILDINGS));
+        names.push("step_left".to_string());
+        names.extend(
+            [
+                "step_first",
+                "step_bird_added",
+                "step_offered",
+                "step_optional",
+                "step_defender_turn",
+                "step_rolled:0",
+                "step_rolled:1",
+                "step_mods:brutal",
+                "step_mods:sappers",
+                "step_mods:attacker_armorers",
+                "step_mods:defender_armorers",
+                "step_mods:swift_strike:0",
+                "step_mods:swift_strike:1",
+            ]
+            .map(String::from),
+        );
+        names.extend(seats("step_player:0"));
+        names.extend(seats("step_player:1"));
         names
     }
 
@@ -1116,6 +1247,64 @@ mod tests {
         let mut h = g.clone();
         place_buildings(&mut h, 4, 2, BuildingKind::Base(Suit::Mouse), 1);
         assert!(changed(&h).contains(&index("p2:building:Base(Mouse)")));
+    }
+
+    #[test]
+    fn every_global_feature_has_the_name_of_what_it_encodes() {
+        // seed 3: Marquise, Eyrie, Alleanza e Vagabondo
+        let g = new_game(3);
+        let names = g.global_feature_names();
+        assert_eq!(names.len(), g.global_features());
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+        for (i, f) in super::FACTION_KINDS.iter().enumerate() {
+            assert_eq!(*f as usize, i);
+        }
+        let changed = |change: &dyn Fn(&mut GameState)| -> Vec<&str> {
+            let mut h = g.clone();
+            change(&mut h);
+            let (a, b) = (g.observe(0).global, h.observe(0).global);
+            (0..a.len())
+                .filter(|&i| a[i] != b[i])
+                .map(|i| names[i].as_str())
+                .collect()
+        };
+        assert_eq!(changed(&|h| h.players[2].vp += 3), ["p2:vp"]);
+        assert_eq!(
+            changed(&|h| h.players[1].items.push(crate::cards::Item::Sword)),
+            ["p1:item:Sword"]
+        );
+        assert_eq!(
+            changed(&|h| h.alliance_mut(2).officers += 1),
+            ["p2:officers"]
+        );
+        assert_eq!(
+            changed(&|h| {
+                h.vagabond_mut(3).relationships[1] =
+                    crate::factions::vagabond::Relationship::Hostile;
+            }),
+            ["p3:relationship:1:hostile", "p3:relationship:1:track:0"]
+        );
+        assert_eq!(changed(&|h| h.item_supply[0] -= 1), ["supply:Boot"]);
+        assert_eq!(changed(&|h| h.turn_state.improvised = true), ["improvised"]);
+        assert_eq!(changed(&|h| h.turn_state.ally_hits = 1), ["ally_hits"]);
+        let anvil = crate::testutil::card(&g, "fox_anvil");
+        assert_eq!(changed(&|h| h.discard.push(anvil)), ["discard:fox_anvil"]);
+        // l'ultimo blocco: i giocatori del passo corrente
+        assert_eq!(
+            changed(&|h| {
+                h.stack.push(Step::RemovePieces {
+                    dealer: 1,
+                    taker: 3,
+                    clearing: 0,
+                    left: 2,
+                });
+            })
+            .into_iter()
+            .filter(|n| n.starts_with("step_"))
+            .filter(|n| !n.starts_with("step_below"))
+            .collect::<Vec<_>>(),
+            ["step_left", "step_player:0:1", "step_player:1:3"]
+        );
     }
 
     #[test]

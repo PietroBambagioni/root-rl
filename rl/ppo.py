@@ -38,6 +38,7 @@ from torch.distributions import Categorical
 
 from rl.baselines import greedy_bot
 from rl.env import DATA
+from rl.layout import adapt_state, current_layout
 
 # ordine dell'enum `Faction` del motore: l'indice è quello del one-hot nell'osservazione
 FACTIONS = ("marquise", "eyrie", "alliance", "vagabond")
@@ -233,8 +234,15 @@ V2_EDGE_CHANNELS = root_rs.Game.EDGE_CHANNELS
 
 
 def model_state(ckpt: dict[str, Any]) -> dict[str, torch.Tensor]:
-    """Scarta i vecchi buffer `adj` salvati nei checkpoint v1 precedenti alla Fase 4."""
-    return {k: v for k, v in ckpt["model"].items() if k != "adj" and not k.endswith(".adj")}
+    """Pesi di un checkpoint per il motore installato: senza i vecchi buffer `adj` (checkpoint v1
+    precedenti alla Fase 4) e adattati per nome se la codifica è cresciuta (`rl/layout.py`)."""
+    state = {k: v for k, v in ckpt["model"].items() if k != "adj" and not k.endswith(".adj")}
+    return adapt_state(state, ckpt.get("layout"))
+
+
+def checkpoint(model: nn.Module, cfg: Config, iteration: int) -> dict[str, Any]:
+    return {"model": model.state_dict(), "config": asdict(cfg), "iteration": iteration,
+            "layout": current_layout()}
 
 
 class Policy(nn.Module):
@@ -1083,7 +1091,7 @@ def train(cfg: Config, out: Path) -> Policy:
                         score = float(np.mean(bc_rates))
             for k, game in enumerate(recorded):
                 (out / "games" / f"it{it:05d}_{k}.json").write_text(json.dumps(game))
-            ckpt = {"model": model.state_dict(), "config": asdict(cfg), "iteration": it}
+            ckpt = checkpoint(model, cfg, it)
             torch.save(ckpt, out / "latest.pt")
             if score > best:
                 best = score
@@ -1093,7 +1101,7 @@ def train(cfg: Config, out: Path) -> Policy:
                     best_by_faction[f_idx] = f_sc
                     torch.save(ckpt, out / f"best_{FACTIONS[f_idx]}.pt")
         if it % cfg.save_every == 0:
-            torch.save({"model": model.state_dict(), "config": asdict(cfg), "iteration": it}, out / f"it{it:05d}.pt")
+            torch.save(checkpoint(model, cfg, it), out / f"it{it:05d}.pt")
         metrics.write(json.dumps(row) + "\n")
         metrics.flush()
         print(line, flush=True)
