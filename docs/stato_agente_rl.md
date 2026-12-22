@@ -215,7 +215,8 @@ misurato.
 3. **Opzione digitale opzionale per il diff Lago `aa82b08e` (solo specchio/replay).**
    - `vagabond.rs:841` rispetta la Law M.3.5 e non va cambiato; valutare un flag digitale solo per specchio/replay (stile `d29c348`) se ricapitasse.
 4. **Nuove fazioni (`T3.9–T3.12`)** o **Visione (`T5.1–T5.3`)**.
-   - `PolicyV2` (4 canali d'arco + pooling mascherato + FiLM) è già pronta ad accogliere le prossime fazioni e mappe.
+   - Le sei espansioni di `T3.9–T3.11` sono nel motore dal 22/12 (letture della Law da confermare in D22–D27). Nessuna rete le ha ancora giocate: `rl/ppo.py` allena solo sulle quattro base e in `root-ai` muovono a caso. Mancano i replay contro l'oracolo.
+   - Le reti salvate si adattano per nome alla codifica più larga (`rl/layout.py`, D20) e con le quattro base giocano come prima. `PolicyV2` (4 canali d'arco + pooling mascherato + FiLM) è già pronta ad accogliere le prossime fazioni e mappe.
 5. **Modello degli avversari nella ricerca (scarto di `T4.5`).**
    - C1 simula gli avversari con la rete: ai tavoli misti, con avversari più deboli e diversi, l'Esperto supera la rete di +84 Elo invece dei 150 del criterio (D8). Dopo la chiusura il meccanismo è verificato (D17): ciascuna ricerca rende quando nei rollout simula gli avversari che ha al tavolo. Non c'è un task in `PLAN.md`; il bersaglio naturale sono gli avversari della partita reale (M6).
 
