@@ -11,6 +11,9 @@ Vagabondo in coalizione vince col partner, Law 9.2.8), -1/(N-1) a ogni sconfitto
 Φ = coef · (punti propri - punti del miglior avversario) / 30, e Φ = 0 a fine partita: la policy
 ottima non cambia, ma il segnale arriva prima.
 
+Dieci fazioni (T4.11): con `Config.players` ogni partita sorteggia quanti giocano e con quali fazioni, fra
+i tavoli che la Law consiglia (5.2).
+
 League (T4.3): una parte delle partite mette il learner contro un avversario congelato (Random,
 Greedy o uno snapshot passato della rete); le mosse dell'avversario non entrano nel batch, per il
 learner sono parte dell'ambiente. Così ogni fazione incontra anche avversari alla sua portata.
@@ -24,10 +27,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +46,13 @@ from rl.layout import adapt_state, current_layout
 
 # ordine dell'enum `Faction` del motore: l'indice è quello del one-hot nell'osservazione
 FACTIONS = ("marquise", "eyrie", "alliance", "vagabond")
+# le espansioni in coda: gli indici delle fazioni base restano gli stessi
+ALL_FACTIONS = (*FACTIONS, "lizard", "riverfolk", "duchy", "corvid", "hundreds", "keepers")
+# Law 5.2: Portata di ogni fazione (nell'ordine di ALL_FACTIONS) e somma minima consigliata per giocatori
+REACH = (10, 7, 3, 5, 2, 5, 8, 3, 9, 8)
+MIN_REACH = {2: 17, 3: 18, 4: 21, 5: 25}
+# Law 5: più di quattro fazioni che partono da un angolo vogliono l'Advanced Setup, che il motore non ha
+CORNER_FACTIONS = {ALL_FACTIONS.index(f) for f in ("marquise", "eyrie", "lizard", "duchy", "hundreds", "keepers")}
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -51,6 +62,9 @@ class Config:
     # T4.4: se impostato (es. "fall,winter,lake,mountain"), addestra e valuta su tutte le mappe
     maps: str = ""
     factions: str = ",".join(FACTIONS)  # fazioni in gioco, separate da virgole
+    # T4.11: quanti giocano (es. "4,5", scelto a caso a ogni partita); le fazioni al tavolo si sorteggiano
+    # fra quelle di `factions` con la Portata consigliata (Law 5.2). Vuoto: giocano sempre tutte
+    players: str = ""
     random_suits: bool = False  # Law A.1: semi delle radure casuali a ogni partita
     envs: int = 64
     steps: int = 128  # decisioni per partita parallela in ogni raccolta
@@ -134,8 +148,24 @@ def _sync_cpu_model(src: nn.Module, dst_cpu: nn.Module) -> None:
 
 
 def playing(cfg: Config) -> list[int]:
-    """Indici in FACTIONS delle fazioni in gioco."""
-    return [FACTIONS.index(f) for f in cfg.factions.split(",")]
+    """Indici in ALL_FACTIONS delle fazioni in gioco."""
+    return [ALL_FACTIONS.index(f) for f in cfg.factions.split(",")]
+
+
+def tables(cfg: Config) -> list[list[tuple[int, ...]]]:
+    """Per ogni numero di giocatori, i tavoli (fazioni in ordine crescente) fra cui sorteggiare."""
+    factions = playing(cfg)
+    if not cfg.players:
+        return [[tuple(factions)]]
+    groups = []
+    for n in map(int, cfg.players.split(",")):
+        # Law 5.2: la Portata delle fazioni al tavolo deve arrivare alla somma consigliata
+        group = [t for t in itertools.combinations(sorted(factions), n)
+                 if sum(REACH[f] for f in t) >= MIN_REACH[n] and len(CORNER_FACTIONS & set(t)) <= 4]
+        if not group:
+            raise ValueError(f"nessun tavolo da {n} con {cfg.factions} ha la Portata consigliata (Law 5.2)")
+        groups.append(group)
+    return groups
 
 
 def active_maps(cfg: Config) -> list[str]:
@@ -153,9 +183,9 @@ def active_maps(cfg: Config) -> list[str]:
 def new_game(map_json: str, cards_json: str, seed: int, random_suits: bool = False,
              order: Sequence[int] = tuple(range(len(FACTIONS))),
              digital_sympathy_vp: bool = False) -> root_rs.Game:
-    """`order` sono gli indici in FACTIONS in ordine di turno: il giocatore `p` del motore ha la
+    """`order` sono gli indici in ALL_FACTIONS in ordine di turno: il giocatore `p` del motore ha la
     fazione `order[p]`."""
-    game = root_rs.Game(map_json, cards_json, [FACTIONS[f] for f in order], seed, random_suits,
+    game = root_rs.Game(map_json, cards_json, [ALL_FACTIONS[f] for f in order], seed, random_suits,
                         digital_sympathy_vp=digital_sympathy_vp)
     game.resolve_chances()
     return game
@@ -210,17 +240,22 @@ def outcome(player: int, winners: Sequence[int], players: int) -> float:
     return 1.0 / len(winners) if player in winners else -1.0 / (players - len(winners))
 
 
+# colonna di ogni fazione nel blocco di chi osserva: dopo il flag di presenza c'è il one-hot del motore,
+# che fra le fazioni base e le espansioni tiene `Generic`
+FACTION_COLUMNS = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11]
+
+
 def viewer_faction(global_: torch.Tensor) -> torch.Tensor:
-    """Fazione di chi osserva, letta dall'osservazione: `observe` in encoding.rs mette per primo il
-    blocco di chi guarda, con il one-hot della fazione subito dopo il flag di presenza."""
-    return global_[:, 1:1 + len(FACTIONS)].argmax(-1)
+    """Fazione di chi osserva (indice in ALL_FACTIONS), letta dall'osservazione: `observe` in encoding.rs
+    mette per primo il blocco di chi guarda."""
+    return global_[:, FACTION_COLUMNS].argmax(-1)
 
 
 def normalize_advantages(adv: torch.Tensor, faction: torch.Tensor, by_faction: bool) -> torch.Tensor:
     if not by_faction:
         return (adv - adv.mean()) / (adv.std() + 1e-8)
     out = adv.clone()
-    for f in range(len(FACTIONS)):
+    for f in range(len(ALL_FACTIONS)):
         sel = faction == f
         if sel.sum() > 1:  # con un solo campione la deviazione standard non è definita
             out[sel] = (adv[sel] - adv[sel].mean()) / (adv[sel].std() + 1e-8)
@@ -414,6 +449,9 @@ class FactionNets(nn.Module):
 
 def make_model(game: root_rs.Game, cfg: Config) -> Policy | PolicyV2 | FactionNets:
     assert not (cfg.faction_heads and cfg.faction_nets), "faction_heads e faction_nets si escludono"
+    assert not (cfg.faction_heads or cfg.faction_nets) or max(playing(cfg)) < len(FACTIONS), (
+        "faction_heads e faction_nets coprono solo le quattro fazioni base"
+    )
     if cfg.arch == "v2":
         assert not (cfg.faction_heads or cfg.faction_nets), (
             "PolicyV2 supporta solo la rete condivisa (T4.6)"
@@ -489,22 +527,24 @@ class SelfPlay:
         self.rng = np.random.default_rng(cfg.seed)
         self.factions = playing(cfg)
         self.train_factions = (
-            [FACTIONS.index(f.strip()) for f in cfg.train_factions.split(",") if f.strip()]
+            [ALL_FACTIONS.index(f.strip()) for f in cfg.train_factions.split(",") if f.strip()]
             if cfg.train_factions
             else list(self.factions)
         )
+        # solo tavoli dove il learner ha una fazione da allenare
+        self.tables = [[t for t in group if set(t) & set(self.train_factions)] for group in tables(cfg)]
         self.fixed: dict[str, Opponent] = {"random": random_opponent, "greedy": greedy_bot}
         self.snapshots: dict[str, Policy] = {}
         self.bc_model: Policy | FactionNets | None = None
         self.extra_model: Policy | FactionNets | None = None
         # win-rate del learner contro ogni avversario (media mobile), per fazione del learner
-        # (indice in FACTIONS)
-        self.rate: dict[str, list[float]] = {name: [0.5] * len(FACTIONS) for name in self.fixed}
+        # (indice in ALL_FACTIONS)
+        self.rate: dict[str, list[float]] = {name: [0.5] * len(ALL_FACTIONS) for name in self.fixed}
         if cfg.tuber_opponent:
-            self.rate["tuber"] = [0.5] * len(FACTIONS)
+            self.rate["tuber"] = [0.5] * len(ALL_FACTIONS)
         self.taken = 0
         self._spawned = 0
-        probe = new_game(self.map_json, self.cards_json, 0, cfg.random_suits, tuple(self.factions))
+        probe = new_game(self.map_json, self.cards_json, 0, cfg.random_suits, self.tables[0][0])
         self.char_actions, self.char_names = vagabond_character_actions(probe)
         self.char_rate: list[float] = [0.5] * len(self.char_actions)
         started = [self._new() for _ in range(cfg.envs)]
@@ -513,10 +553,10 @@ class SelfPlay:
         self.vag_char = [c for _, _, c, _ in started]  # personaggio Vagabondo assegnato (Law 9.3.1)
         self.game_map = [m for _, _, _, m in started]
         # (fazione del learner, nome, avversario unico o dict[fazione -> (nome, opp)]) o None per self-play
-        self.opponent: list[tuple[int, str, Any] | None] = [self._draw(m) for m in self.game_map]
+        self.opponent: list[tuple[int, str, Any] | None] = self._draw_all()
         self.lengths = [0] * cfg.envs
-        # (fazioni vincitrici o None se troncata, decisioni, fazione del learner o None in self-play)
-        self.finished: list[tuple[tuple[int, ...] | None, int, int | None]] = []
+        # (fazioni vincitrici o None se troncata, decisioni, fazione del learner o None in self-play, tavolo)
+        self.finished: list[tuple[tuple[int, ...] | None, int, int | None, tuple[int, ...]]] = []
 
     def _draw_vagabond_character(self) -> int:
         """Indice in `self.char_actions` per il prossimo Vagabondo: uniforme o PFSP sui personaggi
@@ -528,12 +568,19 @@ class SelfPlay:
         share = np.clip(behind / max(behind.sum(), 1e-9), 0.5 / n, 2.0 / n)
         return int(self.rng.choice(n, p=share / share.sum()))
 
+    def _draw_table(self) -> tuple[int, ...]:
+        """Fazioni della prossima partita: prima quanti giocano, poi quali."""
+        if not self.cfg.players:  # un tavolo solo: lo stream RNG resta quello di prima
+            return self.tables[0][0]
+        group = self.tables[int(self.rng.integers(len(self.tables)))]
+        return group[int(self.rng.integers(len(group)))]
+
     def _new(self) -> tuple[root_rs.Game, tuple[int, ...], int, str]:
         # Campionamento bilanciato fra le mappe attive senza alterare lo stream RNG a mappa singola
         map_name = self.map_names[self._spawned % len(self.map_names)]
         self._spawned += 1
         # Law 5.1.1: chi gioca per primo si sceglie a caso; anche i posti al tavolo sono casuali
-        order = tuple(int(f) for f in self.rng.permutation(self.factions))
+        order = tuple(int(f) for f in self.rng.permutation(self._draw_table()))
         seed = int(self.rng.integers(2**63))
         game = new_game(self.maps_json[map_name], self.cards_json, seed, self.cfg.random_suits, order,
                         self.cfg.digital_sympathy_vp)
@@ -558,11 +605,15 @@ class SelfPlay:
             lv = spec
         return root_rs.TuberAi(lv, seed=int(self.rng.integers(2**63)))
 
-    def _draw_one_opponent(self, seat: int, map_name: str = "fall") -> tuple[str, Opponent | Policy | FactionNets]:
+    def _draw_one_opponent(self, seat: int, map_name: str,
+                           plays: Sequence[int]) -> tuple[str, Opponent | Policy | FactionNets]:
+        """Avversario del learner `seat` per le fazioni `plays`."""
+        # BC-v2 e TuberAi sanno giocare solo le fazioni base
+        base = all(f < len(FACTIONS) for f in plays)
         # BC-v2 è allenato solo su Autunno (T4.4): sulle altre mappe `bc_share` si salta
         # rinormalizzando la massa residua su `extra`, `tuber` e pool PFSP/fixed.
         has_bc_share = self.bc_model is not None and self.cfg.bc_share > 0
-        allow_bc = has_bc_share and map_name == "fall"
+        allow_bc = has_bc_share and map_name == "fall" and base
         if has_bc_share and not allow_bc:
             scale = max(1.0 - self.cfg.bc_share, 0.0)
             u = self.rng.random() * scale if scale > 0.0 else 1.0
@@ -577,7 +628,7 @@ class SelfPlay:
             acc += self.cfg.extra_share
             if u < acc:
                 return "extra", self.extra_model
-        if self.cfg.tuber_opponent and self.cfg.tuber_share > 0:
+        if self.cfg.tuber_opponent and self.cfg.tuber_share > 0 and base:
             acc += self.cfg.tuber_share
             if u < acc:
                 return "tuber", self._draw_tuber()
@@ -590,14 +641,19 @@ class SelfPlay:
         name = names[int(self.rng.choice(len(names), p=w / w.sum()))]
         return name, self.snapshots[name]
 
-    def _draw(self, map_name: str = "fall") -> tuple[int, str, Any] | None:
-        """Avversario per una nuova partita, o None per il self-play. Il learner siede più spesso
-        sul seggio dove vince meno; una quota fissa delle partite va comunque a Random e Greedy."""
+    def _draw_all(self) -> list[tuple[int, str, Any] | None]:
+        return [self._draw(m, o) for m, o in zip(self.game_map, self.order)]
+
+    def _draw(self, map_name: str = "fall", table: Sequence[int] | None = None) -> tuple[int, str, Any] | None:
+        """Avversario per una nuova partita fra le fazioni di `table` (di default tutte), o None per il
+        self-play. Il learner siede più spesso sul seggio dove vince meno; una quota fissa delle partite va
+        comunque a Random e Greedy."""
         # Con `train_factions` ristretto, tutte le partite sono in league così il learner addestra
         # solo le fazioni richieste
         if not self.cfg.train_factions and self.rng.random() >= self.cfg.league:
             return None
-        cands = self.train_factions
+        seated = [f for f in self.factions if table is None or f in table]
+        cands = [f for f in self.train_factions if f in seated]
         n = len(cands)
         if n == 1:
             seat = cands[0]
@@ -606,17 +662,17 @@ class SelfPlay:
             # ogni fazione fra 0,4/N e 1,6/N delle partite (con 2 fazioni: fra il 20% e l'80%)
             share = np.clip(behind / max(behind.sum(), 1e-9), 0.4 / n, 1.6 / n)
             seat = cands[int(self.rng.choice(n, p=share / share.sum()))]
+        others = [f for f in seated if f != seat]
         if self.cfg.mixed_opponents:
-            per_fac = {f: self._draw_one_opponent(seat, map_name) for f in self.factions if f != seat}
-            return seat, "mixed", per_fac
-        name, opp = self._draw_one_opponent(seat, map_name)
+            return seat, "mixed", {f: self._draw_one_opponent(seat, map_name, [f]) for f in others}
+        name, opp = self._draw_one_opponent(seat, map_name, others)
         return seat, name, opp
 
     def snapshot(self, model: Policy) -> None:
         self.taken += 1
         name = f"snapshot{self.taken}"
         self.snapshots[name] = copy.deepcopy(model).requires_grad_(False)
-        self.rate[name] = [0.5] * len(FACTIONS)
+        self.rate[name] = [0.5] * len(ALL_FACTIONS)
         if len(self.snapshots) > self.cfg.pool_size:
             # esce quello che non serve a nessun seggio: il learner lo batte sempre o mai
             drop = min(self.snapshots, key=lambda n: max(self._weight(n, f) for f in self.factions))
@@ -664,13 +720,12 @@ class SelfPlay:
         # deduplica le matrici di adiacenza nel batch: poche distinte anche su 4 mappe + sentieri aperti
         adj_table: list[np.ndarray] = []
         adj_ids: dict[bytes, int] = {}
-        players = games[0].num_players
-        last = [[-1] * players for _ in games]
+        last = [[-1] * g.num_players for g in games]
         # catene da stimare col valore: (partita, giocatore, ultima decisione)
         open_: list[tuple[root_rs.Game, int, int]] = []
 
         def step(i: int, action: int) -> None:
-            g = games[i]
+            g, players = games[i], games[i].num_players
             g.step(action)
             g.resolve_chances()
             if cfg.random_vagabond_character:
@@ -688,7 +743,6 @@ class SelfPlay:
                 else:
                     b["reward"][k] += outcome(p, winners, players) - b["phi"][k]
                     b["done"][k] = True
-            last[i] = [-1] * players
             o = self.opponent[i]
             won = tuple(faction_of(w, self.order[i]) for w in winners) if winners else None
             seat = None if o is None else o[0]
@@ -704,14 +758,15 @@ class SelfPlay:
                     r = self.rate[o[1]]
                     r[seat] += 0.1 * (win_val - r[seat])
             vag_fac = FACTIONS.index("vagabond")
-            if cfg.random_vagabond_character and (seat == vag_fac or (seat is None and vag_fac in self.factions)):
+            if cfg.random_vagabond_character and (seat == vag_fac or (seat is None and vag_fac in self.order[i])):
                 vag_win = 1 / players if won is None else float(vag_fac in won)
                 c_idx = self.vag_char[i]
                 self.char_rate[c_idx] += 0.05 * (vag_win - self.char_rate[c_idx])
-            self.finished.append((won, self.lengths[i], seat))
+            self.finished.append((won, self.lengths[i], seat, self.order[i]))
             g_new, o_new, vc_new, m_new = self._new()
             games[i], self.order[i], self.vag_char[i], self.game_map[i] = g_new, o_new, vc_new, m_new
-            self.lengths[i], self.opponent[i] = 0, self._draw(m_new)
+            last[i] = [-1] * g_new.num_players
+            self.lengths[i], self.opponent[i] = 0, self._draw(m_new, o_new)
 
         for t in range(cfg.steps):
             self._play_opponents(step)
@@ -826,7 +881,8 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
              char_rates_out: dict[str, float] | None = None,
              map_name: str | None = None) -> list[float]:
     """Win-rate della policy (azione più probabile) per fazione in gioco, nell'ordine di
-    `eval_factions` (default `cfg.factions`), con `opponent` su tutti gli altri seggi.
+    `eval_factions` (default `cfg.factions`), con `opponent` su tutti gli altri seggi. Con `cfg.players`
+    i numeri di giocatori si alternano e il tavolo di ogni partita si sorteggia dal suo seed.
     Con `cfg.random_vagabond_character` ruota in modo deterministico su tutti e 9 i personaggi
     del Vagabondo e, se passato, popola `char_rates_out`."""
     eval_map = map_name or cfg.map_name
@@ -837,6 +893,7 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
     target_factions = list(eval_factions) if eval_factions is not None else factions
     vag_fac = FACTIONS.index("vagabond")
     rates = []
+    groups = tables(cfg)
     for faction in target_factions:
         rng, score = np.random.default_rng(seed + faction), 0.0
         char_scores: dict[str, float] = {}
@@ -844,8 +901,13 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
         char_actions: list[int] = []
         char_names: list[str] = []
         for n in range(games):
-            others = [int(f) for f in np.random.default_rng(seed + n).permutation([f for f in factions if f != faction])]
-            seat = n % len(factions)
+            draw = np.random.default_rng(seed + n)
+            table: Sequence[int] = factions
+            if cfg.players:
+                seated = [t for t in groups[n % len(groups)] if faction in t]
+                table = seated[int(draw.integers(len(seated)))]
+            others = [int(f) for f in draw.permutation([f for f in table if f != faction])]
+            seat = n // len(groups) % len(table)
             order = others[:seat] + [faction] + others[seat:]
             g = new_game(map_json, cards_json, seed + n, cfg.random_suits, order, cfg.digital_sympathy_vp)
             if not char_actions:
@@ -879,14 +941,14 @@ def evaluate(model: Policy, cfg: Config, opponent: Opponent = random_opponent, g
                 g.resolve_chances()
                 if cfg.random_vagabond_character:
                     _resolve_vagabond_character(g, char_actions, char_idx, rng, steps)
-            game_score = 1 / len(factions) if g.winner is None else float(seat in g.winners)
+            game_score = 1 / len(order) if g.winner is None else float(seat in g.winners)
             score += game_score
             if faction == vag_fac and cfg.random_vagabond_character and char_names:
                 cn = char_names[char_idx]
                 char_scores[cn] = char_scores.get(cn, 0.0) + game_score
                 char_counts[cn] = char_counts.get(cn, 0) + 1
             if steps is not None:
-                record.append({"map_name": eval_map, "factions": [FACTIONS[f] for f in order],
+                record.append({"map_name": eval_map, "factions": [ALL_FACTIONS[f] for f in order],
                                "seed": seed + n, "random_suits": cfg.random_suits,
                                "digital_sympathy_vp": cfg.digital_sympathy_vp, "learner_seat": seat,
                                "opponent": getattr(opponent, "__name__", "opponent"),
@@ -949,21 +1011,21 @@ def train(cfg: Config, out: Path) -> Policy:
         if cfg.bc_opponent and not cfg.bc_checkpoint:
             play.bc_model = ref
             play.fixed["bc"] = ref  # type: ignore[assignment]
-            play.rate["bc"] = [1.0 / len(play.factions)] * len(FACTIONS)
+            play.rate["bc"] = [1.0 / len(play.factions)] * len(ALL_FACTIONS)
     if cfg.bc_checkpoint:
         bc_m, _ = load(Path(cfg.bc_checkpoint))
         bc_m.eval().requires_grad_(False)
         play.bc_model = bc_m
         if cfg.bc_opponent:
             play.fixed["bc"] = bc_m  # type: ignore[assignment]
-        play.rate["bc"] = [1.0 / len(play.factions)] * len(FACTIONS)
+        play.rate["bc"] = [1.0 / len(play.factions)] * len(ALL_FACTIONS)
     if cfg.extra_opponent:
         ex_m, _ = load(Path(cfg.extra_opponent))
         ex_m.eval().requires_grad_(False)
         play.extra_model = ex_m
-        play.rate["extra"] = [1.0 / len(play.factions)] * len(FACTIONS)
+        play.rate["extra"] = [1.0 / len(play.factions)] * len(ALL_FACTIONS)
     if play.bc_model is not None or play.extra_model is not None:
-        play.opponent = [play._draw(m) for m in play.game_map]
+        play.opponent = play._draw_all()
     update_dev = resolve_update_device(cfg.update_device)
     # Modello di training, ancora KL e stati di Adam restano su `update_dev`; `model` resta la copia
     # CPU usata da raccolta, snapshot PFSP, `evaluate()` e salvataggio dei checkpoint.
@@ -986,8 +1048,11 @@ def train(cfg: Config, out: Path) -> Policy:
     best = -1.0  # miglior seggio peggiore contro Greedy, o media contro TuberAi / BC
     best_by_faction: dict[int, float] = {f: -1.0 for f in play.train_factions}
     eval_facs = play.train_factions if cfg.train_factions else play.factions
-    eval_names = [FACTIONS[f].capitalize() for f in eval_facs]
+    eval_names = [ALL_FACTIONS[f].capitalize() for f in eval_facs]
     tuber_eval_level = "hard" if cfg.tuber_opponent in ("mix", "hard_med") else cfg.tuber_opponent
+    # TuberAi sa giocare solo le fazioni base: con i tavoli misti si misura al loro, come nei run a quattro
+    tuber_cfg = replace(cfg, factions=",".join(FACTIONS), players="") if cfg.players else cfg
+    tuber_facs = [f for f in eval_facs if f in playing(tuber_cfg)]
     for it in range(1, cfg.iterations + 1):
         start = time.perf_counter()
         frac = (it - 1) / cfg.iterations
@@ -1005,24 +1070,24 @@ def train(cfg: Config, out: Path) -> Policy:
         if it % cfg.snapshot_every == 0 and not value_only:
             play.snapshot(model)
         done = play.finished[-400:]
-        tie = 1 / len(play.factions)
-        # in self-play: quota di partite vinte da ogni fazione (la coalizione conta per entrambi)
-        selfplay = [[w is not None and f in w for w, _, s in done if s is None] for f in play.factions]
+        # in self-play: quota di partite vinte da ogni fazione fra quelle giocate (la coalizione conta per
+        # entrambi)
+        selfplay = [[w is not None and f in w for w, _, s, t in done if s is None and f in t] for f in play.factions]
         wins = [float(np.mean(x)) if x else None for x in selfplay]
-        league = [tie if w is None else float(s in w) for w, _, s in done if s is not None]
-        by_seat = [[tie if w is None else float(f in w) for w, _, s in done if s == f] for f in play.factions]
+        league = [1 / len(t) if w is None else float(s in w) for w, _, s, t in done if s is not None]
+        by_seat = [[1 / len(t) if w is None else float(f in w) for w, _, s, t in done if s == f] for f in play.factions]
         by_seat_mean = [float(np.mean(x)) if x else None for x in by_seat]
-        names = [FACTIONS[f].capitalize() for f in play.factions]
+        names = [ALL_FACTIONS[f].capitalize() for f in play.factions]
         line = (f"it {it:4d} | {len(b['action']) / (collected - start):6.0f} dec/s raccolta, "
                 f"{time.perf_counter() - start:5.1f}s | partite {len(play.finished):6d}, "
-                f"lunghezza {np.mean([n for _, n, _ in done]) if done else 0:5.0f}, "
+                f"lunghezza {np.mean([n for _, n, *_ in done]) if done else 0:5.0f}, "
                 "self-play vince " + " ".join(f"{n} {w or 0:.2f}" for n, w in zip(names, wins)) + ", "
                 f"learner vs league {np.mean(league) if league else 0:.2f} ("
                 + ", ".join(f"{n} {m or 0:.2f} su {len(x)}" for n, m, x in zip(names, by_seat_mean, by_seat))
                 + ") | " + " ".join(f"{k} {v:.3f}" for k, v in stats.items()))
         row = {"iteration": it, "seconds": time.perf_counter() - start,
                "decisions_per_s": len(b["action"]) / (collected - start), "games": len(play.finished),
-               "length": float(np.mean([n for _, n, _ in done])) if done else None,
+               "length": float(np.mean([n for _, n, *_ in done])) if done else None,
                "selfplay_marquise": wins[play.factions.index(0)] if 0 in play.factions else None,
                "selfplay_wins": wins,
                "learner_vs_league": float(np.mean(league)) if league else None,
@@ -1043,25 +1108,26 @@ def train(cfg: Config, out: Path) -> Policy:
                 row["vs_greedy_by_map"] = greedy_by_map
             line += " | vs greedy: " + ", ".join(f"{n} {r:.2f}" for n, r in zip(eval_names, rates))
             row["vs_greedy"] = rates
-            score = min(rates)
+            score = float(np.mean(rates)) if cfg.players else min(rates)
             per_fac_score = list(rates)
             tuber_rates: list[float] | None = None
             bc_rates: list[float] | None = None
-            if cfg.tuber_opponent:
+            if cfg.tuber_opponent and tuber_facs:
                 tuber_vag_chars: dict[str, float] = {}
                 tuber_opp = root_rs.TuberAi(tuber_eval_level, seed=cfg.seed)
                 if len(eval_maps) == 1:
                     tuber_rates = evaluate(
-                        model, cfg, tuber_opp, seed=2 * 10**9, eval_factions=eval_facs,
+                        model, tuber_cfg, tuber_opp, seed=2 * 10**9, eval_factions=tuber_facs,
                         char_rates_out=tuber_vag_chars, map_name=eval_maps[0],
                     )
                 else:
                     tuber_rates, tuber_by_map = evaluate_maps(
-                        model, cfg, tuber_opp, eval_maps, seed=2 * 10**9, eval_factions=eval_facs,
+                        model, tuber_cfg, tuber_opp, eval_maps, seed=2 * 10**9, eval_factions=tuber_facs,
                         char_rates_out=tuber_vag_chars,
                     )
                     row["vs_tuber_by_map"] = tuber_by_map
-                line += " | vs tuber: " + ", ".join(f"{n} {r:.2f}" for n, r in zip(eval_names, tuber_rates))
+                line += " | vs tuber: " + ", ".join(
+                    f"{ALL_FACTIONS[f].capitalize()} {r:.2f}" for f, r in zip(tuber_facs, tuber_rates))
                 if len(eval_maps) > 1:
                     m_str = " ".join(f"{m[:3]}:{np.mean(row['vs_tuber_by_map'][m]):.2f}" for m in eval_maps)
                     line += f" ({m_str})"
@@ -1069,8 +1135,9 @@ def train(cfg: Config, out: Path) -> Policy:
                 if tuber_vag_chars:
                     row["vs_tuber_vag_chars"] = tuber_vag_chars
                     line += " [" + " ".join(f"{k[:3]}:{v:.2f}" for k, v in tuber_vag_chars.items()) + "]"
-                score = float(np.mean(tuber_rates))
-                per_fac_score = list(tuber_rates)
+                if not cfg.players:  # ai tavoli misti `best.pt` segue Greedy, l'unico metro per tutte le fazioni
+                    score = float(np.mean(tuber_rates))
+                    per_fac_score = list(tuber_rates)
             if play.bc_model is not None and cfg.bc_share > 0 and "fall" in eval_maps:
                 bc_vag_chars: dict[str, float] = {}
                 bc_rates = evaluate(
@@ -1099,7 +1166,7 @@ def train(cfg: Config, out: Path) -> Policy:
             for f_idx, f_sc in zip(eval_facs, per_fac_score):
                 if f_idx in best_by_faction and f_sc > best_by_faction[f_idx]:
                     best_by_faction[f_idx] = f_sc
-                    torch.save(ckpt, out / f"best_{FACTIONS[f_idx]}.pt")
+                    torch.save(ckpt, out / f"best_{ALL_FACTIONS[f_idx]}.pt")
         if it % cfg.save_every == 0:
             torch.save(checkpoint(model, cfg, it), out / f"it{it:05d}.pt")
         metrics.write(json.dumps(row) + "\n")

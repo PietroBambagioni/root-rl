@@ -33,7 +33,7 @@ import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import FACTIONS, Policy, make_policy, model_state, new_game, tensors
+from rl.ppo import ALL_FACTIONS, Policy, make_policy, model_state, new_game, tensors
 
 GAP: float = 36.0  # distanza fra due strati lungo l'asse x
 # canali di `Game.adjacency()` (engine/root-py/src/lib.rs), uno strato `near` per canale in `Policy`
@@ -196,7 +196,7 @@ def collect_states(model: Policy, games: list[dict[str, Any]]) -> tuple[list[dic
         factions = list(rec["factions"])  # in ordine di turno, come le scrive `evaluate` in rl/ppo.py
         # i record senza la regola dei punti Simpatia sono di prima di T4.10: Law 8.4.2.III
         g = new_game((DATA / "maps" / f"{rec['map_name']}.json").read_text(), cards_json, int(rec["seed"]),
-                     bool(rec.get("random_suits", False)), [FACTIONS.index(f) for f in factions],
+                     bool(rec.get("random_suits", False)), [ALL_FACTIONS.index(f) for f in factions],
                      bool(rec.get("digital_sympathy_vp", False)))
         for k, s in enumerate(rec["steps"]):
             if s.get("learner"):

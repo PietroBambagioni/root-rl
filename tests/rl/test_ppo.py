@@ -1,14 +1,17 @@
 """PPO (T4.2) e league (T4.3): GAE lungo le catene dei giocatori, maschera, avversari del pool,
 un'iterazione completa."""
+import itertools
 import json
 
 import numpy as np
+import pytest
 import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import (FACTIONS, Config, FactionNets, SelfPlay, evaluate, faction_of, gae, load, make_policy,
-                    new_game, normalize_advantages, outcome, player_of, train, update, viewer_faction)
+from rl.ppo import (ALL_FACTIONS, FACTIONS, MIN_REACH, REACH, Config, FactionNets, SelfPlay, checkpoint, evaluate,
+                    faction_of, gae, load, make_model, make_policy, new_game, normalize_advantages, outcome, player_of,
+                    tables, train, update, viewer_faction)
 
 ALL = tuple(range(len(FACTIONS)))
 
@@ -83,7 +86,7 @@ def test_truncated_games_are_bootstrapped_not_ended():
     cfg = Config(envs=2, steps=500, max_decisions=200, shaping=0.5, hidden=16, league=0.0)
     play = SelfPlay(cfg)
     b = play.collect(make_policy(play.games[0], cfg.hidden))
-    assert play.finished and all(w is None for w, _, _ in play.finished)
+    assert play.finished and all(w is None for w, *_ in play.finished)
     assert not b["done"].any()
     ends = np.flatnonzero(b["next"] < 0)
     assert len(ends) == len(FACTIONS) * (len(play.finished) + cfg.envs)
@@ -98,13 +101,13 @@ def test_league_games_record_only_the_learner():
     play.snapshot(model)
     play.opponent = [play._draw() for _ in play.games]
     b = play.collect(model)
-    assert play.finished and all(s is not None for _, _, s in play.finished)
+    assert play.finished and all(s is not None for _, _, s, _ in play.finished)
     # una sola catena per partita: una fine per partita vinta (le troncate restano aperte), più una
     # aperta per partita in corso
-    assert b["done"].sum() == sum(w is not None for w, _, _ in play.finished)
+    assert b["done"].sum() == sum(w is not None for w, *_ in play.finished)
     assert (b["next"] < 0).sum() == len(play.finished) + cfg.envs
     # gli avversari giocano tutti gli altri seggi; il learner prende un premio solo se ha vinto
-    learner_wins = sum(w is not None and s in w for w, _, s in play.finished)
+    learner_wins = sum(w is not None and s in w for w, _, s, _ in play.finished)
     assert (b["reward"][b["done"]] > 0).sum() == learner_wins
 
 
@@ -236,7 +239,7 @@ def test_update_returns_finite_losses():
 def test_viewer_faction_is_read_from_the_observation():
     map_json = (DATA / "maps" / "fall.json").read_text()
     cards_json = (DATA / "cards" / "base.json").read_text()
-    for order in ((0, 1), (1, 0), (2, 3, 0, 1), (3, 1, 0, 2)):
+    for order in ((0, 1), (1, 0), (2, 3, 0, 1), (3, 1, 0, 2), (4, 5, 0, 6), (7, 0, 8, 9, 1)):
         g = new_game(map_json, cards_json, 0, order=order)
         for viewer in range(g.num_players):
             _, global_ = g.observe(viewer)
@@ -1136,3 +1139,154 @@ def test_multimap_train_and_per_map_evaluation(tmp_path):
     assert "vs_bc" in row and len(row["vs_bc"]) == 4
     _, loaded_cfg = load(run_dir / "latest.pt")
     assert loaded_cfg.maps == "fall,winter,lake,mountain"
+
+
+TEN = ",".join(ALL_FACTIONS)
+
+
+def test_tables_have_the_recommended_reach():
+    # Law 5.2: somma minima di Portata 21 in quattro e 25 in cinque; Law 5: niente tavoli con cinque
+    # fazioni che partono da un angolo, vogliono l'Advanced Setup
+    four, five = tables(Config(factions=TEN, players="4,5"))
+    assert (len(four), len(five)) == (163, 220)
+    for group, n, least in ((four, 4, 21), (five, 5, 25)):
+        assert all(len(set(t)) == n and sum(REACH[f] for f in t) >= least == MIN_REACH[n] for t in group)
+        assert {f for t in group for f in t} == set(range(len(ALL_FACTIONS)))
+    # il motore li apre tutti, e rifiuta proprio quelli esclusi per gli angoli
+    fall, cards = ((DATA / name).read_text() for name in ("maps/fall.json", "cards/base.json"))
+    for table in four + five:
+        new_game(fall, cards, 0, order=table)
+    enough = [t for t in itertools.combinations(range(10), 5) if sum(REACH[f] for f in t) >= 25 and t not in five]
+    assert len(enough) == 6
+    for table in enough:
+        with pytest.raises(ValueError, match="InvalidConfig"):
+            new_game(fall, cards, 0, order=table)
+    # senza `players` giocano sempre tutte le fazioni scelte, qualunque sia la somma
+    assert tables(Config()) == [[(0, 1, 2, 3)]]
+    assert tables(Config(factions="alliance,lizard")) == [[(2, 4)]]
+    with pytest.raises(ValueError, match="nessun tavolo da 3"):
+        tables(Config(factions="alliance,lizard,corvid", players="3"))
+
+
+def test_every_game_draws_its_own_table():
+    cfg = Config(factions=TEN, players="4,5", envs=120, steps=1, hidden=16)
+    play = SelfPlay(cfg)
+    valid = {t for group in tables(cfg) for t in group}
+    assert all(tuple(sorted(o)) in valid and g.num_players == len(o) for g, o in zip(play.games, play.order))
+    sizes = [len(o) for o in play.order]
+    assert 40 < sizes.count(4) < 80  # metà e metà
+    assert {f for o in play.order for f in o} == set(range(len(ALL_FACTIONS)))
+    # il numero di giocatori non dipende dalla mappa, che gira a turno
+    maps = SelfPlay(Config(factions=TEN, players="4,5", maps="fall,winter", envs=40, steps=1, hidden=16))
+    assert {(m, len(o)) for m, o in zip(maps.game_map, maps.order)} == {(m, n) for m in ("fall", "winter") for n in (4, 5)}
+    # il learner si siede solo a fazioni presenti, gli avversari a tutte le altre
+    league = SelfPlay(Config(factions=TEN, players="4,5", envs=60, steps=1, hidden=16, league=1.0, mixed_opponents=True))
+    for (seat, _, others), order in zip(league.opponent, league.order):
+        assert {seat, *others} == set(order) and seat not in others
+    # un allenamento su una fazione sola la vuole a ogni tavolo
+    only = SelfPlay(Config(factions=TEN, players="4,5", train_factions="lizard", envs=30, steps=1, hidden=16))
+    assert all(o[0] == ALL_FACTIONS.index("lizard") for o in only.opponent)
+
+
+def test_chains_with_tables_of_different_sizes():
+    # partite troncate presto, così ogni posto della raccolta passa da tavoli da 4 e da 5
+    cfg = Config(factions=TEN, players="4,5", envs=6, steps=1500, max_decisions=600, shaping=0.0, hidden=16, league=0.0)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    assert {len(t) for *_, t in play.finished} == {4, 5}
+    # una catena per giocatore di ogni partita, finita o ancora aperta
+    seats = sum(len(t) for *_, t in play.finished) + sum(g.num_players for g in play.games)
+    assert (b["next"] < 0).sum() == seats
+    assert b["done"].sum() == sum(len(t) for w, _, _, t in play.finished if w is not None)
+    # un giocatore non eredita la catena di chi sedeva allo stesso posto nella partita di prima
+    faction = viewer_faction(torch.as_tensor(b["global"])).numpy()
+    linked = np.flatnonzero(b["next"] >= 0)
+    assert (faction[linked] == faction[b["next"][linked]]).all()
+
+
+def test_a_finished_table_of_five_is_zero_sum():
+    assert np.isclose(sum(outcome(p, [2], 5) for p in range(5)), 0) and outcome(0, [2], 5) == -1 / 4
+    # avversari tutti casuali: il learner prende il premio del suo tavolo, da 4 o da 5
+    cfg = Config(factions=TEN, players="4,5", envs=8, steps=700, shaping=0.0, hidden=16, league=1.0, fixed_share=1.0,
+                 seed=1)
+    play = SelfPlay(cfg)
+    play.fixed = {"random": play.fixed["random"]}
+    play.opponent = [play._draw(m, o) for m, o in zip(play.game_map, play.order)]
+    b = play.collect(make_policy(play.games[0], cfg.hidden))
+    ended = [(w, s, t) for w, _, s, t in play.finished if w is not None]
+    assert {len(t) for *_, t in ended} == {4, 5}
+    expected = sorted(1 / len(w) if s in w else -1 / (len(t) - len(w)) for w, s, t in ended)
+    assert np.allclose(np.sort(b["reward"][b["done"]]), expected)
+
+
+def test_the_scripted_ai_plays_only_the_base_factions():
+    # `root-ai` conosce le quattro fazioni base: con le altre muoverebbe a caso
+    cfg = Config(factions=TEN, players="4,5", envs=1, steps=1, hidden=16, league=1.0, mixed_opponents=True,
+                 tuber_opponent="hard", tuber_share=0.5)
+    play = SelfPlay(cfg)
+    names: dict[bool, list[str]] = {True: [], False: []}
+    for _ in range(400):
+        order = play._draw_table()
+        _, _, others = play._draw("fall", order)
+        for f, (name, _) in others.items():
+            names[f < len(FACTIONS)].append(name)
+    assert "tuber" not in names[False]
+    assert 0.4 < names[True].count("tuber") / len(names[True]) < 0.6
+    # un avversario solo per tutti i posti: l'IA a regole va bene solo se gli altri sono tutti base
+    cfg.mixed_opponents = False
+    single = [play._draw("fall", (0, 1, 2, 9)) for _ in range(200)]
+    assert {seat for seat, name, _ in single if name == "tuber"} == {9}
+
+
+def test_evaluation_tables_are_valid_and_rotate_the_seat():
+    cfg = Config(factions=TEN, players="4,5", hidden=16, record_games=40, max_decisions=1)
+    model = make_policy(SelfPlay(Config(envs=1, steps=1)).games[0], cfg.hidden)
+    recorded: list[dict] = []
+    lizard = ALL_FACTIONS.index("lizard")
+    rates = evaluate(model, cfg, games=40, record=recorded, eval_factions=[0, lizard])
+    valid = {t for group in tables(cfg) for t in group}
+    assert np.allclose(rates, (1 / 4 + 1 / 5) / 2)  # tutte troncate: la quota è quella del tavolo
+    for faction, games in ((0, recorded[:40]), (lizard, recorded[40:])):
+        for game in games:
+            order = [ALL_FACTIONS.index(f) for f in game["factions"]]
+            assert tuple(sorted(order)) in valid and order[game["learner_seat"]] == faction
+        seats = {(len(g["factions"]), g["learner_seat"]) for g in games}
+        assert seats == {(n, s) for n in (4, 5) for s in range(n)}
+
+
+def test_training_on_ten_factions_from_a_base_network(tmp_path):
+    base_cfg = Config(hidden=16, arch="v2", gnn_rounds=2)
+    base = make_model(SelfPlay(Config(envs=1, steps=1)).games[0], base_cfg)
+    torch.save(checkpoint(base, base_cfg, 1), tmp_path / "base.pt")
+    cfg = Config(factions=TEN, players="4,5", arch="v2", gnn_rounds=2, envs=4, steps=32, iterations=2, eval_every=1,
+                 minibatches=2, hidden=16, eval_games=2, record_games=1, max_decisions=150, random_suits=True,
+                 tuber_opponent="hard", mixed_opponents=True, faction_adv_norm=True, critic_warmup=1,
+                 init_from=str(tmp_path / "base.pt"))
+    train(cfg, tmp_path / "run")
+    rows = [json.loads(line) for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    # contro Greedy tutte e dieci ai tavoli misti; contro l'IA a regole le base al loro tavolo, come prima
+    assert all(len(r["vs_greedy"]) == len(r["league_by_seat"]) == 10 and len(r["vs_tuber"]) == 4 for r in rows)
+    best = torch.load(tmp_path / "run" / "best.pt", weights_only=True)["iteration"]
+    assert best == 1 + int(np.argmax([np.mean(r["vs_greedy"]) for r in rows]))
+    assert (tmp_path / "run" / "best_keepers.pt").is_file()
+    # le partite registrate si rigiocano uguali
+    map_json = (DATA / "maps" / "fall.json").read_text()
+    cards_json = (DATA / "cards" / "base.json").read_text()
+    games = [json.loads(f.read_text()) for f in sorted((tmp_path / "run" / "games").iterdir())]
+    assert {f for game in games for f in game["factions"]} > set(FACTIONS)
+    for game in games:
+        g = new_game(map_json, cards_json, game["seed"], True, [ALL_FACTIONS.index(f) for f in game["factions"]])
+        for step in game["steps"]:
+            g.step(step["action"])
+            g.resolve_chances()
+        assert [g.vp(p) for p in range(g.num_players)] == game["vp"]
+    loaded, loaded_cfg = load(tmp_path / "run" / "latest.pt")
+    assert loaded_cfg == cfg
+
+
+def test_separate_networks_refuse_the_expansions():
+    # ne hanno una per fazione base: le altre righe resterebbero senza valori
+    game = SelfPlay(Config(envs=1, steps=1)).games[0]
+    for flag in ("faction_heads", "faction_nets"):
+        with pytest.raises(AssertionError, match="solo le quattro fazioni base"):
+            make_model(game, Config(factions=TEN, players="4", hidden=16, **{flag: True}))
