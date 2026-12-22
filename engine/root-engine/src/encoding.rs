@@ -575,6 +575,9 @@ impl GameState {
             _ => None,
         };
 
+        // con le sole fazioni base le colonne dei pezzi delle espansioni restano a zero
+        let expansions = self.players.iter().any(|p| p.faction.is_expansion());
+
         let mut clearings = vec![0.0; MAX_NODES * CLEARING_FEATURES];
         for (c, (info, state)) in self.map.clearings.iter().zip(&self.board).enumerate() {
             let row = &mut clearings[c * CLEARING_FEATURES..(c + 1) * CLEARING_FEATURES];
@@ -638,8 +641,12 @@ impl GameState {
                 f.push(state.buildings_of(seat(rel)) as f32);
                 f.push(state.tokens_of(seat(rel)) as f32);
             }
-            for (_, piece) in EXTRA_PIECES {
-                f.push(state.count_of(piece) as f32);
+            if expansions {
+                for (_, piece) in EXTRA_PIECES {
+                    f.push(state.count_of(piece) as f32);
+                }
+            } else {
+                f.skip(EXTRA_PIECES.len());
             }
             self.encode_plots(&mut f, viewer, c);
             f.flag(self.has_warlord(c));
@@ -653,8 +660,10 @@ impl GameState {
                     clearings[row + NODE_HEAD + rel * NODE_PLAYER + NODE_PAWN] = 1.0;
                 }
             }
-            for (j, (_, piece)) in EXTRA_PIECES.into_iter().enumerate() {
-                clearings[row + NODE_EXTRA_PIECES + j] = self.relics_in_forest(i, piece) as f32;
+            if expansions {
+                for (j, (_, piece)) in EXTRA_PIECES.into_iter().enumerate() {
+                    clearings[row + NODE_EXTRA_PIECES + j] = self.relics_in_forest(i, piece) as f32;
+                }
             }
         }
 
