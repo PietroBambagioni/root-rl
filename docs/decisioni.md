@@ -716,3 +716,24 @@ D22–D27 sono ancora aperte: se una cambia molto, la rete va riallenata.
 
 **Stato.** Allenamento della notte (6.000 iterazioni, learning rate da 2e-4 al 15%) partito il 23/12, dopo il via
 di Pietro. L'esito va scritto qui.
+
+## D32. Le foto per il riconoscimento le annota l'assistente
+
+23/12/2026 · `T5.2` · proposta di Claude
+
+**Contesto.** Per riconoscere i pezzi servono almeno 300 foto vere annotate (T5.2), e segnare a mano ogni pezzo di
+ogni foto è il lavoro più lungo della visione. Mentre si gioca con l'assistente, però, lui sa già dov'è ogni pezzo.
+
+**Decisione e motivo.** Un pulsante «Foto» nella pagina: si scatta col telefono e il Mac conserva la foto e, accanto,
+la posizione che l'assistente conosce in quel momento (`saves/<partita>/0042_1.jpg` e `.json`).
+- *La posizione si salva allo scatto.* Rigiocare la partita fino a quel punto non basterebbe: un annulla fatto dopo
+  cambia gli eventi.
+- *Solo a posizione sicura.* Se la pagina sta chiedendo quale di due cose è successa e i pezzi sarebbero diversi, prima
+  si risponde.
+- *Scartato: riconoscere dal video durante la partita.* Prima servono i dati per capire quanto sbaglia.
+
+**Limite.** Dice quanti pezzi ci sono in ogni radura, non dove stanno nell'immagine: per un rilevatore a riquadri la
+posizione esatta va ricavata dall'omografia (`vision/board.py`). Una foto pesa qualche MB e resta solo sul Mac
+(`saves/` non va nel repo).
+
+**Stato.** Aperta, da confermare: sta su un ramo suo (`feat/t5.2-table-photos`).

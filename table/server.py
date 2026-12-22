@@ -28,6 +28,9 @@ from table.words import FACTIONS, MAPS, bare, capital
 PAGE = Path(__file__).with_name("page.html")
 WAIT = 25.0  # secondi: dopo questo tempo la pagina rifà la domanda
 MAX_BODY = 64 * 1024
+MAX_PHOTO = 40 * 1024 * 1024
+# dove si riconosce il tipo di un file; l'iPhone di solito converte le sue foto in JPEG, ma non sempre
+PHOTO_KINDS = {"jpg": (0, b"\xff\xd8\xff"), "png": (0, b"\x89PNG"), "heic": (4, b"ftyp")}
 
 
 @dataclass
@@ -118,6 +121,26 @@ class Room:
             self._session(at).search_more()
             self._advise()
             self._tell()
+
+    def photo(self, at: int, data: bytes) -> dict[str, int]:
+        """Una foto del tavolo com'è adesso. Accanto c'è la posizione che l'assistente conosce, così nasce già
+        annotata per il riconoscimento (T5.2)."""
+        kind = next((kind for kind, (start, mark) in PHOTO_KINDS.items() if data.startswith(mark, start)), None)
+        if kind is None:
+            raise ValueError("questa non è una foto")
+        with self.changed:
+            session = self._session(at)
+            games = [session.points[group[0]]["game"] for group in session.groups]
+            if any(game["board"] != games[0]["board"] for game in games):
+                raise ValueError("prima di' che cosa è successo, poi fai la foto")
+            assert session.path is not None
+            folder = session.path.with_suffix("")
+            folder.mkdir(exist_ok=True)
+            name = folder / f"{at:04d}_{len(list(folder.glob(f'{at:04d}_*.json'))) + 1}"
+            name.with_suffix(f".{kind}").write_bytes(data)
+            shown = {"setup": asdict(session.setup), "game": games[0]}
+            name.with_suffix(".json").write_text(json.dumps(shown, ensure_ascii=False))
+            return {"photos": len(list(folder.glob("*.json")))}
 
     def _session(self, at: int) -> Session:
         """La partita, se è ancora al punto che la pagina ha mostrato: un tocco doppio non vale due volte."""
@@ -237,12 +260,15 @@ def make_server(room: Room, key: str, host: str = "127.0.0.1", port: int = 0) ->
         def do_POST(self) -> None:
             url, query = self._url()
             length = int(self.headers.get("Content-Length", 0))
-            if length > MAX_BODY:
+            if length > (MAX_PHOTO if url == "/photo" else MAX_BODY):
                 self.close_connection = True
                 self._json(413, {"error": "richiesta troppo grande"})
                 return
             body = self.rfile.read(length)
             if not self._allowed(query):
+                return
+            if url == "/photo":
+                self._answer(lambda: room.photo(int(query["at"]), body))
                 return
             if url not in actions:
                 self._json(404, {"error": "indirizzo sconosciuto"})

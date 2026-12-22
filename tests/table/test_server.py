@@ -189,6 +189,65 @@ def test_a_program_error_leaves_the_game_as_it_was(screen: Screen, monkeypatch: 
     assert screen.state(lambda s: s["advice"] and not s["advice"]["thinking"])["advice"]["lines"]
 
 
+def shoot(screen: Screen, photo: bytes, at: int, key: str | None = None) -> tuple[int, Any]:
+    url = f"{screen.address}/photo?k={screen.key if key is None else key}&at={at}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=photo), timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def test_a_photo_is_kept_with_the_position_it_shows(screen: Screen, tmp_path: Path) -> None:
+    jpeg = b"\xff\xd8\xff\xe0" + bytes(200_000)  # più grande di tutto quello che si manda di solito
+    name_my_hand(screen)
+    assert screen.play({"kind": "act", "action": "clearing:0"}, at=3) == 200  # il Mastio in Volpe 1
+    before = screen.state()
+    assert shoot(screen, jpeg, at=4) == (200, {"photos": 1})
+    assert shoot(screen, jpeg, at=4) == (200, {"photos": 2})  # la seconda non cancella la prima
+    assert screen.state()["table"] == before["table"]  # una foto non cambia la partita
+    [save] = tmp_path.glob("*.json")
+    photos = sorted(save.with_suffix("").glob("*.jpg"))
+    assert [photo.name for photo in photos] == ["0004_1.jpg", "0004_2.jpg"] and photos[0].read_bytes() == jpeg
+    # accanto c'è il tavolo che l'assistente conosceva in quel momento, anche se poi si annulla la mossa
+    assert screen.ask("/undo", {"at": 4})[0] == 200
+    shown = json.loads(photos[0].with_suffix(".json").read_text())
+    assert shown["setup"] == {"map": "fall", "factions": BASE, "viewer": 0, "random_suits": False}
+    session = Session.load(save)
+    assert shown["game"] != session.points[0]["game"]
+    session.apply({"kind": "act", "action": "clearing:0"})
+    assert shown["game"] == session.points[0]["game"]
+    # le foto non sono partite salvate
+    assert len(screen.ask("/start")[1]["saves"]) == 1
+
+
+def test_a_photo_without_a_sure_position_is_refused(screen: Screen, monkeypatch: pytest.MonkeyPatch) -> None:
+    png = b"\x89PNG\r\n\x1a\n"
+    assert shoot(screen, png, at=0)[0] == 400  # nessuna partita aperta
+    name_my_hand(screen)
+    assert shoot(screen, png, at=3, key="0000")[0] == 403
+    assert shoot(screen, png, at=2)[0] == 409  # la pagina era rimasta indietro
+    assert "foto" in shoot(screen, b"GIF89a", at=3)[1]["error"]
+    monkeypatch.setattr("table.server.MAX_PHOTO", 4)
+    assert shoot(screen, png, at=3)[0] == 413
+
+
+def test_a_photo_waits_until_the_board_is_known(tmp_path: Path) -> None:
+    room = Room(tmp_path, lambda factions: FakeExpert())
+    room.new(SETUP)
+    assert room.session is not None
+    [point] = room.session.points
+    moved = {**point, "game": {**point["game"], "board": point["game"]["board"][::-1]}}
+    # due cose possibili che lasciano gli stessi pezzi vanno bene, due tavoli diversi no
+    room.session.points, room.session.groups = [point, point], [[0], [1]]
+    assert room.photo(0, b"\xff\xd8\xff") == {"photos": 1}
+    assert room.photo(0, b"\0\0\0\x24ftypheic") == {"photos": 2}  # una foto dell'iPhone non convertita
+    assert sorted(path.suffix for path in tmp_path.glob("*/*")) == [".heic", ".jpg", ".json", ".json"]
+    room.session.points = [point, moved]
+    with pytest.raises(ValueError, match="che cosa è successo"):
+        room.photo(0, b"\xff\xd8\xff")
+
+
 def test_a_closed_game_can_be_resumed(screen: Screen) -> None:
     table = name_my_hand(screen)["table"]
     assert screen.ask("/close", {})[0] == 200

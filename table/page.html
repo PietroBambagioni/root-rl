@@ -176,6 +176,7 @@ label.check input { width: 20px; height: 20px; accent-color: var(--pick); }
 <main id="main"></main>
 <nav id="bar"></nav>
 <div id="toast" role="status"></div>
+<input id="camera" type="file" accept="image/*" capture="environment" hidden>
 
 <script type="module">
 const KEY = new URLSearchParams(location.search).get("k") ?? "";
@@ -253,7 +254,8 @@ function render() {
   $("bar").replaceChildren(
     button("Annulla", () => post("/undo", { at: table.events }), { disabled: table.events === 0, "aria-label": "Annulla l'ultima mossa" }),
     button(fixing ? "Ho finito" : "Correggi", () => fix(fixing ? null : {}), { class: fixing && "primary" }),
-    button("Altre partite", () => post("/close")),
+    button("Foto", () => $("camera").click(), { "aria-label": "Fotografa il tavolo" }),
+    button("Partite", () => post("/close"), { "aria-label": "Altre partite" }),
   );
 }
 
@@ -667,6 +669,21 @@ async function post(path, body = {}) {
     sending = false;
   }
 }
+
+/** Una foto del tavolo, che il Mac conserva con la posizione di adesso. */
+$("camera").addEventListener("change", async ({ target }) => {
+  const [photo] = target.files;
+  if (!photo) return;
+  notify("Salvo la foto…", true);
+  try {
+    const response = await fetch(`/photo?k=${KEY}&at=${state.table.events}`, { method: "POST", body: photo });
+    const { photos, error } = await response.json();
+    notify(error ?? `Foto salvata: ${photos} in questa partita`);
+  } catch {
+    notify("Il Mac non risponde");
+  }
+  target.value = ""; // così si può rifare subito la stessa
+});
 
 let forget;
 function notify(message, stay = false) {
