@@ -4,6 +4,8 @@
 //! La Tana (12.2.2) è una radura fuori dalla mappa: ci stanno solo guerrieri del Ducato, quindi
 //! basta un contatore. Nei movimenti è il nodo `BURROW`.
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, Piece, Token, TokenKind, BURROW};
 use crate::cards::CardId;
 use crate::encoding::Features;
@@ -33,7 +35,7 @@ const DUCHESS_VP: u32 = 2;
 const SUITS: [Suit; 3] = [Suit::Fox, Suit::Rabbit, Suit::Mouse];
 
 /// Law 12.5.2: i ministri, tre per grado (scudieri, nobili, signori).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Minister {
     Foremole,
     Captain,
@@ -82,7 +84,7 @@ impl Minister {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct DuchyState {
     /// Law 12.2.2: guerrieri nella Tana.
     pub(crate) burrow: u8,
@@ -100,7 +102,7 @@ pub(crate) struct DuchyState {
 /// Carte mostrate per convincere un ministro, per seme (gli uccelli per ultimi).
 type Shown = [u8; 4];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DuchyStep {
     /// Law 12.3.3.
     Corner,

@@ -1,5 +1,7 @@
 //! Marquise de Cat (Law 6). Le domande sono passi della pila in `state.rs` (`Marquise*`).
 
+use serde::Serialize;
+
 use crate::board::{Building, BuildingKind, Token, TokenKind, MAX_CLEARINGS};
 use crate::cards::CardId;
 use crate::factions::Faction;
@@ -22,7 +24,7 @@ pub(crate) const RECRUITER_VP: [u8; 6] = [0, 1, 2, 3, 3, 4];
 const BUILDING_KINDS: [BuildingKind; 3] = STARTING_BUILDINGS;
 
 /// Cosa piazza `Step::MarquisePlace`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Placement {
     /// Law 6.4: un legno per segheria.
     Wood,

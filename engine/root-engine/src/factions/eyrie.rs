@@ -1,5 +1,7 @@
 //! Dinastie dell'Eyrie (Law 7). Le domande sono passi della pila in `state.rs` (`Eyrie*`).
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, TokenKind};
 use crate::cards::CardId;
 use crate::factions::{Faction, FactionState};
@@ -20,7 +22,7 @@ const CHARISMATIC_RECRUITS: usize = 2;
 const NEW_ROOST_WARRIORS: u8 = 3;
 
 /// Leader (Law 7.8), nell'ordine dei bottoni del gioco.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Leader {
     Builder,
     Charismatic,
@@ -36,7 +38,7 @@ pub const LEADERS: [Leader; 4] = [
 ];
 
 /// Colonne del Decreto (Law 7.5.2), da sinistra a destra.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DecreeAction {
     Recruit,
     Move,
@@ -70,13 +72,13 @@ impl Leader {
 }
 
 /// Carta nel Decreto: un Visir Leale (uccello, non fa parte del mazzo) o una carta del mazzo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DecreeCard {
     Vizier,
     Card(CardId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct EyrieState {
     pub(crate) leader: Option<Leader>,
     /// Law 7.3.3: leader a faccia in su, tra cui scegliere il prossimo.

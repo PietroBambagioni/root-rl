@@ -1,6 +1,8 @@
 //! Culto delle Lucertole (Law 10). Passi, domande e risposte stanno qui; `state.rs` li esegue
 //! come `Step::Lizard`.
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, Piece};
 use crate::cards::CardId;
 use crate::encoding::Features;
@@ -22,7 +24,7 @@ const GARDEN_DRAW: [u8; GARDENS] = [0, 1, 0, 0, 0];
 const STARTING_WARRIORS: u8 = 4;
 const SUITS: [Suit; 3] = [Suit::Fox, Suit::Rabbit, Suit::Mouse];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct LizardState {
     /// Law 10.2.3, 10.5.4: guerrieri nel riquadro degli Accoliti.
     pub(crate) acolytes: u8,
@@ -38,7 +40,7 @@ pub(crate) struct LizardState {
 }
 
 /// Law 10.5: i rituali del Giorno, uno per carta mostrata.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Ritual {
     Build,
     Recruit,
@@ -46,7 +48,7 @@ pub enum Ritual {
     Sacrifice,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum LizardStep {
     /// Law 10.3.2: angolo iniziale.
     Corner,

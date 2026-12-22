@@ -14,6 +14,7 @@ mod state;
 mod table;
 #[cfg(test)]
 mod testutil;
+mod view;
 
 pub use board::{
     Building, BuildingKind, ClearingState, Piece, Token, TokenKind, MAX_CLEARINGS, MAX_FORESTS,

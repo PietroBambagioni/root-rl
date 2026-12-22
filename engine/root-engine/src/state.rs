@@ -5,6 +5,8 @@
 //! (`Pending::Decision`) o un evento casuale (`Pending::Chance`). Quel passo resta in cima alla
 //! pila e viene completato da `apply` o `resolve_chance`.
 
+use serde::Serialize;
+
 use std::sync::Arc;
 
 use crate::board::{BuildingKind, ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
@@ -44,7 +46,7 @@ pub enum EngineError {
 }
 
 /// Cosa aspetta il motore.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Pending {
     Decision {
         player: usize,
@@ -59,7 +61,7 @@ pub enum Pending {
 }
 
 /// Domanda a un giocatore (micro-decisione, PLAN.md §3.1).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Question {
     Buttons(Vec<Button>),
     /// Scegli una radura tra queste (indici, in ordine crescente).
@@ -139,7 +141,7 @@ impl Question {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Button {
     EndDaylight,
     /// Law 7.5.2: l'Eyrie chiude il crafting e risolve il Decreto (poi il Giorno finisce).
@@ -388,7 +390,7 @@ pub enum Action {
 }
 
 /// Evento casuale (PLAN.md §3): l'esito si estrae col RNG o si inietta da un log dell'oracolo.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Chance {
     Shuffle {
         cards: usize,
@@ -462,7 +464,7 @@ pub enum ChanceOutcome {
     Index(usize),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Step {
     // Law 4.2: un movimento = radura di partenza, radura di arrivo, numero di guerrieri.
     // `optional`: il giocatore può rinunciare (es. il secondo movimento della Marcia).
@@ -1244,7 +1246,7 @@ pub(crate) struct TurnState {
     pub(crate) hit_ignored: [bool; MAX_PLAYERS],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Player {
     pub(crate) faction: Faction,
     pub(crate) hand: Vec<CardId>,

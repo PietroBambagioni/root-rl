@@ -1,9 +1,9 @@
 //! Mappa: radure e sentieri, caricati da `data/maps/*.json` (generati da tools/oracle/save_reader.py).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Semi di radure e carte. Law 2.1.1: gli uccelli esistono solo sulle carte.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Suit {
     Fox,
@@ -12,7 +12,7 @@ pub enum Suit {
     Bird,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Clearing {
     /// None sulle mappe a semi casuali (Winter): li assegna il setup.
     pub suit: Option<Suit>,
@@ -23,7 +23,7 @@ pub struct Clearing {
     pub ruin: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Map {
     pub name: String,
     pub clearings: Vec<Clearing>,
@@ -45,7 +45,7 @@ pub struct Map {
     pub tower: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Forest {
     /// Radure che circondano la foresta.
     pub clearings: Vec<usize>,

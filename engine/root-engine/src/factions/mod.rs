@@ -1,6 +1,8 @@
 //! Fazioni ai seggi. Le regole di ciascuna sono nei passi della pila (`state.rs`) e nei moduli
 //! della fazione; qui solo le proprietà che servono alle regole comuni.
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, Piece, TokenKind};
 use crate::state::{Button, GameState, Step};
 use alliance::AllianceState;
@@ -25,7 +27,7 @@ pub(crate) mod riverfolk;
 pub mod vagabond;
 
 /// Stato proprio di una fazione oltre ai pezzi sulla mappa, alla mano e ai punti.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum FactionState {
     /// Tutto lo stato è sulla mappa (Marquise, Generic).
     Board,
@@ -78,7 +80,7 @@ impl FactionState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Faction {
     Marquise,
     Eyrie,

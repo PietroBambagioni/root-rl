@@ -2,6 +2,8 @@
 //! (immediati, 4.1.2). Le finestre di uso seguono quelle del gioco digitale: interruzioni in
 //! battaglia, inizio fase, attivabili nell'Alba o nel Giorno.
 
+use serde::Serialize;
+
 use crate::cards::CardId;
 use crate::factions::eyrie::DecreeAction;
 use crate::factions::Faction;
@@ -26,7 +28,7 @@ const FAVORS: [&str; 3] = [
 ];
 
 /// Effetti scelti nel passo 4.3.4 di una battaglia.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct BattleMods {
     /// Tattiche brutali: un colpo in più per l'attaccante.
     pub brutal: bool,

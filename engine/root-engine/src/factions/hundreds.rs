@@ -4,6 +4,8 @@
 //! Il Signore della Guerra (14.2.2) è un guerriero: sta nel conteggio della sua radura, e
 //! `HundredsState::warlord` dice qual è. Il Tesoro (14.2.4) sono gli oggetti del giocatore.
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, Token, TokenKind, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardId, CraftEffect, Item};
 use crate::encoding::Features;
@@ -32,7 +34,7 @@ const ROWDY_PIECES: usize = 3;
 pub(crate) const MOB_DIE: [Suit; 3] = [Suit::Fox, Suit::Rabbit, Suit::Mouse];
 
 /// Law 14.7: gli umori.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) enum Mood {
     Bitter,
     Grandiose,
@@ -91,7 +93,7 @@ fn is_command(item: Item) -> bool {
     matches!(item, Item::Boot | Item::Sack | Item::Goldstack)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct HundredsState {
     /// Law 14.2.2: radura del Signore della Guerra.
     pub(crate) warlord: Option<usize>,
@@ -105,7 +107,7 @@ pub(crate) struct HundredsState {
     pub(crate) razed: Vec<Item>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum HundredsStep {
     /// Law 14.3.2.
     Corner,

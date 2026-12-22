@@ -4,6 +4,8 @@
 //! Il tipo dei complotti coperti lo sanno solo i Corvi (13.2.2): sulla mappa c'è un segnalino
 //! `TokenKind::Plot` uguale per tutti, il tipo sta in `CorvidState::hidden`.
 
+use serde::Serialize;
+
 use crate::board::{Piece, Token, TokenKind, MAX_CLEARINGS};
 use crate::cards::CardId;
 use crate::encoding::Features;
@@ -19,7 +21,7 @@ const COPIES: usize = 2;
 const SUITS: [Suit; 3] = [Suit::Fox, Suit::Rabbit, Suit::Mouse];
 
 /// Law 13.7: i quattro tipi di complotto.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum Plot {
     Bomb,
     Snare,
@@ -45,7 +47,7 @@ impl Plot {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct CorvidState {
     /// Tipo del complotto coperto in ogni radura.
     pub(crate) hidden: [Option<Plot>; MAX_CLEARINGS],
@@ -56,7 +58,7 @@ pub(crate) struct CorvidState {
     pub(crate) placed: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum CorvidStep {
     /// Law 13.3.2: un guerriero in una radura di ogni seme.
     Scatter {

@@ -2,6 +2,8 @@
 //! Law 1.2.1: le mani sono nascoste, salvo quando una regola o una carta le rivela (Decifratori,
 //! Imboscata ai viandanti, un Dominio preso scoperto).
 
+use serde::Serialize;
+
 use crate::cards::CardId;
 use crate::factions::eyrie::DecreeCard;
 use crate::factions::keepers::RetinueCard;
@@ -22,7 +24,7 @@ pub(crate) fn cards_in(set: CardSet) -> impl Iterator<Item = CardId> {
 }
 
 /// Dove sta una carta.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Zone {
     Deck,
     Hand(usize),

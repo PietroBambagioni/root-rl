@@ -1,6 +1,8 @@
 //! Alleanza dei Boschi (Law 8). Le domande sono passi della pila in `state.rs` (`Alliance*`,
 //! `Supporter*`).
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, Piece, Token, TokenKind, MAX_PLAYERS};
 use crate::cards::CardId;
 use crate::factions::{Faction, FactionState};
@@ -28,7 +30,7 @@ pub(crate) const STARTING_SUPPORTERS: u8 = 3;
 /// Law 8.2.3.I: sostenitori al massimo senza Basi sulla mappa.
 const SUPPORTER_LIMIT: usize = 5;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct AllianceState {
     /// Law 8.2.3: pila dei Sostenitori, coperta (la vede solo l'Alleanza).
     pub(crate) supporters: Vec<CardId>,

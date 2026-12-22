@@ -4,6 +4,8 @@
 //! I guerrieri sulla plancia possono essere di qualunque fazione: si contano per proprietario,
 //! perché quelli spesi tornano nella sua riserva.
 
+use serde::Serialize;
+
 use crate::board::{Token, TokenKind, MAX_PLAYERS};
 use crate::cards::CardId;
 use crate::encoding::Features;
@@ -29,7 +31,7 @@ const MAX_PRICE: u32 = 4;
 const SUITS: [Suit; 3] = [Suit::Fox, Suit::Rabbit, Suit::Mouse];
 
 /// Law 11.2.7.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Service {
     HandCard,
     Riverboats,
@@ -41,7 +43,7 @@ const SERVICES: [Service; 3] = [Service::HandCard, Service::Riverboats, Service:
 /// Guerrieri per seggio del proprietario.
 type Warriors = [u8; MAX_PLAYERS];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct RiverfolkState {
     pub(crate) payments: Warriors,
     pub(crate) funds: Warriors,
@@ -62,7 +64,7 @@ impl RiverfolkState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum RiverfolkStep {
     /// Law 11.3.2: un guerriero alla volta, in una radura sul fiume.
     Setup {

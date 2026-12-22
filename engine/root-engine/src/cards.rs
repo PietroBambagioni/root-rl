@@ -1,6 +1,6 @@
 //! Mazzo: una voce per ogni carta fisica, caricata da `data/cards/*.json`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::map::Suit;
 
@@ -43,7 +43,7 @@ pub enum CraftEffect {
 }
 
 /// Oggetti della riserva (Law 5.1.5). I nomi sono quelli dei dati del gioco.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Item {
     Boot,

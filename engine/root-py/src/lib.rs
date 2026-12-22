@@ -15,9 +15,9 @@ use root_ai::{
     AiDifficulty, TuberAi as RustTuberAi,
 };
 use root_engine::{
-    clearing_feature_names, export_replay_samples, CardDb, Config, Faction, GameState, Map,
-    OracleMirror as CoreOracleMirror, Pending, CLEARING_ACTIONS, CLEARING_FEATURES, EDGE_CHANNELS,
-    MAX_CLEARINGS, MAX_NODES,
+    clearing_feature_names, export_replay_samples, CardDb, CardId, ChanceOutcome, Config, Faction,
+    GameState, Map, OracleMirror as CoreOracleMirror, Pending, Table as CoreTable,
+    CLEARING_ACTIONS, CLEARING_FEATURES, EDGE_CHANNELS, MAX_CLEARINGS, MAX_NODES,
 };
 
 fn value_error(e: impl std::fmt::Debug) -> PyErr {
@@ -678,12 +678,102 @@ impl OracleMirror {
     }
 }
 
+/// Una partita vera seguita dal posto di chi viene assistito (T6.2, `root-engine/src/table.rs`).
+/// `point` è la posizione fra i punti di `view`; le carte sono i loro id.
+#[pyclass(module = "root_rs")]
+#[derive(Clone)]
+struct Table {
+    inner: CoreTable,
+}
+
+#[pymethods]
+impl Table {
+    /// `game`: partita appena creata come quella vera (mappa, fazioni, ordine), con un mazzo
+    /// qualsiasi.
+    #[new]
+    fn new(game: &Game, viewer: usize) -> PyResult<Self> {
+        let inner = CoreTable::new(game.g.clone(), viewer).map_err(value_error)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn viewer(&self) -> usize {
+        self.inner.viewer()
+    }
+
+    /// I punti in cui può essere la partita, in JSON (`root-engine/src/view.rs`).
+    fn view(&self) -> PyResult<String> {
+        self.inner.view().map_err(value_error)
+    }
+
+    /// La partita plausibile del punto, per reti e ricerca.
+    fn game(&self, point: usize) -> PyResult<Game> {
+        let points = self.inner.points();
+        let point = points
+            .get(point)
+            .ok_or_else(|| PyIndexError::new_err(format!("i punti sono {}", points.len())))?;
+        Ok(Game { g: point.game() })
+    }
+
+    /// Una risposta fra le `answers` del punto.
+    fn act(&mut self, point: usize, action: usize) -> PyResult<()> {
+        self.inner.act(point, action).map_err(value_error)
+    }
+
+    /// L'esito dell'evento casuale del punto, come `ChanceOutcome`: i dadi, un indice o un ordine.
+    #[pyo3(signature = (point, *, dice = None, index = None, order = None))]
+    fn chance(
+        &mut self,
+        point: usize,
+        dice: Option<[u8; 2]>,
+        index: Option<usize>,
+        order: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let outcome = match (dice, index, order) {
+            (Some(dice), None, None) => ChanceOutcome::Dice(dice),
+            (None, Some(index), None) => ChanceOutcome::Index(index),
+            (None, None, Some(order)) => ChanceOutcome::Permutation(order),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "serve uno solo fra dice, index e order",
+                ))
+            }
+        };
+        self.inner.chance(point, outcome).map_err(value_error)
+    }
+
+    /// Il mazzo si rimescola.
+    fn shuffle(&mut self, point: usize) -> PyResult<()> {
+        self.inner.shuffle(point).map_err(value_error)
+    }
+
+    /// Le carte che può essere la carta `i` fra le `unknown` del punto, una per tipo.
+    fn candidates(&self, point: usize, i: usize) -> PyResult<Vec<CardId>> {
+        self.inner.candidates(point, i).map_err(value_error)
+    }
+
+    /// Fra le `unknown` del punto, nella zona della `i`, c'è una carta del tipo di `card`.
+    fn identify(&mut self, point: usize, i: usize, card: CardId) -> PyResult<()> {
+        self.inner.identify(point, i, card).map_err(value_error)
+    }
+
+    /// È successo qualcosa che non è fra i punti: si cerca più a fondo.
+    fn explore_more(&mut self) -> PyResult<()> {
+        self.inner.explore_more().map_err(value_error)
+    }
+
+    fn clone(&self) -> Self {
+        Clone::clone(self)
+    }
+}
+
 #[pymodule]
 fn root_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Game>()?;
     m.add_class::<OracleMirror>()?;
     m.add_class::<TuberAi>()?;
     m.add_class::<RolloutBatch>()?;
+    m.add_class::<Table>()?;
     m.add_function(wrap_pyfunction!(rollout_ai_seed, m)?)?;
     m.add_function(wrap_pyfunction!(replay_samples, m)?)?;
     m.add_function(wrap_pyfunction!(replay_ai_agreement, m)?)?;

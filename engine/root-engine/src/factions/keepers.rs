@@ -5,6 +5,8 @@
 //! stanno in `KeepersState::forests`. Il valore di una reliquia coperta non lo conosce nessuno,
 //! quindi non è nello stato: si estrae fra quelli non ancora visti quando la si scopre.
 
+use serde::Serialize;
+
 use crate::board::{BuildingKind, Piece, RelicKind, TokenKind, MAX_CLEARINGS};
 use crate::cards::CardId;
 use crate::encoding::Features;
@@ -37,7 +39,7 @@ const COLUMNS: usize = 3;
 const COLUMN_BUTTONS: [Button; COLUMNS] = [Button::Move, Button::Delve, Button::Recover];
 const SUITS: [Suit; 4] = [Suit::Fox, Suit::Rabbit, Suit::Mouse, Suit::Bird];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum RetinueCard {
     Card(CardId),
     /// Law 15.3.5: Servitore fedele, un uccello che si toglie dal gioco quando si scarta.
@@ -45,7 +47,7 @@ pub(crate) enum RetinueCard {
 }
 
 /// Le azioni del Seguito (Law 15.5.2), una per bottone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Act {
     Move,
     /// Combattere, poi scavare.
@@ -76,7 +78,7 @@ impl Act {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct KeepersState {
     /// Law 15.5.2: muovere, combattere e scavare, muovere o recuperare.
     pub(crate) retinue: [Vec<RetinueCard>; COLUMNS],
@@ -107,7 +109,7 @@ impl Default for KeepersState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum KeepersStep {
     /// Law 15.3.1: una reliquia a caso in ogni foresta (evento casuale).
     ScatterRelics,

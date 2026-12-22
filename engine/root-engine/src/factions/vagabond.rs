@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::board::{Piece, MAX_CLEARINGS, MAX_PLAYERS};
 use crate::cards::{CardId, Item};
@@ -12,7 +12,7 @@ use crate::map::Suit;
 use crate::state::{Button, GameState, Step};
 
 /// I nove personaggi del gioco digitale (Appendice V.1–V.9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Character {
     Thief,
     Tinker,
@@ -93,7 +93,7 @@ const HIDEOUT_REPAIRS: u8 = 3;
 
 /// Law 9.2.9: relazione con una fazione non Vagabondo, come spazio del tracciato Alleato
 /// (quattro spazi: `Track(0)` è Indifferente, `Track(ALLIED)` è Alleato).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Relationship {
     Track(u8),
     /// Law 9.2.9.III
@@ -102,7 +102,7 @@ pub enum Relationship {
 
 /// Stato di un oggetto sulla plancia (Law 9.2.5): scoperto o esausto (coperto), danneggiato o no.
 /// Law 9.7.2: con due Vagabondi conta anche se è un oggetto "R" preso da una rovina.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ItemState {
     pub exhausted: bool,
     pub damaged: bool,
@@ -172,7 +172,7 @@ pub(crate) fn quests() -> &'static [Quest] {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct VagabondState {
     /// Law 9.3.1: personaggio scelto (None fino al setup).
     pub(crate) character: Option<Character>,

@@ -1,5 +1,7 @@
 //! Pezzi in una radura e governo (Law 2.5).
 
+use serde::Serialize;
+
 use crate::cards::Item;
 use crate::map::Suit;
 
@@ -17,7 +19,7 @@ pub const MAX_NODES: usize = MAX_CLEARINGS + MAX_FORESTS;
 pub const BURROW: usize = MAX_NODES;
 
 /// Law 15.2.1: tipi di reliquia dei Custodi.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum RelicKind {
     Figure,
     Tablet,
@@ -25,7 +27,7 @@ pub enum RelicKind {
 }
 
 /// Tipi di edificio. Si aggiungono con le fazioni.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum BuildingKind {
     Sawmill,
     Workshop,
@@ -44,14 +46,14 @@ pub enum BuildingKind {
     Waystation(RelicKind, RelicKind),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Building {
     pub owner: usize,
     pub kind: BuildingKind,
 }
 
 /// Tipi di segnalino. Si aggiungono con le fazioni.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum TokenKind {
     Keep,
     Wood,
@@ -74,20 +76,20 @@ pub enum TokenKind {
     Relic(RelicKind, u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Token {
     pub owner: usize,
     pub kind: TokenKind,
 }
 
 /// Tipo di un edificio o segnalino, quando un giocatore deve sceglierne uno.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Piece {
     Building(BuildingKind),
     Token(TokenKind),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ClearingState {
     /// Guerrieri per giocatore.
     pub warriors: [u8; MAX_PLAYERS],
