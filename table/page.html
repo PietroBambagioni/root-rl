@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Al tavolo</title>
+<style>
+/* Il rosa digitale vuol dire sempre "tocca qui": è l'unica tinta che nessuna fazione e nessun seme usano. */
+:root {
+  color-scheme: light dark;
+  --ground: #e2e8dc; --surface: #f5f8f1; --raised: #ffffff; --ink: #1b2620; --muted: #56635b; --line: #c6cfc0;
+  --track: #bfb292; --water: #a5c9d6; --wood: #c9d8bf; --pick: #b3286f; --on-pick: #ffffff;
+  font: 16px/1.4 ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #111714; --surface: #1a221d; --raised: #26302a; --ink: #e5ebe2; --muted: #9caaa1; --line: #37433c;
+    --track: #5d5745; --water: #2b4a56; --wood: #24352b; --pick: #f07ab5; --on-pick: #2b0a1b;
+  }
+}
+[data-faction=marquise]  { --c: #c9651c; --on: #fff; }
+[data-faction=eyrie]     { --c: #2f5fa8; --on: #fff; }
+[data-faction=alliance]  { --c: #3d8638; --on: #fff; }
+[data-faction=vagabond]  { --c: #4c5359; --on: #fff; }
+[data-faction=lizard]    { --c: #e0cb35; --on: #1b2620; }
+[data-faction=riverfolk] { --c: #2b8a86; --on: #fff; }
+[data-faction=duchy]     { --c: #dcae86; --on: #1b2620; }
+[data-faction=corvid]    { --c: #583f8c; --on: #fff; }
+[data-faction=hundreds]  { --c: #a72a2a; --on: #fff; }
+[data-faction=keepers]   { --c: #aeb6a4; --on: #1b2620; }
+[data-suit=bird]   { --c: #3f86a8; --on: #fff; }
+[data-suit=fox]    { --c: #c4452c; --on: #fff; }
+[data-suit=rabbit] { --c: #e3ba3a; --on: #1b2620; }
+[data-suit=mouse]  { --c: #dd8f63; --on: #1b2620; }
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); -webkit-text-size-adjust: 100%; }
+h1, h2, p, ul, ol, dl, dd { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1 { font-size: 30px; line-height: 1.15; }
+h2 { font-size: 20px; line-height: 1.2; }
+small, .small { font-size: 13px; color: var(--muted); }
+button, select { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--pick); outline-offset: 2px; }
+
+button {
+  min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); text-align: left; cursor: pointer; touch-action: manipulation;
+}
+@media (hover: hover) { button:hover { border-color: var(--ink); } }
+button:active { background: var(--pick); border-color: var(--pick); color: var(--on-pick); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--pick); border-color: var(--pick); color: var(--on-pick); font-weight: 600; }
+button.quiet { background: none; border-color: transparent; color: var(--muted); text-decoration: underline; padding-inline: 4px; }
+
+/* sul telefono una colonna sola; sul Mac la mappa resta ferma a sinistra */
+main { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 88px; max-width: 1500px; margin: 0 auto; }
+.side, .field { display: contents; }
+#advice { order: 1; } #question { order: 2; } #map { order: 3; } #hand { order: 4; } #log { order: 5; } #boards { order: 6; }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+section:empty { display: none; }
+@media (min-width: 960px) {
+  main { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(400px, 1fr); align-items: start; padding-inline: 20px; }
+  .side, .field { display: flex; flex-direction: column; gap: 12px; }
+  .side { grid-column: 2; }
+  .field { grid-column: 1; grid-row: 1; position: sticky; top: 84px; max-height: calc(100vh - 156px); overflow: auto; }
+}
+
+#seats {
+  position: sticky; top: 0; z-index: 2; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px;
+  padding: 8px 12px; background: var(--ground); border-bottom: 1px solid var(--line);
+}
+#seats:empty { display: none; }
+.seat { position: relative; min-width: 0; padding: 4px 8px 10px; border-radius: 10px; background: var(--surface); overflow: hidden; }
+.seat b { display: block; font-size: 24px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.seat b.dominance { font-size: 17px; line-height: 26px; }
+.seat em { position: absolute; right: 8px; top: 4px; font-size: 13px; line-height: 26px; font-style: normal; font-weight: 700; }
+.seat span { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seat i { position: absolute; left: 0; bottom: 0; height: 5px; background: var(--c); }
+.seat[aria-current] { background: var(--c); color: var(--on); }
+.seat[aria-current] i { background: var(--on); }
+
+.who { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.who::before { content: ""; width: 14px; height: 14px; border-radius: 4px; background: var(--c, var(--muted)); }
+.last { padding-left: 10px; border-left: 4px solid var(--c, var(--line)); margin-bottom: 14px; font-size: 14px; color: var(--muted); }
+.situation + .situation { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.situation > * + * { margin-top: 10px; }
+.situation h2 { margin-top: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+.row.numbers button { min-width: 52px; text-align: center; font-size: 18px; }
+.row.dice { display: grid; grid-template-columns: repeat(5, 1fr); }
+.row.dice button { text-align: center; padding-inline: 4px; font-variant-numeric: tabular-nums; }
+.stack { display: grid; gap: 8px; }
+
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; align-items: start; }
+.cards ul { display: grid; gap: 6px; }
+.card { display: block; width: 100%; border-left: 7px solid var(--c); font-size: 15px; line-height: 1.2; }
+.card small { display: block; font-size: 12px; }
+button.card:active small { color: inherit; }
+.hand { display: flex; flex-wrap: wrap; gap: 6px; }
+.hand .card { width: auto; padding: 6px 10px; border: 1px solid var(--line); border-left: 7px solid var(--c); border-radius: 10px; background: var(--raised); }
+
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.move { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 12px; align-items: center; }
+.move b { font-variant-numeric: tabular-nums; }
+.plan li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+details summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
+.others dt { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.others dd { font-size: 14px; font-variant-numeric: tabular-nums; }
+
+.log li { padding-left: 12px; border-left: 4px solid var(--c, var(--line)); }
+.log li + li { margin-top: 10px; }
+.boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; }
+.boards dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; margin-top: 6px; }
+.boards dt { color: var(--muted); }
+
+svg { display: block; width: 100%; height: auto; font-weight: 600; }
+.path { stroke: var(--track); stroke-width: 11; stroke-linecap: round; }
+.path.closed { stroke-dasharray: 4 20; }
+.water { stroke: var(--water); stroke-width: 26; stroke-linecap: round; stroke-linejoin: round; fill: var(--water); }
+.disc { fill: var(--raised); stroke: var(--c, var(--muted)); stroke-width: 9; }
+.wood { fill: var(--wood); }
+.wood-name { fill: var(--muted); font-size: 26px; }
+.tag { fill: var(--c, var(--muted)); }
+.tag-name { fill: var(--on, var(--surface)); font-size: 25px; }
+.piece { fill: var(--c, var(--muted)); stroke: var(--raised); stroke-width: 2; }
+.piece-name { fill: var(--on, var(--surface)); }
+.piece.ruin { fill: var(--muted); }
+.ruin-name { fill: var(--surface); }
+.slot { fill: none; stroke: var(--line); stroke-width: 3; stroke-dasharray: 6 5; }
+.node { cursor: pointer; outline: none; }
+.node:focus-visible .disc, .node:focus-visible .wood { stroke: var(--pick); stroke-width: 9; }
+.under { fill: var(--surface); }
+.choosing .node:not(.target) .seen { opacity: .45; }
+.halo { display: none; fill: var(--pick); }
+.target .halo { display: block; }
+.chosen .disc { stroke-width: 15; }
+
+#bar { position: fixed; inset: auto 0 0; z-index: 2; display: flex; justify-content: space-between; gap: 8px;
+  padding: 8px 12px max(8px, env(safe-area-inset-bottom)); background: var(--ground); border-top: 1px solid var(--line); }
+#bar:empty { display: none; }
+#toast { position: fixed; left: 50%; bottom: 76px; z-index: 3; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px);
+  padding: 10px 16px; border-radius: 10px; background: var(--ink); color: var(--ground); }
+#toast:empty { display: none; }
+
+.setup { grid-column: 1 / -1; max-width: 620px; margin: 0 auto; width: 100%; display: grid; gap: 12px; }
+.setup section { display: grid; gap: 10px; }
+.segments { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.segments button { text-align: center; padding-inline: 4px; }
+[aria-pressed=true] { border: 2px solid var(--pick); font-weight: 600; }
+.place { display: grid; grid-template-columns: 14px minmax(0, 1fr) 92px 44px; gap: 8px; align-items: center; }
+.place button { text-align: center; padding-inline: 4px; }
+.place select {
+  appearance: none; min-height: 44px; padding: 0 28px 0 10px; border-radius: 10px; border: 1px solid var(--line);
+  border-left: 7px solid var(--c); background: var(--raised) no-repeat right 10px center / 12px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23849088' stroke-width='2'/%3E%3C/svg%3E");
+}
+.save { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; }
+label.check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+label.check input { width: 20px; height: 20px; accent-color: var(--pick); }
+</style>
+</head>
+<body>
+<ol id="seats"></ol>
+<main id="main"></main>
+<nav id="bar"></nav>
+<div id="toast" role="status"></div>
+
+<script type="module">
+const KEY = new URLSearchParams(location.search).get("k") ?? "";
+const SUITS = ["bird", "fox", "rabbit", "mouse"];
+const SUIT_LETTERS = { fox: "V", rabbit: "C", mouse: "T" };
+const GOAL = 30; // punti per vincere (Law 3.1)
+const [WIDE, HIGH, RADIUS] = [1000, 780, 74]; // la mappa, nelle unità del disegno
+const ABOVE = 30; // spazio per il nome delle radure più in alto
+const $ = id => document.getElementById(id);
+
+let state = null;   // l'ultima risposta di /state
+let setup = null;   // l'ultima risposta di /start
+let draft = { map: "fall", factions: ["marquise", "eyrie", "alliance", "vagabond"], viewer: 0, random_suits: false };
+let ui = untouched();
+let sending = false;
+const opened = new Set(); // i <details> aperti restano aperti quando la pagina si ridisegna
+
+/** Quello che l'utente ha toccato senza che sia ancora successo niente al tavolo. */
+function untouched() {
+  return { chain: [], picked: new Map(), node: null, allCards: false };
+}
+
+// --- disegno --------------------------------------------------------------------------------------
+
+function make(element, props, children) {
+  for (const [name, value] of Object.entries(props)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== ""));
+  return element;
+}
+const h = (tag, props = {}, ...children) => make(document.createElement(tag), props, children);
+const s = (tag, props = {}, ...children) => make(document.createElementNS("http://www.w3.org/2000/svg", tag), props, children);
+
+const button = (label, onclick, props = {}) => h("button", { type: "button", onclick, ...props }, label);
+const percent = share => `${Math.round(share * 100)}%`;
+
+function details(id, summary, ...children) {
+  const element = h("details", { open: opened.has(id) }, h("summary", {}, summary), children);
+  element.addEventListener("toggle", () => (element.open ? opened.add(id) : opened.delete(id)));
+  return element;
+}
+
+function render() {
+  const table = state?.table;
+  if (!table) {
+    $("seats").replaceChildren();
+    $("bar").replaceChildren();
+    $("main").replaceChildren(setup ? setupView() : h("p", {}, "Un momento…"));
+    return;
+  }
+  if (!$("question")) {
+    $("main").replaceChildren(
+      h("div", { class: "side" }, ["advice", "question", "hand", "log"].map(id => h("section", { id }))),
+      h("div", { class: "field" }, ["map", "boards"].map(id => h("section", { id }))),
+    );
+  }
+  $("seats").replaceChildren(...table.seats.map((seat, i) => seatView(seat, i === table.viewer)));
+  $("advice").replaceChildren(...adviceView(state.advice));
+  $("question").replaceChildren(...questionView(table));
+  $("map").replaceChildren(...mapView(table));
+  $("hand").replaceChildren(...handView(table));
+  $("log").replaceChildren(...logView(table));
+  $("boards").replaceChildren(...boardsView(table));
+  $("bar").replaceChildren(
+    button("Annulla l'ultima mossa", () => post("/undo", { at: table.events }), { disabled: table.events === 0 }),
+    button("Altre partite", () => post("/close")),
+  );
+}
+
+function seatView(seat, mine) {
+  const dominance = seat.facts["Dominio"];
+  return h("li", { class: "seat", "data-faction": seat.faction, "aria-current": seat.current && "true" },
+    h("b", { class: dominance && "dominance" }, dominance ? "Dom." : seat.vp),
+    mine && h("em", {}, "tu"),
+    h("span", {}, seat.name),
+    h("i", { style: `width: ${dominance ? 0 : Math.min(100, (seat.vp / GOAL) * 100)}%` }));
+}
+
+// --- il consiglio ---------------------------------------------------------------------------------
+
+function adviceView(advice) {
+  if (!advice) return [];
+  const { lines, thinking, error, note } = advice;
+  const head = h("div", { class: "head" }, h("h2", {}, "Consiglio"), lines.length > 0 && h("small", {}, "vittoria stimata"));
+  if (error) return [head, h("p", {}, "Niente consigli: ", error)];
+  return [
+    head,
+    note && h("p", { class: "small" }, note),
+    h("ol", { class: "plan" }, lines.map((line, i) => {
+      const upTo = lines.slice(0, i + 1).flatMap(l => l.moves.map(m => m.event));
+      return h("li", {},
+        h("div", { class: "move" },
+          h("p", {}, line.text),
+          h("b", {}, percent(line.moves.at(-1).options[0].share)),
+          button(i ? "Fatto fin qui" : "Fatto", () => play(upTo), { class: !i && "primary" })),
+        alternatives(line));
+    })),
+    h("p", { class: "small", style: "margin-top: 10px" },
+      thinking ? "Sta pensando…" : "Il resto dipende da dadi, carte o altri giocatori."),
+  ].filter(Boolean);
+}
+
+function alternatives(line) {
+  const open = line.moves.filter(m => m.options.length > 1);
+  if (!open.length) return null;
+  return details(`advice ${line.text}`, "Alternative",
+    h("dl", { class: "others" }, open.map(m => [
+      h("dt", {}, m.prompt),
+      h("dd", {}, m.options.map(o => `${o.label} ${percent(o.share)}`).join(" · ")),
+    ])));
+}
+
+// --- che cosa è successo --------------------------------------------------------------------------
+
+/** Le situazioni possibili, insieme quelle che fanno la stessa domanda. */
+function situations(table) {
+  const groups = new Map();
+  table.points.forEach((point, i) => {
+    const key = `${point.seat} ${point.prompt}`;
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  });
+  return [...groups];
+}
+
+function questionView(table) {
+  const last = table.lines.at(-1);
+  return [
+    last && h("p", { class: "last", "data-faction": table.seats[last.seat]?.faction }, last.text),
+    ...situations(table).map(([key, places]) => situationView(table, key, places)),
+    table.events > 0 && !table.over && h("div", { class: "situation" }, table.searched
+      ? h("p", { class: "small" }, "Ho già cercato a fondo. Se quello che è successo non c'è, qualcosa prima è andato diversamente: annulla fino a lì.")
+      : button("Quello che è successo non c'è", () => post("/more", { at: table.events }), { class: "quiet" })),
+  ].filter(Boolean);
+}
+
+function situationView(table, key, places) {
+  const first = table.points[places[0]];
+  const seat = table.seats[first.seat];
+  const place = places.length === 1 ? places[0] : ui.picked.get(key);
+  return h("div", { class: "situation" },
+    seat && h("p", { class: "who", "data-faction": seat.faction }, seat.name),
+    h("h2", {}, first.prompt),
+    places.length > 1 && h("div", { class: "stack" },
+      h("p", { class: "small" }, "Prima di questo, che cosa è successo?"),
+      // scelta una, le altre spariscono; toccandola di nuovo tornano
+      places.filter(i => place === undefined || i === place).map(i => button(
+        table.points[i].changes.join(" · ") || "Niente di particolare",
+        () => { place === undefined ? ui.picked.set(key, i) : ui.picked.delete(key); render(); },
+        { "aria-pressed": String(i === place) }))),
+    places.length === 1 && table.points.length > 1 && first.changes.length > 0 &&
+      h("p", { class: "small" }, "Se ", first.changes.join(" · ")),
+    place !== undefined && answers(table, table.points[place], place));
+}
+
+function answers(table, point, place) {
+  const send = event => play([{ ...event, point: place }]);
+  if (point.cards) {
+    const cards = ui.allCards ? point.all_cards : point.cards;
+    return [
+      cardsView(cards, card => send({ kind: "card", card: card.kind })),
+      !ui.allCards && cards.length < point.all_cards.length &&
+        button("È un'altra carta", () => { ui.allCards = true; render(); }, { class: "quiet" }),
+    ];
+  }
+  const act = choice => send({ kind: "act", action: choice.action });
+  const cards = point.choices.filter(c => c.card);
+  const refusals = point.choices.filter(c => c.action === "pass" || c.action === "button:Decline");
+  const rest = point.choices.filter(c => !c.card && !refusals.includes(c));
+  return [
+    point.chance && chanceView(point.chance, value => send({ kind: "chance", value })),
+    cards.length > 0 && cardsView(cards.map(c => ({ ...c.card, choice: c })), card => act(card.choice)),
+    rest.length > 0 && h("div", { class: rest.every(c => c.action.startsWith("number:")) ? "row numbers" : "row" },
+      rest.map(c => button(c.label, () => act(c)))),
+    refusals.length > 0 && h("div", { class: "row" }, refusals.map(c => button(c.label, () => act(c)))),
+  ];
+}
+
+function cardsView(cards, pick) {
+  return h("div", { class: "cards" }, SUITS.map(suit => {
+    const mine = cards.filter(c => c.suit === suit).sort((a, b) => a.name.localeCompare(b.name, "it"));
+    return mine.length > 0 && h("ul", { "data-suit": suit }, mine.map(card =>
+      h("li", {}, h("button", { type: "button", class: "card", onclick: () => pick(card) }, cardText(card)))));
+  }));
+}
+
+const cardText = card => [card.name, card.name !== card.english && h("small", {}, card.english)];
+
+/** Dadi, segnalini, missioni e reliquie: quello che al tavolo decide il caso. */
+function chanceView(chance, send) {
+  if (chance.kind === "BattleDice") {
+    const pairs = [3, 2, 1, 0].flatMap(a => [3, 2, 1, 0].filter(b => b <= a).map(b => [a, b]));
+    return h("div", { class: "row dice" }, pairs.map(pair => button(pair.join(" e "), () => send(pair))));
+  }
+  if (chance.kind === "Shuffle") return button("Avanti", () => send(null));
+  if (!chance.options) return null; // la carta a caso è fra le risposte
+  if (!chance.slots) return h("div", { class: "row" }, chance.options.map(o => button(o.label, () => send(o.value))));
+
+  const { slots, options, each } = chance;
+  const add = value => {
+    ui.chain.push(value);
+    if (ui.chain.length === slots.length) send(ui.chain);
+    render();
+  };
+  const named = ui.chain.map((value, i) => [slots[i], options.find(o => o.value === value).label].filter(Boolean).join(": "));
+  const next = slots[ui.chain.length];
+  return [
+    named.length > 0 && h("p", { class: "small" }, named.join(" · ")),
+    ui.chain.length < slots.length && h("p", { class: "who" }, next || `${ui.chain.length + 1} di ${slots.length}`),
+    h("div", { class: "row" }, options.map(o => {
+      const left = each - ui.chain.filter(v => v === o.value).length;
+      return (left > 0 || each > 1) && button(o.label, () => add(o.value), { disabled: left <= 0 || ui.chain.length >= slots.length });
+    })),
+    ui.chain.length > 0 && button("Togli l'ultimo", () => { ui.chain.pop(); render(); }, { class: "quiet" }),
+  ];
+}
+
+// --- la mappa -------------------------------------------------------------------------------------
+
+/** I nodi che si possono toccare per rispondere: quelli della prima situazione che ne chiede uno. */
+function targets(table) {
+  for (const [key, places] of situations(table)) {
+    const place = places.length === 1 ? places[0] : ui.picked.get(key);
+    const choices = table.points[place]?.choices.filter(c => c.node !== undefined) ?? [];
+    if (choices.length) {
+      return new Map(choices.map(c => [c.node, () => play([{ kind: "act", point: place, action: c.action }])]));
+    }
+  }
+  return new Map();
+}
+
+function mapView(table) {
+  const { nodes, paths, closed_paths, rivers, ferry, tower } = table.board;
+  const open = targets(table);
+  const chance = table.points[0].chance;
+  const at = i => [nodes[i].x * WIDE, nodes[i].y * HIGH];
+  const line = (pair, name) => {
+    const [[x1, y1], [x2, y2]] = pair.map(at);
+    return s("line", { x1, y1, x2, y2, class: name });
+  };
+  const suitOf = i => (chance?.kind === "SuitMarkers" ? ui.chain[i] : nodes[i].suit);
+  const drawing = s("svg", { viewBox: `0 ${-ABOVE} ${WIDE} ${HIGH + ABOVE}`, class: open.size > 0 && "choosing", role: "group", "aria-label": "Mappa" },
+    ferry === null ? rivers.map(pair => line(pair, "water")) : lake([...new Set(rivers.flat())].map(at)),
+    paths.map(pair => line(pair, "path")),
+    closed_paths.map(pair => line(pair, "path closed")),
+    nodes.map((node, i) => {
+      const [x, y] = at(i);
+      const act = open.get(i) ?? (() => { ui.node = ui.node === i ? null : i; render(); });
+      const forest = node.slots === undefined;
+      return s("g", {
+        class: `node${open.has(i) ? " target" : ""}${ui.node === i ? " chosen" : ""}`, transform: `translate(${x} ${y})`,
+        "data-suit": suitOf(i), role: "button", tabindex: forest && !open.has(i) && !node.pieces.length ? -1 : 0,
+        "aria-label": describe(node), onclick: act,
+        onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } },
+      }, forest ? forestView(node) : clearingView(node, suitOf(i), table, i === ferry ? "traghetto" : i === tower ? "torre" : ""));
+    }));
+  const chosen = nodes[ui.node];
+  return [drawing, h("p", { class: "small", style: "margin-top: 8px" },
+    chosen ? describe(chosen) : `Nel mazzo ${table.deck_size} carte. Tocca una radura per leggere che cosa c'è.`)];
+}
+
+const describe = node => `${node.name}: ${node.pieces.map(p => (p.count > 1 ? `${p.count} ${p.name}` : p.name)).join(", ") || "vuota"}`;
+
+/** Il lago tocca tutte le radure costiere: il poligono che le unisce, in ordine d'angolo. */
+function lake(points) {
+  const [cx, cy] = [0, 1].map(axis => points.reduce((sum, p) => sum + p[axis], 0) / points.length);
+  const around = [...points].sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  return s("polygon", { points: around.map(p => p.join(",")).join(" "), class: "water" });
+}
+
+function forestView(node) {
+  return [
+    s("circle", { r: 46, class: "halo" }),
+    s("circle", { r: 34, class: "under" }),
+    s("g", { class: "seen" },
+      s("circle", { r: 34, class: "wood" }),
+      text(node.name.at(-1), 0, node.pieces.length ? -44 : 0, 26, "wood-name"),
+      drawRows([node.pieces], () => null)),
+  ];
+}
+
+function clearingView(node, suit, table, landmark) {
+  const of = shape => node.pieces.filter(p => p.shape === shape);
+  const each = pieces => pieces.flatMap(p => Array(p.count).fill({ ...p, count: 1 }));
+  const taken = [...each(of("building")), ...of("ruin")];
+  const free = Array(Math.max(0, node.slots - taken.length)).fill({ shape: "slot" });
+  const tokens = of("token");
+  const rows = [[...of("pawn"), ...of("warriors")], [...taken, ...free]];
+  for (let i = 0; i < tokens.length; i += 4) rows.push(tokens.slice(i, i + 4));
+  const label = [(SUIT_LETTERS[suit] ?? "") + node.name.split(" ").at(-1), landmark].filter(Boolean).join(" ");
+  const wide = 22 + 14 * label.length;
+  return [
+    s("circle", { r: RADIUS + 14, class: "halo" }),
+    s("circle", { r: RADIUS, class: "under" }),
+    s("g", { class: "seen" },
+      s("circle", { r: RADIUS, class: "disc" }),
+      drawRows(rows.filter(row => row.length), piece => table.seats[piece.seat]?.faction),
+      s("rect", { x: -wide / 2, y: -RADIUS - 24, width: wide, height: 34, rx: 9, class: "tag" }),
+      text(label, 0, -RADIUS - 7, 25, "tag-name")),
+  ];
+}
+
+/** I pezzi in righe centrate: quadrati gli edifici, tondi i segnalini, ovali i guerrieri, rombi le pedine. */
+function drawRows(lines, owner) {
+  const [step, high] = [47, 45];
+  return lines.map((line, row) => line.map((piece, i) => {
+    const x = (i - (line.length - 1) / 2) * step, y = (row - (lines.length - 1) / 2) * high;
+    const letters = piece.name && piece.name[0].toUpperCase() + piece.name[1];
+    return s("g", { transform: `translate(${x} ${y})`, "data-faction": owner(piece) }, {
+      slot: () => s("rect", { x: -18, y: -18, width: 36, height: 36, rx: 6, class: "slot" }),
+      ruin: () => [s("rect", { x: -20, y: -20, width: 40, height: 40, rx: 6, class: "piece ruin" }), text("✕", 0, 0, 22, "ruin-name")],
+      building: () => [s("rect", { x: -20, y: -20, width: 40, height: 40, rx: 6, class: "piece" }), text(letters, 0, 0, 21)],
+      warriors: () => [s("rect", { x: -22, y: -20, width: 44, height: 40, rx: 20, class: "piece" }), text(piece.count, 0, 0, 29)],
+      pawn: () => s("rect", { x: -16, y: -16, width: 32, height: 32, rx: 5, transform: "rotate(45)", class: "piece" }),
+      token: () => [s("circle", { r: 20, class: "piece" }),
+        piece.count > 1 ? text(`${letters[0]}${piece.count}`, 0, 0, 21) : text(letters, 0, 0, 20)],
+    }[piece.shape]());
+  }));
+}
+
+function text(content, x, y, size, name = "piece-name") {
+  return s("text", { x, y, "font-size": size, "text-anchor": "middle", "dominant-baseline": "central", class: name }, String(content));
+}
+
+// --- mano, cronaca e plance -----------------------------------------------------------------------
+
+function handView(table) {
+  const { known, facts } = table.seats[table.viewer];
+  return [
+    h("div", { class: "head" }, h("h2", {}, "La tua mano"), h("small", {}, `${facts["carte in mano"]} carte`)),
+    h("ul", { class: "hand" }, known.map(card => h("li", { class: "card", "data-suit": card.suit }, card.name))),
+  ];
+}
+
+function logView(table) {
+  const lines = [...table.lines].reverse();
+  if (!lines.length) return [];
+  const view = line => h("li", { "data-faction": table.seats[line.seat]?.faction },
+    h("p", {}, line.text),
+    line.changes.length > 0 && h("p", { class: "small" }, line.changes.join(" · ")));
+  return [
+    h("div", { class: "head" }, h("h2", {}, "Ultime mosse")),
+    h("ol", { class: "log" }, lines.slice(0, 4).map(view)),
+    lines.length > 4 && details("log", `Le altre ${lines.length - 4}`, h("ol", { class: "log" }, opened.has("log") && lines.slice(4).map(view))),
+  ].filter(Boolean);
+}
+
+function boardsView(table) {
+  const cards = list => list.map(c => c.name).join(", ");
+  return [
+    h("div", { class: "head" }, h("h2", {}, "Plance")),
+    h("div", { class: "boards" }, table.seats.map((seat, i) => h("div", { "data-faction": seat.faction },
+      h("p", { class: "who" }, seat.name),
+      h("dl", {}, Object.entries({
+        ...seat.facts,
+        ...(i !== table.viewer && seat.known.length ? { "di cui sai": cards(seat.known) } : {}),
+      }).map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))))),
+    h("dl", { class: "others" }, Object.entries({
+      "Missioni scoperte": table.quests.join(" · "),
+      "Domini disponibili": cards(table.available_dominance),
+      "Scarti": cards(table.discard),
+    }).filter(([, value]) => value).map(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])),
+  ];
+}
+
+// --- prima della partita --------------------------------------------------------------------------
+
+function setupView() {
+  const { maps, factions, saves } = setup;
+  const change = more => { draft = { ...draft, ...more }; render(); };
+  const swap = (i, faction) => change({ factions: draft.factions.map((f, k) => (k === i ? faction : f)) });
+  const spare = Object.keys(factions).find(f => !draft.factions.includes(f));
+  return h("div", { class: "setup" },
+    h("h1", {}, "Al tavolo"),
+    saves.length > 0 && h("section", {}, h("h2", {}, "Riprendi"), saves.slice(0, 3).map(saveView),
+      saves.length > 3 && details("saves", `Le altre ${saves.length - 3}`, saves.slice(3).map(saveView))),
+    h("section", {}, h("h2", {}, "Mappa"),
+      h("div", { class: "segments" }, Object.entries(maps).map(([id, name]) =>
+        button(name, () => change({ map: id }), { "aria-pressed": String(draft.map === id) }))),
+      draft.map !== "winter" && h("label", { class: "check" },
+        h("input", { type: "checkbox", checked: draft.random_suits, onchange: e => change({ random_suits: e.target.checked }) }),
+        "I semi delle radure li decidono i segnalini")),
+    h("section", {}, h("h2", {}, "Giocatori, in ordine di turno"),
+      draft.factions.map((faction, i) => h("div", { class: "place", "data-faction": faction },
+        h("span", {}, i + 1),
+        h("select", { "aria-label": `Fazione del giocatore ${i + 1}`, onchange: e => swap(i, e.target.value) },
+          Object.entries(factions).map(([id, name]) => h("option", {
+            value: id, selected: id === faction, disabled: id !== faction && id !== "vagabond" && draft.factions.includes(id),
+          }, name))),
+        button("Sono io", () => change({ viewer: i }), { "aria-pressed": String(draft.viewer === i) }),
+        button("×", () => change({
+          factions: draft.factions.filter((_, k) => k !== i), viewer: draft.viewer > i || draft.viewer === draft.factions.length - 1
+            ? Math.max(0, draft.viewer - 1) : draft.viewer,
+        }), { "aria-label": `Togli il giocatore ${i + 1}`, disabled: draft.factions.length <= 2 }))),
+      draft.factions.length < 5 && button("Aggiungi un giocatore", () => change({ factions: [...draft.factions, spare] }))),
+    button("Comincia", () => post("/new", { setup: draft }), { class: "primary", style: "text-align: center" }));
+}
+
+function saveView(save) {
+  const [, day, clock] = save.name.match(/^(\S+)_(\d+)/) ?? [];
+  const when = day && new Date(`${day}T${clock.replace(/(..)(..)(..)/, "$1:$2:$3")}`)
+    .toLocaleString("it", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  return h("div", { class: "save" },
+    h("div", {}, h("p", {}, when ?? save.name),
+      h("small", {}, `${setup.maps[save.map]}, ${save.factions.map(f => setup.factions[f]).join(", ")}: ${save.events} eventi`)),
+    button("Riprendi", () => post("/resume", { name: save.name })));
+}
+
+// --- il Mac ---------------------------------------------------------------------------------------
+
+const play = events => post("/play", { at: state.table.events, events });
+
+/** Un tocco alla volta: la risposta vera arriva con lo stato nuovo. */
+async function post(path, body = {}) {
+  if (sending) return;
+  sending = true;
+  try {
+    const response = await fetch(`${path}?k=${KEY}`, { method: "POST", body: JSON.stringify(body) });
+    if (!response.ok && response.status !== 409) notify((await response.json()).error);
+  } catch {
+    notify("Il Mac non risponde");
+  } finally {
+    sending = false;
+  }
+}
+
+let forget;
+function notify(message, stay = false) {
+  clearTimeout(forget);
+  $("toast").textContent = message;
+  if (!stay) forget = setTimeout(() => ($("toast").textContent = ""), 5000);
+}
+
+async function get(path) {
+  const response = await fetch(path);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error);
+  return body;
+}
+
+/** Mostra dove rispondere, se la domanda nuova è finita fuori dallo schermo. */
+function showQuestion() {
+  const place = $("advice").children.length ? $("advice") : $("question");
+  const { top } = place.getBoundingClientRect();
+  const under = $("seats").offsetHeight + 12;
+  if (top < under || top > innerHeight * 0.6) scrollTo({ top: scrollY + top - under });
+}
+
+async function follow() {
+  for (let version = -1, lost = false; ; ) {
+    try {
+      const next = await get(`/state?k=${KEY}&after=${version}`);
+      if (lost) notify("");
+      lost = false;
+      version = next.version;
+      if (!next.table) setup = await get(`/start?k=${KEY}`);
+      const moved = next.table?.events !== state?.table?.events;
+      state = next;
+      if (moved) ui = untouched();
+      render();
+      if (moved && next.table) showQuestion();
+    } catch (error) {
+      lost = true;
+      version = -1; // il Mac può essere ripartito, e lì le versioni ricominciano da capo
+      notify(error instanceof TypeError ? "Il Mac non risponde, riprovo…" : error.message, true);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  }
+}
+
+follow();
+</script>
+</body>
+</html>

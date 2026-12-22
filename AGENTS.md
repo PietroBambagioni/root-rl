@@ -63,9 +63,11 @@ Se c'è un task, mettilo davanti alla descrizione.
 |---|---|---|
 | `prototype/` | Primo motore Python (congelato, solo riferimento) | sì |
 | `engine/` | Motore Rust: `root-engine` (regole, macchina a stati) | sì |
-| `tests/` | Test Python, divisi per area: `engine/`, `oracle/`, `rl/`, `vision/` | sì |
+| `table/` | Assistente al tavolo (`uv run python -m table`, `--lan` per il telefono): segue una partita vera inserita a mano e consiglia le mosse | sì |
+| `tests/` | Test Python, divisi per area: `engine/`, `oracle/`, `rl/`, `table/`, `vision/` | sì |
 | `tools/` | Script: `oracle/` (gioco digitale, log della mod, replay e benchmark), `training/` (BC, avanzamento, viewer), `vision/` | sì (tranne `tools/bin/`) |
 | `data/` | Dati di gioco **fattuali** in JSON (grafo delle mappe, semi, slot, costi e VP delle carte) generati da `tools/oracle/save_reader.py`. Niente testi delle carte né immagini | sì |
 | `docs/` | PDF delle regole e note in Markdown, fra cui `decisioni.md` (registro delle decisioni) e `stato_agente_rl.md` | solo i `.md` (i PDF restano locali) |
+| `saves/` | Partite salvate dall'assistente al tavolo | **no** |
 | `game/` | Copia del gioco digitale | **no** |
 | `extracted/` | Dump del codice e degli asset del gioco | **no** |

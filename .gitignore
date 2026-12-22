@@ -20,6 +20,9 @@ target/
 runs/
 checkpoints/
 
+# Partite salvate dall'assistente al tavolo, con la chiave della pagina
+saves/
+
 .DS_Store
 
 # .NET

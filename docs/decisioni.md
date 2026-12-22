@@ -602,3 +602,35 @@ Tre campioni di partite mai usate prima hanno trovato 4 errori su 420, 2 su 544 
 corretti; il quarto, 800 partite intere fra le dieci fazioni, da 2 a 5 giocatori sulle quattro mappe,
 nessuno, e una volta sola è servita la ricerca lunga. Costa circa 1 ms per evento. Si rifà con
 `cargo test --release -- --ignored whole_games`.
+
+## D29. Assistente al tavolo: una pagina servita dal Mac, l'Esperto a pezzi di turno
+
+22/12/2026 · `T6.1`, `T6.2` · proposta di Claude approvata da Pietro ("si")
+
+**Contesto.** Il piano metteva il riconoscimento dalla telecamera prima dell'assistente, e parlava di
+un'app per Mac. Ma carte, dadi e mosse altrui coperte la telecamera non li vede: l'inserimento a mano
+serve comunque, e da solo basta già per giocare una partita vera.
+
+**Decisione e motivo.**
+- *Una pagina web servita dal Mac.* Si apre anche dal telefono, che al tavolo sta in mano. Un'app per Mac
+  no, e un terminale è scomodo. Server, pagina e prove usano solo quello che c'è già (`http.server`, HTML
+  scritto a mano): nessuna dipendenza nuova.
+- *Chiave nell'indirizzo, e di base solo questo Mac.* La pagina si apre sulla Wi-Fi solo con `--lan`. La
+  chiave ferma chi è sulla stessa rete e anche i siti aperti nello stesso browser, che altrimenti
+  potrebbero scrivere a `127.0.0.1`.
+- *Il consiglio è l'Esperto misurato (D11), senza ritocchi.* Stessa configurazione e stesso seed dallo
+  stato di `make_search_policy_fn`: 101 scelte su 101 uguali. Si mostra il pezzo di turno che si può
+  decidere adesso, fino al prossimo dado, carta pescata o risposta altrui, calcolato su una copia della
+  partita. Chi lo segue lo conferma con un tocco solo, anche tutto insieme.
+- *Stima delle alternative.* Coi mondi a stadi una candidata può uscire dopo 8 o 16 mondi: la sua quota è
+  quella della mossa della rete su tutti i mondi più lo scarto appaiato sui mondi che ha giocato. La
+  media dei soli mondi giocati non si può confrontare con le altre.
+- *Rete su CPU con un thread solo.* Con il Mac occupato da altro, 2 o 4 thread di torch portano una scelta
+  da circa 1 a 11–18 secondi; un thread resta fra 0,5 e 1,3.
+- *Niente grafica del gioco.* Mappa schematica con le posizioni di `vision/board.py`, testi nostri, nome
+  italiano delle carte con accanto quello inglese.
+
+**Esito.** Un turno intero di consigli costa 2–4 secondi. Circa 5.000 tocchi a caso nella pagina vera, in
+Chromium e in WebKit (il motore dell'iPhone), con tutte le fazioni e le mappe: nessun errore.
+
+**Stato.** Aperta finché non c'è una partita vera: finora ha visto solo partite simulate.
