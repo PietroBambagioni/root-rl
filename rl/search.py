@@ -152,10 +152,10 @@ def net_rollout_matrix(game: Any, cands: list[int], cfg: SearchConfig, seed: int
     return mat
 
 
-def _staged_choice(game: Any, order: np.ndarray, cfg: SearchConfig, seed: int, net: NetEvaluator) -> int:
-    """Mondi a stadi (`prune_z`, D11 in docs/decisioni.md): le alternative rimaste giocano tutti i
-    mondi, gli stessi della matrice intera, e fra loro sceglie `_choose`."""
-    mat = np.empty((cfg.rollouts, len(order)))
+def staged_matrix(game: Any, order: np.ndarray, cfg: SearchConfig, seed: int, net: NetEvaluator) -> np.ndarray:
+    """Mondi a stadi (`prune_z`, D11 in docs/decisioni.md): la matrice di `net_rollout_matrix`, con nan nei
+    mondi che una candidata non ha giocato perché è uscita prima. Se escono tutte ci si ferma lì."""
+    mat = np.full((cfg.rollouts, len(order)), np.nan)
     active = list(range(1, len(order)))
     done = 0
     for stop in sorted({max(1, cfg.rollouts // 4), max(1, cfg.rollouts // 2), cfg.rollouts}):
@@ -168,9 +168,16 @@ def _staged_choice(game: Any, order: np.ndarray, cfg: SearchConfig, seed: int, n
             bound = d.mean(axis=0) + cfg.prune_z * d.std(axis=0, ddof=1) / np.sqrt(stop)
             active = [j for j, b in zip(active, bound) if b > cfg.margin]
         if not active:
-            return int(order[0])
-    cols = [0, *active]
-    return _choose(order[cols], mat[:, cols], cfg)
+            break
+    return mat
+
+
+def staged_choice(order: np.ndarray, mat: np.ndarray, cfg: SearchConfig) -> int:
+    """La mossa scelta da `staged_matrix`: fra quelle che hanno giocato tutti i mondi sceglie `_choose`."""
+    full = ~np.isnan(mat).any(axis=0)
+    if not full[0]:
+        return int(order[0])
+    return _choose(order[full], mat[:, full], cfg)
 
 
 def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int,
@@ -188,7 +195,7 @@ def search_action(game: Any, logits: np.ndarray, cfg: SearchConfig, seed: int,
     cands = [int(i) for i in order]
     if net is not None and cfg.viewer_policy == "net":
         if cfg.prune_z > 0.0:
-            return _staged_choice(game, order, cfg, seed, net)
+            return staged_choice(order, staged_matrix(game, order, cfg, seed, net), cfg)
         return _choose(order, net_rollout_matrix(game, cands, cfg, seed, net), cfg)
     if cfg.crn_z > 0.0 and hasattr(game, "rollout_matrix"):
         mat = np.asarray(
