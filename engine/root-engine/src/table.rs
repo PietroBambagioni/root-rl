@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use crate::cards::CardId;
+use crate::correct::Correction;
 use crate::encoding::Observation;
 use crate::factions::corvid::{CorvidStep, PLOTS};
 use crate::factions::hundreds::HundredsStep;
@@ -85,10 +86,14 @@ pub struct Table {
     /// La partita prima dell'ultimo evento.
     origin: GameState,
     event: Event,
+    /// Che cosa al tavolo è diverso, e di quale giocatore: vale in ogni punto dopo l'evento.
+    corrections: Vec<(usize, Correction)>,
     /// Carte nascoste in `origin` di cui l'evento o il tavolo hanno già detto il tipo.
     fixed: CardSet,
     /// Quelle che il tavolo ha riconosciuto dopo l'evento: in ogni punto sono già scoperte.
     named: CardSet,
+    /// Mondi a caso da provare per questo evento.
+    samples: usize,
     points: Vec<Point>,
 }
 
@@ -103,11 +108,13 @@ impl Table {
             viewer,
             origin: game,
             event: Event::Start,
+            corrections: Vec::new(),
             fixed: 0,
             named: 0,
+            samples: SAMPLES,
             points: Vec::new(),
         };
-        table.explore(SAMPLES)?;
+        table.explore()?;
         Ok(table)
     }
 
@@ -121,7 +128,24 @@ impl Table {
 
     /// Al tavolo è successo qualcosa che non è fra i punti: si cerca più a fondo.
     pub fn explore_more(&mut self) -> Result<(), EngineError> {
-        self.explore(MANY_SAMPLES)
+        self.samples = MANY_SAMPLES;
+        self.explore()
+    }
+
+    /// Se `correct` ha senso adesso: almeno un punto non è a metà di una mossa.
+    pub fn can_correct(&self) -> bool {
+        self.points.iter().any(|p| p.state.is_between_moves())
+    }
+
+    /// Al tavolo c'è qualcosa di diverso, per esempio perché si è sbagliata una regola: si mette
+    /// com'è, in ogni punto. Errore, senza cambiare niente, se non può essere così.
+    pub fn correct(&mut self, player: usize, correction: Correction) -> Result<(), EngineError> {
+        self.corrections.push((player, correction));
+        let done = self.explore();
+        if done.is_err() {
+            self.corrections.pop();
+        }
+        done
     }
 
     /// Risponde alla domanda del punto `point`: `index` è una delle sue risposte.
@@ -177,7 +201,7 @@ impl Table {
         self.origin = found.ok_or(EngineError::InvalidOutcome)?;
         self.fixed |= bit(card);
         self.named |= bit(card);
-        self.explore(SAMPLES)
+        self.explore()
     }
 
     fn point(&self, point: usize) -> Result<&Point, EngineError> {
@@ -202,9 +226,11 @@ impl Table {
     ) -> Result<(), EngineError> {
         self.origin = origin;
         self.event = event;
+        self.corrections.clear();
         self.fixed = fixed;
         self.named = 0;
-        self.explore(SAMPLES)
+        self.samples = SAMPLES;
+        self.explore()
     }
 
     /// Le carte nascoste prima dell'evento che possono ancora essere scambiate fra loro.
@@ -223,6 +249,11 @@ impl Table {
             if self.reaches(&world, card, &goal) {
                 return Some(world);
             }
+            // `card` può venire da dove si era messa una carta già riconosciuta, e quella da qui
+            let mut swapped = cards_in(self.fixed).map(|other| world.relabeled(&[card], &[other]));
+            if let Some(world) = swapped.find(|world| self.reaches(world, card, &goal)) {
+                return Some(world);
+            }
             // lo scambio ha tolto `card` da un'altra pila, e con quel che resta la strada è cambiata
             let others = self.variations(&world, &p.state, self.free() & !bit(card));
             let mut others = others.into_iter();
@@ -231,13 +262,27 @@ impl Table {
     }
 
     /// Come `identified`, fra mondi a caso: può dipendere da più mani insieme, e anche da dov'erano
-    /// le carte già riconosciute.
+    /// le carte già riconosciute. Metà sono del tutto a caso; con molte carte riconosciute è più
+    /// facile che bastino pochi scambi dal mondo che spiega le altre.
     fn sampled(&self, p: &Point, i: usize, card: CardId) -> Option<GameState> {
         let goal = self.goal(p, i, card)?;
         let hidden = self.origin.unnamed_cards(self.viewer);
+        let slots: Vec<CardId> = cards_in(hidden).collect();
+        let near = p.world.relabeled(&[p.unknown[i].1], &[card]);
         let mut rng = Rng::new(0);
         (0..MANY_SAMPLES)
-            .map(|_| self.origin.random_world(self.viewer, hidden, &mut rng))
+            .map(|k| {
+                if k % 2 == 0 {
+                    return self.origin.random_world(self.viewer, hidden, &mut rng);
+                }
+                let mut world = near.clone();
+                let mut moved = card;
+                for _ in 0..1 + rng.below(3) {
+                    world.relabel(&[moved], &[slots[rng.below(slots.len() as u64) as usize]]);
+                    moved = slots[rng.below(slots.len() as u64) as usize];
+                }
+                world
+            })
             .find(|world| self.reaches(world, card, &goal))
     }
 
@@ -256,9 +301,8 @@ impl Table {
         path.any(|g| g.appearance(self.viewer, free) == *goal)
     }
 
-    /// La partita dopo `event`, una voce per ogni punto in cui il tavolo può dire qualcosa: la
-    /// prima subito, le altre dopo ogni rinuncia silenziosa. `None` se in questo mondo l'evento
-    /// non è possibile.
+    /// La partita dopo `event`, una voce per ogni punto in cui il tavolo può dire qualcosa. `None`
+    /// se in questo mondo l'evento non è possibile.
     fn path(&self, world: &GameState, event: &Event, fixed: CardSet) -> Option<Vec<GameState>> {
         let mut g = world.clone();
         if !g.ask_again() {
@@ -272,9 +316,35 @@ impl Table {
             }
             Event::Chance(outcome) => g.resolve_chance(outcome.clone()).ok()?,
         }
+        let mut path = self.declines(g, fixed)?;
+        for &(player, correction) in &self.corrections {
+            // non si sa in quale punto si era: dopo una rinuncia ci può essere stato altro, per
+            // esempio dei punti segnati, prima o dopo che il tavolo fosse com'è
+            let free = self.origin.unnamed_cards(self.viewer) & !fixed;
+            let mut corrected: Vec<GameState> = Vec::new();
+            for g in path {
+                for mut g in g.corrected(player, correction, free) {
+                    g.ask_again();
+                    for g in self.declines(g, fixed).into_iter().flatten() {
+                        if !corrected.contains(&g) {
+                            corrected.push(g);
+                        }
+                    }
+                }
+            }
+            path = corrected;
+        }
+        Some(path)
+    }
+
+    /// `g` quando il tavolo può dire qualcosa, e poi dopo ogni rinuncia silenziosa. `None` se si
+    /// chiede una cosa che chi decide non ha.
+    fn declines(&self, mut g: GameState, fixed: CardSet) -> Option<Vec<GameState>> {
         let mut path = Vec::new();
         loop {
-            if !g.go_on(self.viewer, fixed) {
+            let stuck = !g.go_on(self.viewer, fixed)
+                || matches!(g.pending, Pending::Decision { .. }) && g.legal_actions().is_empty();
+            if stuck {
                 return None;
             }
             let decline = g.silent_decline(self.viewer);
@@ -288,7 +358,7 @@ impl Table {
 
     /// Ricostruisce i punti dai mondi possibili, `samples` dei quali a caso: le condizioni che
     /// guardano più pile insieme non stanno fra le variazioni.
-    fn explore(&mut self, samples: usize) -> Result<(), EngineError> {
+    fn explore(&mut self) -> Result<(), EngineError> {
         let free = self.free();
         let mut points: Vec<Point> = Vec::new();
         // un mondo che porta altrove è un altro punto di partenza: possono contare due mani
@@ -305,7 +375,7 @@ impl Table {
             }
         }
         let mut rng = Rng::new(0);
-        for _ in 0..samples {
+        for _ in 0..self.samples {
             let world = self.origin.random_world(self.viewer, free, &mut rng);
             self.add_points(&mut points, &world, free);
         }
@@ -331,7 +401,7 @@ impl Table {
         free: CardSet,
     ) -> Option<GameState> {
         let path = self.path(world, &self.event, self.fixed)?;
-        let end = path.len() - 1;
+        let end = path.len().checked_sub(1)?;
         let mut new_end = None;
         for (i, state) in path.into_iter().enumerate() {
             let appearance = state.appearance(self.viewer, free);
@@ -351,8 +421,8 @@ impl Table {
                     _ => BTreeMap::new(),
                 },
                 unknown,
+                last: state.silent_decline(self.viewer).is_none(),
                 state,
-                last: i == end,
                 appearance,
                 world: world.clone(),
             });
@@ -511,7 +581,9 @@ impl GameState {
         for suit in [Suit::Fox, Suit::Rabbit, Suit::Mouse] {
             // Law 2.1.1: gli uccelli sono jolly
             let fits = |&c: &CardId| [suit, Suit::Bird].contains(&self.suit_of(c));
-            let (good, bad): (Vec<CardId>, Vec<CardId>) = cards.iter().copied().partition(fits);
+            let (mut good, bad): (Vec<CardId>, Vec<CardId>) = cards.iter().copied().partition(fits);
+            // gli uccelli in fondo: così c'è anche la mano che non va bene per gli altri due semi
+            good.sort_by_key(|&c| self.suit_of(c) == Suit::Bird);
             for k in 0..=n {
                 if k <= good.len() && n - k <= bad.len() {
                     hands.push([&good[..k], &bad[..n - k]].concat());
@@ -565,24 +637,30 @@ impl GameState {
     }
 
     /// La prima carta di ogni tipo fra `cards`, in ordine di tipo.
-    fn kinds_of(&self, cards: &[CardId]) -> Vec<CardId> {
+    pub(crate) fn kinds_of(&self, cards: &[CardId]) -> Vec<CardId> {
         let mut kinds = cards.to_vec();
         kinds.sort_by_key(|&c| self.kind_of(c));
         kinds.dedup_by_key(|c| self.kind_of(*c));
         kinds
     }
 
-    fn relabeled(&self, slots: &[CardId], cards: &[CardId]) -> GameState {
+    pub(crate) fn relabeled(&self, slots: &[CardId], cards: &[CardId]) -> GameState {
         let mut world = self.clone();
         world.relabel(slots, cards);
         world
     }
 
     /// Le carte di `pool` rimescolate fra loro, e i complotti che `viewer` non vede (Law 13.2.2).
+    /// Cambia anche l'ordine di ogni mano: di una carta data di nascosto si ipotizza la prima
+    /// adatta (`unseen_answer`), che così può essere una di cui `viewer` sa o una qualsiasi.
     fn random_world(&self, viewer: usize, pool: CardSet, rng: &mut Rng) -> GameState {
         let slots: Vec<CardId> = cards_in(pool).collect();
         let order = rng.permutation(slots.len()).into_iter();
         let mut world = self.relabeled(&slots, &order.map(|i| slots[i]).collect::<Vec<_>>());
+        for player in &mut world.players {
+            let order = rng.permutation(player.hand.len()).into_iter();
+            player.hand = order.map(|i| player.hand[i]).collect();
+        }
         if let Some(corvid) = self.seat_of(Faction::Corvid).filter(|&c| c != viewer) {
             world.shuffle_plots(corvid, rng);
         }
@@ -661,17 +739,25 @@ impl GameState {
     }
 
     /// L'azione con questo indice. Di due copie uguali si gioca quella di `chosen` o, se non c'è,
-    /// quella che `viewer` conosce: per lui è quella che se n'è andata.
+    /// quella che si sapeva dov'era: per chi lo sapeva è quella che se n'è andata.
     fn answer(&self, index: usize, viewer: usize, chosen: CardSet) -> Option<Action> {
-        let hidden = self.hidden_cards(viewer);
+        let (hidden, known) = (self.hidden_cards(viewer), self.known_to_others());
         self.legal_actions()
             .into_iter()
             .filter(|&a| self.encode_action(a) == Some(index))
             .min_by_key(|a| match a {
                 Action::Card(c) if chosen & bit(*c) != 0 => 0,
-                Action::Card(c) if hidden & bit(*c) != 0 => 2,
+                Action::Card(c) if hidden & bit(*c) != 0 => 3,
+                Action::Card(c) if known & bit(*c) == 0 => 2,
                 _ => 1,
             })
+    }
+
+    /// Le carte in mano a qualcuno che un altro giocatore ha visto.
+    pub(crate) fn known_to_others(&self) -> CardSet {
+        let known = self.players.iter().flat_map(|p| &p.known);
+        let known = known.filter(|(_, mask)| *mask != 0);
+        known.fold(0, |set, &(card, _)| set | bit(card))
     }
 
     /// Le risposte possibili alla domanda in attesa, ognuna con una partita in cui è legale: chi
@@ -923,7 +1009,9 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::{Building, BuildingKind, Token, TokenKind};
+    use crate::board::MAX_NODES;
+    use crate::board::{Building, BuildingKind, Piece, Token, TokenKind};
+    use crate::factions::vagabond::{ItemState, ITEMS};
     use crate::testutil::{bare_table, card, give, new_game_on};
 
     const FACTIONS: [Faction; 10] = [
@@ -949,11 +1037,19 @@ mod tests {
         told: CardSet,
         table: Table,
         rng: Rng,
+        /// Quante volte su 100 al tavolo cambia qualcosa che le regole non prevedono.
+        mistakes: u64,
     }
 
     impl Blind {
         /// `guess` è lo stesso tavolo di `real` con un altro mazzo.
-        fn new(mut real: GameState, guess: GameState, viewer: usize, seed: u64) -> Self {
+        fn new(
+            mut real: GameState,
+            guess: GameState,
+            viewer: usize,
+            seed: u64,
+            mistakes: u64,
+        ) -> Self {
             real.table_viewer = Some(viewer);
             Self {
                 viewer,
@@ -962,6 +1058,7 @@ mod tests {
                 told: 0,
                 table: Table::new(guess, viewer).unwrap(),
                 rng: Rng::new(seed ^ 0x51f0),
+                mistakes,
             }
         }
 
@@ -969,6 +1066,9 @@ mod tests {
         fn event(&mut self) -> bool {
             let action = loop {
                 assert!(self.real.go_on(self.viewer, 0));
+                if self.rng.below(100) < self.mistakes && self.mistake() {
+                    continue;
+                }
                 let Pending::Decision { .. } = self.real.pending else {
                     break None;
                 };
@@ -988,6 +1088,80 @@ mod tests {
                 Some(action) => self.act(point.unwrap(), action),
                 None => self.chance(point),
             }
+            true
+        }
+
+        /// Una correzione a caso, uguale per la partita vera e per il tavolo che la segue. `false` se
+        /// nella partita vera non può essere così.
+        fn mistake(&mut self) -> bool {
+            let rng = &mut self.rng;
+            let mut below = |n: usize| rng.below(n as u64) as usize;
+            let player = below(self.real.num_players());
+            let clearing = below(self.real.board.len());
+            let supporters = below(3) == 0;
+            let mut lost = None;
+            let correction = match below(9) {
+                0 => Correction::Points(below(30) as u32),
+                1 | 2 => Correction::Warriors {
+                    clearing: Some(clearing),
+                    count: below(5) as u8,
+                },
+                3 => Correction::Warriors {
+                    clearing: None,
+                    count: below(5) as u8,
+                },
+                4 => Correction::Pieces {
+                    piece: PIECES[below(PIECES.len())],
+                    clearing,
+                    count: below(3),
+                },
+                5 => Correction::Pawn((below(4) > 0).then(|| below(MAX_NODES))),
+                6 => Correction::Items {
+                    item: ITEMS[below(ITEMS.len())],
+                    state: ItemState::STATES[below(4)],
+                    count: below(3) as u8,
+                },
+                7 => Correction::Draw { supporters },
+                _ => {
+                    let pile = self.real.pile(player, supporters);
+                    let Some(&card) = pile.get(below(pile.len().max(1))) else {
+                        return false;
+                    };
+                    let hidden = self.real.hidden_cards(self.viewer);
+                    let new = self.before.unnamed_cards(self.viewer) & !self.told;
+                    if new & !hidden & bit(card) != 0 {
+                        // `viewer` l'ha appena pescata: va prima nominata
+                        return false;
+                    }
+                    let (known, discarded) = (hidden & bit(card) == 0, below(2) == 0);
+                    lost = (!known).then_some((card, discarded));
+                    Correction::Lose {
+                        supporters,
+                        card: known.then_some(card),
+                        discarded,
+                    }
+                }
+            };
+            let real = self.real.corrected(player, correction, CardSet::MAX);
+            let Some(mut real) = real.into_iter().next() else {
+                return false;
+            };
+            if let Some((card, discarded)) = lost {
+                // proprio quella, anche se il tavolo che segue non sa quale
+                real = self.real.clone();
+                real.take_away(player, supporters, card, discarded);
+            }
+            real.ask_again();
+            let answerable = |g: &GameState| {
+                !matches!(g.pending, Pending::Decision { .. }) || !g.legal_actions().is_empty()
+            };
+            if !real.go_on(self.viewer, 0) || !answerable(&real) {
+                return false;
+            }
+            println!("  corretto {player}: {correction:?}");
+            let done = self.table.correct(player, correction);
+            assert!(done.is_ok(), "{player} {correction:?}: non può essere così");
+            self.real = real;
             true
         }
 
@@ -1014,8 +1188,13 @@ mod tests {
             )
         }
 
-        /// I punti che sembrano uguali al punto `i`: la pagina li mostra come uno solo.
+        /// I punti che sembrano uguali al punto `i`: la pagina li mostra come uno solo e prende il
+        /// primo che va bene. Dopo una correzione può non essere quello giusto (D30 in
+        /// `docs/decisioni.md`), e al tavolo si corregge di nuovo: qui si guarda solo quello vero.
         fn alike(&self, i: usize) -> Vec<usize> {
+            if !self.table.corrections.is_empty() {
+                return vec![i];
+            }
             let points = self.table.points();
             let look = |i: usize| self.look(&points[i].state, &points[i].appearance);
             (0..points.len()).filter(|&j| look(j) == look(i)).collect()
@@ -1094,7 +1273,12 @@ mod tests {
             let mut searched = false;
             loop {
                 let points = self.table.points();
-                if shuffles(&self.real) && !points.iter().any(|p| shuffles(&p.state)) {
+                let shuffled = matches!(
+                    self.table.event,
+                    Event::Chance(ChanceOutcome::Permutation(_))
+                );
+                let already = shuffled && !points.iter().any(|p| shuffles(&p.state));
+                if shuffles(&self.real) && already {
                     return None;
                 }
                 let new = self.before.unnamed_cards(self.viewer) & !self.told;
@@ -1108,6 +1292,7 @@ mod tests {
                 }
                 let Some(i) = found else {
                     assert!(!searched, "{}", self.not_found(&seen));
+                    println!("  cercato a fondo dopo {:?}", self.table.event);
                     self.table.explore_more().unwrap();
                     searched = true;
                     continue;
@@ -1139,12 +1324,35 @@ mod tests {
                 "nessun punto è come la partita vera dopo {:?}: {:?} {:?}",
                 self.table.event, self.real.pending, seen.unknown
             );
+            let names = self.real.global_feature_names();
             for p in self.table.points() {
                 text += &format!("\n- {:?} {:?}", p.state.pending, p.appearance.unknown);
+                let both = p.appearance.seen.global.iter().zip(&seen.seen.global);
+                for (name, (here, there)) in names.iter().zip(both).filter(|(_, (a, b))| a != b) {
+                    text += &format!("\n    {name}: {here} invece di {there}");
+                }
             }
             text
         }
     }
+
+    const PIECES: [Piece; 14] = [
+        Piece::Building(BuildingKind::Sawmill),
+        Piece::Token(TokenKind::Keep),
+        Piece::Token(TokenKind::Wood),
+        Piece::Building(BuildingKind::Roost),
+        Piece::Building(BuildingKind::Base(Suit::Fox)),
+        Piece::Token(TokenKind::Sympathy),
+        Piece::Building(BuildingKind::Garden),
+        Piece::Token(TokenKind::TradePost),
+        Piece::Building(BuildingKind::Citadel),
+        Piece::Token(TokenKind::Tunnel),
+        Piece::Token(TokenKind::Plot),
+        Piece::Building(BuildingKind::Stronghold),
+        Piece::Token(TokenKind::Mob),
+        // questi non si correggono
+        Piece::Token(TokenKind::Bomb),
+    ];
 
     /// Tutte le carte in gioco, in ordine: nessuna si perde o si sdoppia.
     fn all_cards(g: &GameState) -> Vec<CardId> {
@@ -1161,8 +1369,9 @@ mod tests {
 
     /// Una partita a caso, con giocatori, mappa e posto che cambiano col seed: il tavolo deve avere
     /// sempre le informazioni e le mosse legali di `viewer` nella partita vera. Comincia dopo
-    /// `skip` risposte e dura al massimo `events` eventi.
-    fn follow(pool: &[Faction], seed: u64, skip: usize, events: usize) {
+    /// `skip` risposte e dura al massimo `events` eventi; `mistakes` volte su 100 il tavolo cambia
+    /// da sé e si corregge a mano.
+    fn follow(pool: &[Faction], seed: u64, skip: usize, events: usize, mistakes: u64) {
         let mut rng = Rng::new(seed ^ 0x77);
         let n = 2 + rng.below(4).min(pool.len() as u64 - 2) as usize;
         let order = rng.permutation(pool.len()).into_iter();
@@ -1198,7 +1407,7 @@ mod tests {
             0 => new_game_on(map, &factions, seed + 1_000_000).unwrap(),
             _ => real.determinize(viewer, seed),
         };
-        let mut blind = Blind::new(real, guess, viewer, seed);
+        let mut blind = Blind::new(real, guess, viewer, seed, mistakes);
         for _ in 0..events {
             if !blind.event() {
                 return;
@@ -1209,8 +1418,8 @@ mod tests {
     /// Un pezzo di partita dall'inizio e uno da metà per ogni seed.
     fn follow_some(pool: &[Faction], seeds: std::ops::Range<u64>) {
         for seed in seeds {
-            follow(pool, seed, 0, 40);
-            follow(pool, seed, 200 + 100 * (seed as usize % 5), 40);
+            follow(pool, seed, 0, 40, 0);
+            follow(pool, seed, 200 + 100 * (seed as usize % 5), 40, 0);
         }
     }
 
@@ -1229,17 +1438,27 @@ mod tests {
         follow_some(&FACTIONS, 200..204);
     }
 
-    /// Partite intere: `FIRST=0 GAMES=600 cargo test --release -- --ignored whole_games`.
+    #[test]
+    fn a_table_follows_after_corrections_by_hand() {
+        for seed in 300..306 {
+            follow(&FACTIONS, seed, 0, 60, 10);
+            follow(&FACTIONS, seed, 200 + 100 * (seed as usize % 5), 60, 10);
+        }
+    }
+
+    /// Partite intere: `FIRST=0 GAMES=600 cargo test --release -- --ignored whole_games`. Con
+    /// `MISTAKES=5` cinque volte su 100 il tavolo cambia da sé e si corregge a mano.
     #[test]
     #[ignore = "minuti di calcolo: da lanciare in release"]
     fn a_table_follows_whole_games() {
         let var = |name: &str| std::env::var(name).ok().and_then(|v| v.parse().ok());
         let (first, games) = (var("FIRST").unwrap_or(0), var("GAMES").unwrap_or(60));
+        let mistakes = var("MISTAKES").unwrap_or(0);
         std::thread::scope(|scope| {
             for thread in 0..6 {
                 scope.spawn(move || {
                     for seed in (first..first + games).filter(|s| s % 6 == thread) {
-                        follow(&FACTIONS, seed, 0, usize::MAX);
+                        follow(&FACTIONS, seed, 0, usize::MAX, mistakes);
                     }
                 });
             }
@@ -1366,6 +1585,79 @@ mod tests {
         let mouse = card(state, "mouse_crossbow");
         let wrong = table.identify(0, 0, mouse);
         assert_eq!(wrong, Err(EngineError::InvalidOutcome));
+    }
+
+    #[test]
+    fn a_card_already_named_can_change_place() {
+        // l'Alleanza spende un Sostenitore di volpe (Law 8.4.2) e l'Eyrie scarta una carta di
+        // troppo: due carte negli scarti, e non si sa quale è di chi
+        let mut g = marquise_turn();
+        let supporter = give(&mut g, 2, "fox_roottea");
+        g.players[2].hand.clear();
+        g.alliance_mut(2).supporters.push(supporter);
+        g.start(Step::AllianceSpread { player: 2 });
+        let mut table = Table::new(g, 0).unwrap();
+        table.act(0, index(&table, "clearing:5")).unwrap();
+        let thrown = Correction::Lose {
+            supporters: false,
+            card: None,
+            discarded: true,
+        };
+        table.correct(1, thrown).unwrap();
+        let state = table.points()[0].state.clone();
+        let (fox, mouse) = ("fox_taxcollector", "mouse_investments");
+        for kinds in [[fox, mouse], [mouse, fox]] {
+            // il topo può essere solo dell'Eyrie, anche se la volpe si è nominata prima
+            let mut table = table.clone();
+            for kind in kinds {
+                let offered = table.candidates(0, 0).unwrap();
+                let is_kind = |&c: &CardId| state.cards.cards[usize::from(c)].kind == kind;
+                assert!(offered.iter().any(is_kind), "{kind}");
+                table.identify(0, 0, card(&state, kind)).unwrap();
+            }
+            assert!(table.points()[0].unknown.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_hand_may_fit_only_one_suit() {
+        // Law 8.2.6: con due Oltraggi di fila in radure di seme diverso l'Eyrie può non avere carte
+        // adatte né per l'uno né per l'altro
+        let mut g = marquise_turn();
+        for kind in ["bird_sappers", "bunny_cobbler", "mouse_ambush"] {
+            give(&mut g, 1, kind);
+        }
+        let worlds = g.with_other_hands(&g, 1, g.unnamed_cards(0));
+        for suit in [Suit::Fox, Suit::Rabbit, Suit::Mouse] {
+            let only = |w: &GameState| w.hand(1).iter().all(|&c| w.suit_of(c) == suit);
+            assert!(worlds.iter().any(only), "{suit:?}");
+        }
+    }
+
+    #[test]
+    fn the_card_given_in_secret_may_be_the_known_one_or_not() {
+        // di una carta data di nascosto si ipotizza la prima adatta in mano: non sempre la stessa
+        let mut g = marquise_turn();
+        let known = give(&mut g, 0, "bird_crossbow");
+        g.reveal(0, &[known], 1 << 1);
+        give(&mut g, 0, "bird_sappers");
+        let mut rng = Rng::new(0);
+        let mut first = |_| g.random_world(1, g.unnamed_cards(1), &mut rng).hand(0)[0] == known;
+        let first: Vec<bool> = (0..20).map(&mut first).collect();
+        assert!(first.contains(&true) && first.contains(&false));
+    }
+
+    #[test]
+    fn of_two_equal_cards_the_known_one_leaves() {
+        // Law 8.5.2: l'Alleanza mette fra i Sostenitori una delle due, e l'Eyrie ne aveva vista una
+        for seen in 0..2 {
+            let mut g = marquise_turn();
+            let cards = [0; 2].map(|_| give(&mut g, 2, "fox_taxcollector"));
+            g.reveal(2, &cards[seen..=seen], 1 << 1);
+            g.start(Step::Mobilize { player: 2 });
+            let index = g.card_action(cards[0]);
+            assert_eq!(g.answer(index, 2, 0), Some(Action::Card(cards[seen])));
+        }
     }
 
     #[test]

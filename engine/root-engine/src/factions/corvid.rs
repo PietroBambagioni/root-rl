@@ -190,7 +190,7 @@ impl GameState {
             .filter_map(|t| Plot::of(Piece::Token(t.kind)))
     }
 
-    fn has_plot(&self, clearing: usize) -> bool {
+    pub(crate) fn has_plot(&self, clearing: usize) -> bool {
         self.has_facedown_plot(clearing) || self.faceup_plots(clearing).next().is_some()
     }
 

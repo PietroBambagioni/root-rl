@@ -3,6 +3,7 @@
 
 mod board;
 mod cards;
+mod correct;
 mod encoding;
 mod factions;
 mod inspect;
@@ -21,6 +22,7 @@ pub use board::{
     MAX_NODES, MAX_PLAYERS,
 };
 pub use cards::{Card, CardDb, CardId, Craft, CraftEffect, Item, ITEM_SUPPLY};
+pub use correct::Correction;
 pub use encoding::{
     clearing_feature_names, Observation, CLEARING_ACTIONS, CLEARING_FEATURES, EDGE_CHANNELS,
     MAX_NUMBER,

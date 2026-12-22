@@ -757,6 +757,18 @@ impl Table {
         self.inner.identify(point, i, card).map_err(value_error)
     }
 
+    /// Se adesso si può correggere, cioè se non c'è una mossa a metà.
+    fn can_correct(&self) -> bool {
+        self.inner.can_correct()
+    }
+
+    /// Al tavolo c'è qualcosa di diverso, in qualunque punto si sia: `correction` è una
+    /// `Correction` in JSON (`root-engine/src/correct.rs`), `player` di chi è.
+    fn correct(&mut self, player: usize, correction: &str) -> PyResult<()> {
+        let correction = correction.parse().map_err(value_error)?;
+        self.inner.correct(player, correction).map_err(value_error)
+    }
+
     /// È successo qualcosa che non è fra i punti: si cerca più a fondo.
     fn explore_more(&mut self) -> PyResult<()> {
         self.inner.explore_more().map_err(value_error)

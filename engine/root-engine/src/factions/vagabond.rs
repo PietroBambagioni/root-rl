@@ -102,7 +102,7 @@ pub enum Relationship {
 
 /// Stato di un oggetto sulla plancia (Law 9.2.5): scoperto o esausto (coperto), danneggiato o no.
 /// Law 9.7.2: con due Vagabondi conta anche se è un oggetto "R" preso da una rovina.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ItemState {
     pub exhausted: bool,
     pub damaged: bool,
