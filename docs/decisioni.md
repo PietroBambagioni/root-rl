@@ -474,7 +474,8 @@ non la ricordano; le IA ufficiali portate in `root-ai` non comprano servizi.
   guerriero «dalla mappa».
 - *Prezzo del Fallimento (12.2.3).* Una volta per rimozione, anche se cadono più edifici insieme. Un
   Favore è una rimozione sola: il motore svuota una radura alla volta (`T4.7`), ma il prezzo si paga
-  alla fine, come vuole la 1.5.4. Senza ministri convinti si scarta comunque la carta a caso.
+  alla fine, come vuole la 1.5.4. Lo stesso per la folla delle Centurie (14.4.1), che in un passo solo
+  può colpire più radure. Senza ministri convinti si scarta comunque la carta a caso.
 - *Scavare (12.5.1.V, 12.2.4).* Si può anche con la Tana vuota, come nel gioco digitale, e si può
   scavare nella radura da cui si è appena tolto un tunnel.
 - *Ordine del Giorno (12.5).* Far agire un ministro chiude l'Assemblea, convincerne uno chiude il

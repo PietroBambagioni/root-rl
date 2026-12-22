@@ -7,6 +7,7 @@
 use crate::board::{BuildingKind, Piece, Token, TokenKind, BURROW};
 use crate::cards::CardId;
 use crate::encoding::Features;
+use crate::factions::hundreds::HundredsStep;
 use crate::factions::{Faction, FactionState};
 use crate::map::Suit;
 use crate::state::{Action, Button, GameState, Question, Step, StepInfo};
@@ -767,7 +768,8 @@ impl GameState {
     }
 
     /// Law 12.2.3: "whenever any number of Duchy buildings are removed": una volta per rimozione,
-    /// quando tutti i pezzi sono stati tolti (1.5.4), cioè alla fine del Favore o della battaglia.
+    /// quando tutti i pezzi sono stati tolti (1.5.4), cioè alla fine del Favore, della folla delle
+    /// Centurie (14.4.1) o della battaglia.
     pub(crate) fn duchy_piece_removed(&mut self, player: usize, piece: Piece) {
         let pending = |s: &Step| {
             matches!(
@@ -781,11 +783,20 @@ impl GameState {
         if matches!(piece, Piece::Token(_)) || self.stack.iter().any(pending) {
             return;
         }
-        let favor = |s: &Step| matches!(s, Step::Favor { .. });
+        let removing = |s: &Step| {
+            matches!(
+                s,
+                Step::Favor { .. }
+                    | Step::Hundreds {
+                        step: HundredsStep::Raze { .. },
+                        ..
+                    }
+            )
+        };
         let under = self
             .stack
             .iter()
-            .position(favor)
+            .position(removing)
             .unwrap_or(self.stack.len());
         self.stack.insert(
             under,
@@ -849,7 +860,7 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::{DuchyStep, Minister, MINISTERS};
-    use crate::board::{BuildingKind, Piece, TokenKind, BURROW};
+    use crate::board::{BuildingKind, Piece, Token, TokenKind, BURROW};
     use crate::cards::CardId;
     use crate::factions::Faction;
     use crate::map::Suit;
@@ -1344,6 +1355,26 @@ mod tests {
         g.remove_piece(0, DUCHY, 0, Piece::Token(TokenKind::Tunnel));
         g.refresh();
         assert_eq!(g.duchy(DUCHY).lost_crowns, [0, 0, 1]);
+    }
+
+    #[test]
+    fn a_raze_costs_one_minister_even_across_clearings() {
+        // Law 12.2.3, 14.4.1: anche la folla delle Centurie toglie tutto in un passo solo
+        let mut g = bare_table(&[Faction::Hundreds, Faction::Duchy], 0);
+        for c in [1, 4] {
+            place_buildings(&mut g, c, DUCHY, BuildingKind::Citadel, 1);
+            g.board[c].tokens.push(Token {
+                owner: 0,
+                kind: TokenKind::Mob,
+            });
+        }
+        sway(&mut g, &[Minister::Captain, Minister::EarlOfStone]);
+        g.stack = vec![Step::Turn, Step::Daylight];
+        g.hundreds_birdsong(0);
+        g.refresh();
+        assert_eq!(g.vp(0), 2);
+        assert_eq!(g.duchy(DUCHY).lost_crowns, [0, 0, 1]);
+        assert!(g.duchy(DUCHY).swayed[Minister::Captain as usize]);
     }
 
     #[test]
