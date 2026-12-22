@@ -42,7 +42,7 @@ struct Game {
 impl Game {
     /// `map_json` e `cards_json` sono il contenuto di `data/maps/<mappa>.json` e
     /// `data/cards/base.json`; `factions` in ordine di turno ("marquise", "eyrie", "alliance",
-    /// "vagabond", "lizard", "riverfolk", "duchy");
+    /// "vagabond", "lizard", "riverfolk", "duchy", "corvid");
     /// `random_suits`: semi delle radure dai segnalini mescolati (Law A.1);
     /// `digital_sympathy_vp`: punti Simpatia come nel gioco digitale invece che dalla plancia
     /// (Law 8.4.2.III, T4.10), per i checkpoint da confrontare con le IA del gioco.
@@ -68,6 +68,7 @@ impl Game {
                 "lizard" => Ok(Faction::Lizard),
                 "riverfolk" => Ok(Faction::Riverfolk),
                 "duchy" => Ok(Faction::Duchy),
+                "corvid" => Ok(Faction::Corvid),
                 other => Err(PyValueError::new_err(format!(
                     "fazione sconosciuta: {other}"
                 ))),

@@ -5,16 +5,26 @@ use crate::factions::Faction;
 use crate::state::GameState;
 
 impl GameState {
+    /// Law 9.2.4, 13.2.3: muove senza governare.
+    fn nimble(&self, player: usize) -> bool {
+        matches!(
+            self.players[player].faction,
+            Faction::Vagabond | Faction::Corvid
+        )
+    }
+
     /// Law 4.2.1: per muovere bisogna governare la partenza, l'arrivo o entrambe.
     fn rules_one_end(&self, player: usize, from: usize, to: usize) -> bool {
         self.ruler(from) == Some(player) || self.ruler(to) == Some(player)
     }
 
-    /// Law V.6.2: mai nella radura della Terra bruciata. Law 11.2.2: lungo un fiume la Compagnia
-    /// muove anche senza governare.
+    /// Law V.6.2: mai nella radura della Terra bruciata. Law 13.7.2: mai da una Trappola. Law
+    /// 13.2.3: i Corvi muovono senza governare. Law 11.2.2: lungo un fiume anche la Compagnia.
     pub(crate) fn may_move_between(&self, player: usize, from: usize, to: usize) -> bool {
         !self.board[to].scorched
-            && (self.rules_one_end(player, from, to)
+            && !self.snared(player, from)
+            && (self.nimble(player)
+                || self.rules_one_end(player, from, to)
                 || (self.players[player].faction == Faction::Riverfolk
                     && self.river_links(player, from).any(|c| c == to)))
     }
@@ -38,7 +48,10 @@ impl GameState {
         to.sort_unstable();
         // un sentiero e un fiume possono unire le stesse due radure
         to.dedup();
-        if self.players[player].faction == Faction::Duchy && self.has_tunnel(from) {
+        if self.players[player].faction == Faction::Duchy
+            && self.has_tunnel(from)
+            && !self.snared(player, from)
+        {
             to.push(BURROW);
         }
         to
@@ -67,8 +80,7 @@ impl GameState {
         from < MAX_CLEARINGS
             && self.adjacent_to(player, from).any(|c| c == to)
             && self.ferry_destinations(from).contains(&to)
-            && (self.players[player].faction == Faction::Vagabond
-                || self.rules_one_end(player, from, to))
+            && (self.nimble(player) || self.rules_one_end(player, from, to))
     }
 
     /// Radure con guerrieri del giocatore da cui esiste almeno un movimento legale.

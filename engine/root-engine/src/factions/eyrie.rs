@@ -127,9 +127,11 @@ impl GameState {
     }
 
     /// Law 6.2.2: nella radura del Mastio può piazzare pezzi solo la Marquise che lo possiede.
-    /// Law V.6.2: nella radura della Terra bruciata nessuno.
+    /// Law V.6.2: nella radura della Terra bruciata nessuno. Law 13.7.2: con una Trappola
+    /// scoperta nessun nemico dei Corvi.
     pub(crate) fn can_place(&self, player: usize, clearing: usize) -> bool {
         !self.board[clearing].scorched
+            && !self.snared(player, clearing)
             && !self.board[clearing]
                 .tokens
                 .iter()

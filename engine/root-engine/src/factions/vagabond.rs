@@ -521,10 +521,19 @@ impl GameState {
         node
     }
 
+    /// Law 13.7.2: la pedina è in una radura con una Trappola dei Corvi e non si può muovere.
+    fn trapped(&self, player: usize) -> bool {
+        let node = self.pawn(player);
+        node < MAX_CLEARINGS && self.snared(player, node)
+    }
+
     /// Law 9.4.2, 2.4.1: radure e foreste adiacenti alla pedina; dalla radura del Traghetto
     /// anche le altre radure costiere (Law M.3.5: lo Slip è un movimento).
     pub(crate) fn slip_options(&self, player: usize) -> Vec<usize> {
         let node = self.pawn(player);
+        if self.trapped(player) {
+            return Vec::new();
+        }
         let forests = &self.map.forests;
         let mut options: Vec<usize> = if node < MAX_CLEARINGS {
             let touching = (0..forests.len()).filter(|&f| forests[f].clearings.contains(&node));
@@ -588,6 +597,9 @@ impl GameState {
     /// verso le radure adiacenti.
     pub(crate) fn vagabond_moves(&self, player: usize) -> Vec<usize> {
         let node = self.pawn(player);
+        if self.trapped(player) {
+            return Vec::new();
+        }
         let boots = self.vagabond(player).ready(Item::Boot);
         let to: Vec<usize> = if node < MAX_CLEARINGS {
             self.adjacent_to(player, node)
@@ -1059,7 +1071,7 @@ impl GameState {
                 Some(Character::Thief) => !self.steal_targets(player).is_empty(),
                 Some(Character::Tinker) => !self.day_labor_cards(player).is_empty(),
                 Some(Character::Ranger) => !v.damaged_slots().is_empty(),
-                Some(Character::Harrier) => true,
+                Some(Character::Harrier) => !self.trapped(player),
                 Some(Character::Scoundrel) => self.pawn(player) < MAX_CLEARINGS,
                 Some(Character::Vagrant) => !self.instigate_attackers(player).is_empty(),
                 _ => false,
@@ -1109,6 +1121,9 @@ impl GameState {
     /// Law V.8.2: ogni altra radura, anche Ostile (non quella della Terra bruciata, V.6.2).
     pub(crate) fn glide_targets(&self, player: usize) -> Vec<usize> {
         let here = self.pawn(player);
+        if self.trapped(player) {
+            return Vec::new();
+        }
         (0..self.board.len())
             .filter(|&c| c != here && !self.board[c].scorched)
             .collect()

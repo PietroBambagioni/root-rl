@@ -329,11 +329,18 @@ impl GameState {
             .filter(|&b| self.conspiracy_cost(player, b) <= acolytes)
             .filter(possible),
         );
+        if self.can_expose(player) {
+            menu.push(Button::Expose);
+        }
         menu
     }
 
     /// Law 10.4.3: gli accoliti spesi tornano nella riserva, poi la Cospirazione.
     fn conspire(&mut self, player: usize, button: Button) {
+        if button == Button::Expose {
+            self.start_exposure(player);
+            return;
+        }
         self.lizard_mut(player).acolytes -= self.conspiracy_cost(player, button);
         match button {
             Button::Crusade => self.push_lizard(player, LizardStep::CrusadeBattle),

@@ -484,3 +484,30 @@ non la ricordano; le IA ufficiali portate in `root-ai` non comprano servizi.
   digitale.
 
 **Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.
+
+## D25. Congiura dei Corvi: letture della Law da confermare
+
+22/12/2026 · `T3.10` · proposta di Claude
+
+**Contesto.** Punti dei Corvi (Law 13) in cui la Law tace o si presta a più letture, e come tenere
+nascosto il tipo dei complotti coperti.
+
+**Decisione e motivo.**
+- *Quando si può esporre (13.2.4, 1.4.2–1.4.3).* Nel proprio turno, fra un'azione e l'altra: nei menu
+  dell'Alba e del Giorno, fra le carte del Decreto, fra le Cospirazioni e le Operazioni Militari, e
+  un'ultima volta prima dell'ultimo passo del turno. Per quasi tutti è la pesca; per il Vagabondo è il
+  limite degli oggetti, quindi può esporre anche dopo aver pescato; per la Compagnia sono i prezzi.
+- *Ipotesi (13.2.4).* Si può dire uno qualsiasi dei quattro tipi, anche uno già escluso.
+- *Complotti tolti.* Tornano nella riserva coperti (13.2.2.I): il tipo non si rivela, salvo
+  l'Incursione che piazza guerrieri.
+- *Trappola (13.7.2).* Blocca anche la pedina del Vagabondo: niente movimento, Slip o Planata.
+- *Sforzo (13.6.1).* Un complotto piazzato nella Sera conta fra quelli del turno per il costo. Dopo uno
+  Sforzo si scarta comunque fino a cinque.
+- *Riserva corta (13.4.3, 13.7.4).* Si sceglie in quali radure mettere i guerrieri (1.5.4).
+
+Il tipo coperto non sta sulla mappa ma nello stato dei Corvi: gli altri osservano solo il segnalino e
+le ipotesi sbagliate, che seguono il segnalino negli scambi. I mondi ipotetici della ricerca
+(`determinize`) rimescolano i tipi rispettando segnalini scoperti e ipotesi; altre deduzioni, per
+esempio da come giocano i Corvi, non ci sono.
+
+**Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.

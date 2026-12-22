@@ -264,6 +264,9 @@ impl GameState {
         {
             menu.push(Button::StandAndDeliver);
         }
+        if self.can_expose(player) {
+            menu.push(Button::Expose);
+        }
         menu
     }
 
@@ -280,6 +283,7 @@ impl GameState {
                 let burrow = self.players[player].faction == Faction::Duchy;
                 self.score(player, ruled as u32 + u32::from(burrow));
             }
+            Button::Expose => self.start_exposure(player),
             Button::StandAndDeliver => {
                 self.turn_state.stood_and_delivered = true;
                 match self.stand_and_deliver_targets(player).as_slice() {
@@ -368,6 +372,9 @@ impl GameState {
         }
         if self.codebreakers_usable(player) {
             menu.push(Button::Codebreakers);
+        }
+        if self.can_expose(player) {
+            menu.push(Button::Expose);
         }
         menu
     }

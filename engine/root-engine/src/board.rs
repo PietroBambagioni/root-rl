@@ -49,6 +49,13 @@ pub enum TokenKind {
     TradePost,
     /// Law 12.2.4: tunnel del Ducato.
     Tunnel,
+    /// Law 13.2.2: complotto coperto dei Corvi, uguale per tutti i tipi (`factions/corvid.rs`)...
+    Plot,
+    /// ...e i quattro tipi scoperti (13.7).
+    Bomb,
+    Snare,
+    Extortion,
+    Raid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

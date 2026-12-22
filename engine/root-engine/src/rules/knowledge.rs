@@ -113,6 +113,11 @@ impl GameState {
             }
         }
 
+        // Law 13.2.2: il tipo dei complotti coperti lo sanno solo i Corvi
+        if let Some(corvid) = g.seat_of(Faction::Corvid).filter(|&c| c != viewer) {
+            g.shuffle_plots(corvid, &mut rng);
+        }
+
         // delle mani altrui resta noto solo quello che vede `viewer`
         for &p in &others {
             g.players[p]

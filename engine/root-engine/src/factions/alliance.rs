@@ -328,6 +328,9 @@ impl GameState {
         if !self.organize_options(player).is_empty() {
             buttons.push(Button::Organize);
         }
+        if self.can_expose(player) {
+            buttons.push(Button::Expose);
+        }
         buttons
     }
 

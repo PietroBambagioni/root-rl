@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::board::{BuildingKind, ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
+use crate::factions::corvid::CorvidStep;
 use crate::factions::duchy::DuchyStep;
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
@@ -234,11 +235,16 @@ pub enum Button {
     DuchessOfMud,
     BaronOfDirt,
     EarlOfStone,
+    /// Law 13.5.2, 13.5.4: complotto da piazzare, scambio di due complotti.
+    Plot,
+    Trick,
+    /// Law 13.2.4: un nemico dei Corvi prova a indovinare un complotto coperto.
+    Expose,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 56] = [
+    pub const ALL: [Button; 59] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -295,6 +301,9 @@ impl Button {
         Button::DuchessOfMud,
         Button::BaronOfDirt,
         Button::EarlOfStone,
+        Button::Plot,
+        Button::Trick,
+        Button::Expose,
     ];
     pub const COUNT: usize = Button::ALL.len();
     /// Bottoni delle fazioni base: nello spazio delle azioni gli altri vanno in coda, dopo le
@@ -871,6 +880,11 @@ pub enum Step {
         player: usize,
         step: DuchyStep,
     },
+    /// Law 13: Congiura dei Corvi; `player` è chi decide, anche chi tenta un'Esposizione.
+    Corvid {
+        player: usize,
+        step: CorvidStep,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -902,17 +916,19 @@ impl Step {
             Step::Lizard { step, .. } => Some(step.info()),
             Step::Riverfolk { step, .. } => Some(step.info()),
             Step::Duchy { step, .. } => Some(step.info()),
+            Step::Corvid { step, .. } => Some(step.info()),
             _ => None,
         }
     }
 
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = Self::DUCHY + DuchyStep::KINDS;
+    pub(crate) const KINDS: usize = Self::CORVID + CorvidStep::KINDS;
     /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
     /// `step:N` dell'osservazione: si aggiungono solo in coda.
     const LIZARD: usize = 107;
     const RIVERFOLK: usize = Self::LIZARD + LizardStep::KINDS;
     const DUCHY: usize = Self::RIVERFOLK + RiverfolkStep::KINDS;
+    const CORVID: usize = Self::DUCHY + DuchyStep::KINDS;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -1037,6 +1053,10 @@ impl Step {
             Step::Duchy { step, .. } => {
                 let info = step.info();
                 (Self::DUCHY + info.kind, info.focus)
+            }
+            Step::Corvid { step, .. } => {
+                let info = step.info();
+                (Self::CORVID + info.kind, info.focus)
             }
         }
     }
@@ -1530,6 +1550,9 @@ impl GameState {
             (Some(Step::Duchy { player, step }), action) => {
                 self.duchy_apply(player, step, action);
             }
+            (Some(Step::Corvid { player, step }), action) => {
+                self.corvid_apply(player, step, action);
+            }
             (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
             }
@@ -1795,6 +1818,15 @@ impl GameState {
                     },
                     Step::OpenPathFrom { player },
                 ]),
+                Button::Expose => {
+                    self.stack.push(Step::DecreeResolve {
+                        player,
+                        column,
+                        used,
+                        offered: false,
+                    });
+                    self.start_exposure(player);
+                }
                 Button::Codebreakers => self.stack.extend([
                     Step::DecreeResolve {
                         player,
@@ -2040,10 +2072,9 @@ impl GameState {
             (Some(Step::MilitaryOperations { player, left }), Action::Button(i)) => {
                 let button = self.military_operations(player)[i];
                 if button != Button::EndOperations {
-                    self.stack.push(Step::MilitaryOperations {
-                        player,
-                        left: left - 1,
-                    });
+                    // Law 13.2.4: l'Esposizione non è un'Operazione
+                    let left = left - u8::from(button != Button::Expose);
+                    self.stack.push(Step::MilitaryOperations { player, left });
                 }
                 match button {
                     Button::EndOperations => {}
@@ -2054,6 +2085,7 @@ impl GameState {
                     Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
                     Button::Recruit => self.stack.push(Step::AllianceRecruit { player }),
                     Button::Organize => self.stack.push(Step::Organize { player }),
+                    Button::Expose => self.start_exposure(player),
                     _ => unreachable!("bottone fuori dalle Operazioni Militari"),
                 }
             }
@@ -2133,6 +2165,7 @@ impl GameState {
             Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
             Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
             Button::Codebreakers => self.stack.push(Step::Codebreakers { player }),
+            Button::Expose => self.start_exposure(player),
             Button::Mobilize => self.stack.push(Step::Mobilize { player }),
             Button::Train => self.stack.push(Step::Train { player }),
             Button::Craft => {
@@ -2970,6 +3003,10 @@ impl GameState {
                                 player,
                                 step: DuchyStep::Corner,
                             },
+                            Faction::Corvid => Step::Corvid {
+                                player,
+                                step: CorvidStep::Scatter { suit: Suit::Fox },
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -3417,6 +3454,12 @@ impl GameState {
                         return decision;
                     }
                 }
+                Step::Corvid { player, step } => {
+                    let question = self.corvid_question(player, step);
+                    if let Some(decision) = self.ask(player, question) {
+                        return decision;
+                    }
+                }
                 Step::Crossing { player, .. } => {
                     return Pending::Decision {
                         player,
@@ -3487,6 +3530,7 @@ impl GameState {
                 Step::Evening => {
                     self.stack.pop();
                     let player = self.current;
+                    let base = self.stack.len();
                     if self.players[player].faction == Faction::Marquise {
                         // Law 6.6: pesca 1 più i bonus scoperti, poi scarta fino a cinque
                         let n = self.marquise_evening_draw();
@@ -3526,6 +3570,7 @@ impl GameState {
                             Step::MilitaryOperations { player, left },
                         ]);
                     }
+                    self.offer_last_exposure(player, base);
                 }
                 Step::Daylight => {
                     return Pending::Decision {
@@ -3583,6 +3628,7 @@ impl GameState {
                 Some(Step::Lizard { player, step }) => self.lizard_apply(player, step, only),
                 Some(Step::Riverfolk { player, step }) => self.riverfolk_apply(player, step, only),
                 Some(Step::Duchy { player, step }) => self.duchy_apply(player, step, only),
+                Some(Step::Corvid { player, step }) => self.corvid_apply(player, step, only),
                 _ => unreachable!("domanda di fazione senza il passo che la chiede"),
             }
             return None;

@@ -4,6 +4,7 @@
 use crate::board::{BuildingKind, Piece, TokenKind};
 use crate::state::{Button, GameState, Step};
 use alliance::AllianceState;
+use corvid::CorvidState;
 use duchy::{DuchyState, DuchyStep};
 use eyrie::EyrieState;
 use lizard::LizardState;
@@ -11,6 +12,7 @@ use riverfolk::{RiverfolkState, RiverfolkStep};
 use vagabond::VagabondState;
 
 pub(crate) mod alliance;
+pub(crate) mod corvid;
 pub(crate) mod duchy;
 pub(crate) mod eyrie;
 pub(crate) mod lizard;
@@ -29,6 +31,7 @@ pub(crate) enum FactionState {
     Lizard(LizardState),
     Riverfolk(RiverfolkState),
     Duchy(DuchyState),
+    Corvid(CorvidState),
 }
 
 impl FactionState {
@@ -40,6 +43,7 @@ impl FactionState {
             Faction::Lizard => FactionState::Lizard(LizardState::default()),
             Faction::Riverfolk => FactionState::Riverfolk(RiverfolkState::default()),
             Faction::Duchy => FactionState::Duchy(DuchyState::default()),
+            Faction::Corvid => FactionState::Corvid(CorvidState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -82,6 +86,8 @@ pub enum Faction {
     Riverfolk,
     /// Ducato Sotterraneo (Law 12).
     Duchy,
+    /// Congiura dei Corvi (Law 13).
+    Corvid,
 }
 
 impl Faction {
@@ -108,14 +114,25 @@ impl Faction {
                 piece,
                 Piece::Building(BuildingKind::Citadel | BuildingKind::Market)
             ),
+            // Law 13.2.1: i complotti, coperti o scoperti
+            Faction::Corvid => matches!(
+                piece,
+                Piece::Token(
+                    TokenKind::Plot
+                        | TokenKind::Bomb
+                        | TokenKind::Snare
+                        | TokenKind::Extortion
+                        | TokenKind::Raid
+                )
+            ),
             Faction::Vagabond | Faction::Riverfolk => false,
         }
     }
 
-    /// Azioni del Giorno a inizio turno (Marquise: 3, Law 6.5; Ducato: 2, Law 12.5.1).
+    /// Azioni del Giorno a inizio turno (Marquise: 3, Law 6.5; Ducato: 2, 12.5.1; Corvi: 3, 13.5).
     pub(crate) fn daylight_actions(self) -> u8 {
         match self {
-            Faction::Marquise => 3,
+            Faction::Marquise | Faction::Corvid => 3,
             Faction::Duchy => 2,
             _ => 0,
         }
@@ -133,6 +150,7 @@ impl Faction {
             Faction::Lizard => Some('F'),
             Faction::Riverfolk => Some('G'),
             Faction::Duchy => Some('H'),
+            Faction::Corvid => Some('I'),
             Faction::Generic => None,
         }
     }
@@ -147,6 +165,7 @@ impl Faction {
             Faction::Lizard => lizard::WARRIORS,
             Faction::Riverfolk => riverfolk::WARRIORS,
             Faction::Duchy => duchy::WARRIORS,
+            Faction::Corvid => corvid::WARRIORS,
         }
     }
 
@@ -199,6 +218,7 @@ impl GameState {
             Faction::Lizard => self.lizard_daylight_buttons(player),
             Faction::Riverfolk => self.riverfolk_daylight_buttons(player),
             Faction::Duchy => self.duchy_daylight_buttons(player),
+            Faction::Corvid => self.corvid_daylight_buttons(player),
             _ => Vec::new(),
         }
     }
@@ -210,6 +230,7 @@ impl GameState {
             Faction::Lizard => self.lizard_daylight(player, button),
             Faction::Riverfolk => self.riverfolk_daylight(player, button),
             Faction::Duchy => self.duchy_daylight(player, button),
+            Faction::Corvid => self.corvid_daylight(player, button),
             _ => false,
         }
     }
@@ -226,6 +247,7 @@ impl GameState {
                 player,
                 step: DuchyStep::Muster,
             }),
+            Faction::Corvid => self.corvid_birdsong(player),
             _ => {}
         }
     }
@@ -236,6 +258,7 @@ impl GameState {
             Faction::Lizard => self.lizard_evening(player),
             Faction::Riverfolk => self.riverfolk_evening(player),
             Faction::Duchy => self.duchy_evening(player),
+            Faction::Corvid => self.corvid_evening(player),
             _ => {}
         }
     }
@@ -254,6 +277,7 @@ impl GameState {
             Faction::Lizard => self.garden_removed(taker),
             Faction::Riverfolk => self.trade_post_removed(taker, clearing),
             Faction::Duchy => self.duchy_piece_removed(taker, piece),
+            Faction::Corvid => self.plot_removed(taker, clearing, piece),
             _ => {}
         }
     }
@@ -263,15 +287,20 @@ impl GameState {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{Faction, FactionState};
-    use crate::board::{Piece, BURROW};
+    use super::{corvid, Faction, FactionState};
+    use crate::board::{Piece, TokenKind, BURROW};
     use crate::cards::CardId;
     use crate::rng::Rng;
     use crate::state::{Action, GameState, Pending, Question};
     use crate::testutil::new_game_on;
 
     /// Fazioni di espansione già scritte.
-    const EXPANSIONS: [Faction; 3] = [Faction::Lizard, Faction::Riverfolk, Faction::Duchy];
+    const EXPANSIONS: [Faction; 4] = [
+        Faction::Lizard,
+        Faction::Riverfolk,
+        Faction::Duchy,
+        Faction::Corvid,
+    ];
     const BASE: [Faction; 4] = [
         Faction::Marquise,
         Faction::Eyrie,
@@ -295,7 +324,10 @@ mod tests {
                 FactionState::Alliance(a) => cards.extend(&a.supporters),
                 FactionState::Lizard(l) => cards.extend(l.lost_souls.iter().chain(&l.revealed)),
                 FactionState::Duchy(d) => cards.extend(&d.revealed),
-                FactionState::Board | FactionState::Vagabond(_) | FactionState::Riverfolk(_) => {}
+                FactionState::Board
+                | FactionState::Vagabond(_)
+                | FactionState::Riverfolk(_)
+                | FactionState::Corvid(_) => {}
             }
         }
         cards.sort_unstable();
@@ -316,6 +348,8 @@ mod tests {
             Piece::Token(T::Sympathy) => 10,
             Piece::Token(T::TradePost) => 9,
             Piece::Token(T::Tunnel) => 3,
+            Piece::Token(T::Plot) => 8,
+            Piece::Token(T::Bomb | T::Snare | T::Extortion | T::Raid) => 2,
         }
     }
 
@@ -337,6 +371,20 @@ mod tests {
         }
         for (name, (piece, n)) in pieces {
             assert!(n <= limit(piece), "{n} pezzi {name}");
+        }
+        if let Some(p) = g.seat_of(Faction::Corvid) {
+            // un tipo per ogni segnalino coperto, due segnalini per tipo in tutto
+            for plot in corvid::PLOTS {
+                let faceup = g.board.iter().flat_map(|c| &c.tokens);
+                let faceup = faceup.filter(|t| t.kind == plot.token()).count();
+                let hidden = g.corvid(p).hidden.iter().flatten();
+                let hidden = hidden.filter(|&&h| h == plot).count();
+                assert!(faceup + hidden <= 2, "troppi {plot:?}");
+            }
+            for (c, state) in g.board.iter().enumerate() {
+                let facedown = state.tokens.iter().any(|t| t.kind == TokenKind::Plot);
+                assert_eq!(facedown, g.corvid(p).hidden[c].is_some(), "radura {c}");
+            }
         }
     }
 

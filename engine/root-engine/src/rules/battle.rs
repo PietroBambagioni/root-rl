@@ -184,6 +184,8 @@ impl GameState {
         if self.leader(attacker) == Some(Leader::Commander) {
             attacker_hits += 1;
         }
+        // Law 13.2.5: Agenti Infiltrati
+        defender_hits += u32::from(self.embedded_agents(defender, clearing));
         attacker_hits += u32::from(mods.brutal) + u32::from(mods.swift_strike[0]);
         defender_hits += u32::from(mods.sappers) + u32::from(mods.swift_strike[1]);
         // Law 4.3.6: prima i guerrieri di entrambi; poi edifici e segnalini, prima quelli del
