@@ -1009,6 +1009,36 @@ impl Step {
         }
     }
 
+    /// La carta già scelta a cui il passo si riferisce.
+    pub(crate) fn card_mut(&mut self) -> Option<&mut CardId> {
+        match self {
+            Step::CraftPay { card, .. }
+            | Step::OverworkClearing { card, .. }
+            | Step::DecreeAddColumn { card, .. }
+            | Step::SpendForDominance { target: card, .. }
+            | Step::Riverfolk {
+                step:
+                    RiverfolkStep::CraftOrExport { card }
+                    | RiverfolkStep::CraftTrack { card, .. }
+                    | RiverfolkStep::CraftFund { card, .. },
+                ..
+            }
+            | Step::Corvid {
+                step: CorvidStep::ExposeGuess { card, .. },
+                ..
+            }
+            | Step::Hundreds {
+                step: HundredsStep::Trade { card },
+                ..
+            }
+            | Step::Keepers {
+                step: KeepersStep::GatherColumn { card },
+                ..
+            } => Some(card),
+            _ => None,
+        }
+    }
+
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
     pub(crate) const KINDS: usize = Self::KEEPERS + KeepersStep::KINDS;
     /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
@@ -1267,6 +1297,10 @@ pub struct GameState {
     /// Solo per replay, specchio e training da benchmark (T4.10): punti Simpatia del gioco
     /// digitale invece di quelli della plancia (Law 8.4.2.III), vedi `sympathy_vp`.
     pub(crate) digital_sympathy_vp: bool,
+    /// Solo per una partita seguita al tavolo (`table.rs`, T6.2): l'unico giocatore di cui si
+    /// conosce la mano. Agli altri si chiede anche quando con le carte ipotizzate qui la risposta
+    /// è una sola, perché al tavolo potrebbero averne altre.
+    pub(crate) table_viewer: Option<usize>,
 }
 
 impl Player {
@@ -1361,6 +1395,7 @@ impl GameState {
             digital_arbiter: false,
             delayed_refill: false,
             digital_sympathy_vp: false,
+            table_viewer: None,
         };
         if random_suits {
             state.stack.push(Step::SuitMarkers);
@@ -2987,7 +3022,8 @@ impl GameState {
                 }
                 Step::VagabondAidCard { player, target } => {
                     let cards = self.matching_cards(player, self.pawn(player));
-                    if let [card] = cards[..] {
+                    if let ([card], false) = (&cards[..], self.guessed_hand(player)) {
+                        let card = *card;
                         self.stack.pop();
                         self.give_aid_card(player, target, card);
                         self.stack.push(Step::VagabondAidExhaust { player, target });
@@ -3794,7 +3830,11 @@ impl GameState {
     /// applica subito, e la rete non impara da scelte obbligate.
     fn ask(&mut self, player: usize, question: Option<Question>) -> Option<Pending> {
         let question = question?;
-        if let [only] = question.answers()[..] {
+        let answers = question.answers();
+        // con altre carte in mano potrebbe avere altre risposte
+        let open = self.guessed_hand(player) && answers[..] != [Action::Pass];
+        if let ([only], false) = (&answers[..], open) {
+            let only = *only;
             let step = self.stack.pop();
             match step {
                 Some(Step::Lizard { player, step }) => self.lizard_apply(player, step, only),
@@ -3808,6 +3848,11 @@ impl GameState {
             return None;
         }
         Some(Pending::Decision { player, question })
+    }
+
+    /// La mano di `player` è un'ipotesi (`table_viewer`)?
+    pub(crate) fn guessed_hand(&self, player: usize) -> bool {
+        self.table_viewer.is_some_and(|viewer| viewer != player)
     }
 
     /// Una carta giocata va dalla mano agli scarti; una carta Dominio invece resta

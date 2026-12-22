@@ -3,11 +3,131 @@
 //! Imboscata ai viandanti, un Dominio preso scoperto).
 
 use crate::cards::CardId;
-use crate::factions::Faction;
+use crate::factions::eyrie::DecreeCard;
+use crate::factions::keepers::RetinueCard;
+use crate::factions::{Faction, FactionState};
 use crate::rng::Rng;
 use crate::state::GameState;
 
+/// Insieme di carte fisiche, un bit per `CardId` (i mazzi di Root ne hanno 54).
+pub(crate) type CardSet = u64;
+
+pub(crate) fn bit(card: CardId) -> CardSet {
+    1 << card
+}
+
+/// Le carte dell'insieme, in ordine crescente.
+pub(crate) fn cards_in(set: CardSet) -> impl Iterator<Item = CardId> {
+    (0..CardSet::BITS as CardId).filter(move |&c| set & bit(c) != 0)
+}
+
+/// Dove sta una carta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Zone {
+    Deck,
+    Hand(usize),
+    /// Le carte di quella mano viste da qualcun altro (`Player::known`), che sono anche in `Hand`.
+    Known(usize),
+    /// Law 8.2.3.
+    Supporters(usize),
+    Discard,
+    /// Law 3.3.3: Domini disponibili vicino alla mappa.
+    Available,
+    Crafted(usize),
+    Dominance(usize),
+    /// Law 7.4.2: colonna del Decreto.
+    Decree(usize),
+    /// Law 10.2.6.
+    LostSouls,
+    /// Law 10.5, 12.5: carte mostrate da Lucertole e Ducato, fuori dalla mano fino alla Sera.
+    Shown(usize),
+    /// Law 15.5.2: colonna del Seguito.
+    Retinue(usize),
+}
+
 impl GameState {
+    /// Passa a `f` ogni carta con la sua zona: `Some` la sostituisce, `None` la toglie.
+    pub(crate) fn map_cards(&mut self, f: &mut impl FnMut(Zone, CardId) -> Option<CardId>) {
+        fn put(card: &mut CardId, new: Option<CardId>) -> bool {
+            new.map(|new| *card = new).is_some()
+        }
+        self.deck.retain_mut(|c| put(c, f(Zone::Deck, *c)));
+        self.discard.retain_mut(|c| put(c, f(Zone::Discard, *c)));
+        self.available_dominance
+            .retain_mut(|c| put(c, f(Zone::Available, *c)));
+        for (p, player) in self.players.iter_mut().enumerate() {
+            player.hand.retain_mut(|c| put(c, f(Zone::Hand(p), *c)));
+            player
+                .known
+                .retain_mut(|(c, _)| put(c, f(Zone::Known(p), *c)));
+            player
+                .crafted
+                .retain_mut(|c| put(c, f(Zone::Crafted(p), *c)));
+            player.dominance = player.dominance.and_then(|c| f(Zone::Dominance(p), c));
+            match &mut player.state {
+                FactionState::Eyrie(e) => {
+                    for (i, column) in e.decree.iter_mut().enumerate() {
+                        column.retain_mut(|c| match c {
+                            DecreeCard::Card(id) => put(id, f(Zone::Decree(i), *id)),
+                            DecreeCard::Vizier => true,
+                        });
+                    }
+                }
+                FactionState::Alliance(a) => a
+                    .supporters
+                    .retain_mut(|c| put(c, f(Zone::Supporters(p), *c))),
+                FactionState::Lizard(l) => {
+                    l.lost_souls.retain_mut(|c| put(c, f(Zone::LostSouls, *c)));
+                    l.revealed.retain_mut(|c| put(c, f(Zone::Shown(p), *c)));
+                }
+                FactionState::Duchy(d) => {
+                    d.revealed.retain_mut(|c| put(c, f(Zone::Shown(p), *c)));
+                }
+                FactionState::Keepers(k) => {
+                    for (i, column) in k.retinue.iter_mut().enumerate() {
+                        column.retain_mut(|c| match c {
+                            RetinueCard::Card(id) => put(id, f(Zone::Retinue(i), *id)),
+                            RetinueCard::Faithful => true,
+                        });
+                    }
+                }
+                FactionState::Board
+                | FactionState::Vagabond(_)
+                | FactionState::Riverfolk(_)
+                | FactionState::Corvid(_)
+                | FactionState::Hundreds(_) => {}
+            }
+        }
+    }
+
+    /// `viewer` ha visto questa carta nella mano di `owner`?
+    pub(crate) fn knows(&self, viewer: usize, owner: usize, card: CardId) -> bool {
+        let known = &self.players[owner].known;
+        known
+            .iter()
+            .any(|&(c, mask)| c == card && mask & (1 << viewer) != 0)
+    }
+
+    /// Le carte che `viewer` non sa dove sono: il mazzo, quelle non note delle mani altrui
+    /// (Law 1.2.1) e i Sostenitori delle Alleanze avversarie (Law 8.2.3, coperti).
+    pub(crate) fn hidden_cards(&self, viewer: usize) -> CardSet {
+        let mut hidden = self.deck.iter().fold(0, |set, &c| set | bit(c));
+        for (p, player) in self.players.iter().enumerate() {
+            if p == viewer {
+                continue;
+            }
+            for &c in &player.hand {
+                if !self.knows(viewer, p, c) {
+                    hidden |= bit(c);
+                }
+            }
+            for &c in self.supporters(p) {
+                hidden |= bit(c);
+            }
+        }
+        hidden
+    }
+
     /// Le carte `cards` in mano a `owner` diventano note ai seggi della maschera `observers`.
     pub(crate) fn reveal(&mut self, owner: usize, cards: &[CardId], observers: u8) {
         let observers = observers & !(1 << owner);
@@ -60,29 +180,15 @@ impl GameState {
         let mut g = self.clone();
         let mut rng = Rng::new(seed);
         let others: Vec<usize> = (0..g.players.len()).filter(|&p| p != viewer).collect();
-        let seen = |g: &GameState, p: usize, card: CardId| {
-            g.players[p]
-                .known
-                .iter()
-                .any(|&(c, mask)| c == card && mask & (1 << viewer) != 0)
-        };
         let hidden_supporters = |g: &GameState, p: usize| g.players[p].faction == Faction::Alliance;
 
-        let mut pool = g.deck.clone();
-        for &p in &others {
-            let hand = &g.players[p].hand;
-            pool.extend(hand.iter().copied().filter(|&c| !seen(&g, p, c)));
-            if hidden_supporters(&g, p) {
-                pool.extend(g.supporters(p).iter().copied());
-            }
-        }
-        pool.sort_unstable();
+        let pool: Vec<CardId> = cards_in(g.hidden_cards(viewer)).collect();
         let mut shuffled = rng.permutation(pool.len()).into_iter().map(|i| pool[i]);
 
         for &p in &others {
             for i in 0..g.players[p].hand.len() {
                 let card = g.players[p].hand[i];
-                if !seen(&g, p, card) {
+                if !g.knows(viewer, p, card) {
                     g.players[p].hand[i] = shuffled.next().unwrap_or(card);
                 }
             }

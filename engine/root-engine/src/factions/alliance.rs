@@ -71,11 +71,15 @@ impl GameState {
     /// Law 8.2.3.I: senza Basi sulla mappa la pila tiene al massimo cinque carte; una carta in
     /// più va negli scarti.
     pub(crate) fn gain_supporter(&mut self, player: usize, card: CardId) {
-        if self.bases_on_map(player) == 0 && self.supporters(player).len() >= SUPPORTER_LIMIT {
+        if self.supporters_full(player) {
             self.discard_card(card);
         } else {
             self.alliance_mut(player).supporters.push(card);
         }
+    }
+
+    pub(crate) fn supporters_full(&self, player: usize) -> bool {
+        self.bases_on_map(player) == 0 && self.supporters(player).len() >= SUPPORTER_LIMIT
     }
 
     pub(crate) fn sympathy_on_map(&self, player: usize) -> usize {
@@ -408,7 +412,8 @@ impl GameState {
     pub(crate) fn outrage_choices(&self, player: usize, clearing: usize) -> Vec<CardId> {
         let cards = self.matching_cards(player, clearing);
         let kind = |id: CardId| self.cards.cards[usize::from(id)].kind_index;
-        if cards.windows(2).all(|w| kind(w[0]) == kind(w[1])) {
+        let same = cards.windows(2).all(|w| kind(w[0]) == kind(w[1]));
+        if same && !self.guessed_hand(player) {
             Vec::new()
         } else {
             cards

@@ -567,3 +567,38 @@ nella Law non ci sono.
 - *Raccolta (15.6.2).* Aggiungere carte o spostarne una, non tutte e due.
 
 **Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.
+
+## D28. Seguire la partita vera con mondi plausibili
+
+22/12/2026 · `T6.2` · assistente a inserimento mossa per mossa approvato da Pietro ("si"), metodo scelto
+da Claude
+
+**Contesto.** Al tavolo chi viene assistito non vede le mani altrui, il mazzo, i Sostenitori e i complotti
+coperti. Il motore invece vuole uno stato completo, e dopo ogni mossa va avanti da solo finché serve una
+decisione: la strada che prende può dipendere da carte che nessuno gli può dire (il difensore ha
+un'imboscata? chi subisce l'Oltraggio ha una carta adatta?).
+
+**Decisione e motivo.** `table.rs` tiene una partita plausibile e ripete ogni evento in tanti mondi che il
+giocatore non distingue: i modi diversi in cui il tavolo può apparire dopo l'evento sono le cose che
+possono essere successe, e la pagina chiede quale. Quando una carta si scopre la si nomina, e la partita
+plausibile si corregge. Le regole restano una sola volta, nel motore.
+- *Scartato: una carta "sconosciuta" nel motore.* Toccherebbe ogni condizione sulle carte delle dieci
+  fazioni, nello stesso codice che serve al training.
+- *Scartato: reinserire la posizione a ogni turno.* È molto più lungo da scrivere al tavolo, e si perde
+  quello che la storia dice (chi ha visto quali carte, che cosa era legale).
+- *Quanti mondi.* Una condizione delle regole guarda quasi sempre una mano o una pila sola, quindi si
+  varia una pila per volta con tutti i tipi di carta e, per ogni seme, tutti i numeri di carte adatte. In
+  più 32 mondi a caso per i casi in cui contano due pile insieme, e 20.000 (circa 0,1 s) solo quando il
+  tavolo dice una cosa che non si trova.
+- *Le rinunce.* Un avversario che non gioca un'imboscata o non usa un'abilità al tavolo non lo dice: il
+  punto dopo la rinuncia è sempre fra quelli proposti.
+- *Strade che sembrano uguali.* Una carta usata in momenti diversi dell'Alba al tavolo si vede allo stesso
+  modo. La pagina le unisce e prende la prima, che non esclude niente di quello che viene dopo.
+
+**Esito.** Prova alla cieca: una partita vera a caso e un tavolo che parte da un altro mazzo e riceve solo
+quello che il giocatore vede. A ogni evento devono coincidere quello che si vede e i tipi delle carte
+nascoste, e quando tocca a chi è assistito anche osservazione, passi in corso e mosse legali, esattamente.
+Tre campioni di partite mai usate prima hanno trovato 4 errori su 420, 2 su 544 e 5 su 650, tutti
+corretti; il quarto, 800 partite intere fra le dieci fazioni, da 2 a 5 giocatori sulle quattro mappe,
+nessuno, e una volta sola è servita la ricerca lunga. Costa circa 1 ms per evento. Si rifà con
+`cargo test --release -- --ignored whole_games`.

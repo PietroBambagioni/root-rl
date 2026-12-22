@@ -8,7 +8,7 @@
 use crate::board::{
     BuildingKind, Piece, RelicKind, TokenKind, BURROW, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS,
 };
-use crate::cards::Item;
+use crate::cards::{CardId, Item};
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::factions::vagabond::{quests, ItemState, Relationship, CHARACTERS, ITEMS, QUEST_CARDS};
 use crate::factions::Faction;
@@ -318,11 +318,16 @@ impl GameState {
                         + EXTRA_PIECES.iter().position(|&(_, q)| q == p)?
                 }
             },
-            Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
+            Action::Card(c) => self.card_action(c),
             Action::Character(c) => CHARACTER + c as usize,
             Action::Item(i, s) => ITEM + i as usize * ItemState::STATES.len() + s.index(),
             Action::Quest(q) => QUEST + usize::from(q),
         })
+    }
+
+    /// Indice del tipo di `card` nello spazio delle azioni.
+    pub(crate) fn card_action(&self, card: CardId) -> usize {
+        CARD + self.kind_of(card)
     }
 
     /// Nome di ogni indice dello spazio delle azioni (`pass`, `button:Craft`, `clearing:3`,
@@ -1009,7 +1014,7 @@ impl GameState {
         (p + n - viewer) % n
     }
 
-    pub(crate) fn kind_of(&self, card: crate::cards::CardId) -> usize {
+    pub(crate) fn kind_of(&self, card: CardId) -> usize {
         self.cards.cards[usize::from(card)].kind_index
     }
 }

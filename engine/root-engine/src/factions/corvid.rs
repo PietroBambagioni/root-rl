@@ -422,7 +422,7 @@ impl GameState {
     }
 
     /// Tipi con un segnalino ancora nella riserva.
-    fn spare_plots(&self, player: usize) -> Vec<Plot> {
+    pub(crate) fn spare_plots(&self, player: usize) -> Vec<Plot> {
         let on_map = |p: Plot| {
             let hidden = self.corvid(player).hidden.iter().flatten();
             hidden.filter(|&&h| h == p).count() + self.all_faceup().filter(|&f| f == p).count()

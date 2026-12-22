@@ -11,6 +11,7 @@ pub mod replay;
 mod rng;
 mod rules;
 mod state;
+mod table;
 #[cfg(test)]
 mod testutil;
 
@@ -31,6 +32,8 @@ pub use map::{Clearing, Forest, Map, Suit};
 pub use replay::{export_replay_samples, visit_replay_decisions, OracleMirror, ReplaySamples};
 pub use rng::Rng;
 pub use rules::effects::BattleMods;
+pub use rules::knowledge::Zone;
 pub use state::{
     Action, Button, Chance, ChanceOutcome, Config, EngineError, GameState, Pending, Question, Step,
 };
+pub use table::{Point, Table};
