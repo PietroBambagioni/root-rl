@@ -1,6 +1,6 @@
 //! Movimento (Law 4.2). La sequenza di domande è in `state.rs` (passi `Move*`).
 
-use crate::board::MAX_CLEARINGS;
+use crate::board::{BURROW, MAX_CLEARINGS};
 use crate::factions::Faction;
 use crate::state::GameState;
 
@@ -22,6 +22,14 @@ impl GameState {
     /// Radure adiacenti (Law 2.2.1), o raggiungibili col Traghetto (Law M.3.5), verso cui il
     /// giocatore può muovere da `from`.
     pub(crate) fn move_destinations(&self, player: usize, from: usize) -> Vec<usize> {
+        // Law 12.2.2: la Tana, adiacente alle radure coi tunnel, è sempre governata dal Ducato
+        if from == BURROW {
+            return self
+                .tunnel_clearings()
+                .into_iter()
+                .filter(|&to| !self.board[to].scorched)
+                .collect();
+        }
         let mut to: Vec<usize> = self
             .adjacent_to(player, from)
             .chain(self.ferry_destinations(from))
@@ -30,7 +38,27 @@ impl GameState {
         to.sort_unstable();
         // un sentiero e un fiume possono unire le stesse due radure
         to.dedup();
+        if self.players[player].faction == Faction::Duchy && self.has_tunnel(from) {
+            to.push(BURROW);
+        }
         to
+    }
+
+    /// Guerrieri del giocatore nella radura, o nella Tana.
+    pub(crate) fn warriors_at(&self, player: usize, node: usize) -> u8 {
+        if node == BURROW {
+            self.duchy(player).burrow
+        } else {
+            self.board[node].warriors[player]
+        }
+    }
+
+    fn warriors_at_mut(&mut self, player: usize, node: usize) -> &mut u8 {
+        if node == BURROW {
+            &mut self.duchy_mut(player).burrow
+        } else {
+            &mut self.board[node].warriors[player]
+        }
     }
 
     /// Law M.3.5: "you may move": chi può nuotare fino a `to` e può anche prendere il Traghetto
@@ -45,8 +73,10 @@ impl GameState {
 
     /// Radure con guerrieri del giocatore da cui esiste almeno un movimento legale.
     pub(crate) fn move_origins(&self, player: usize) -> Vec<usize> {
+        let burrow = (self.players[player].faction == Faction::Duchy).then_some(BURROW);
         (0..self.board.len())
-            .filter(|&c| self.board[c].warriors[player] > 0)
+            .chain(burrow)
+            .filter(|&c| self.warriors_at(player, c) > 0)
             .filter(|&c| !self.move_destinations(player, c).is_empty())
             .collect()
     }
@@ -58,11 +88,14 @@ impl GameState {
     }
 
     pub(crate) fn move_warriors(&mut self, player: usize, from: usize, to: usize, n: u8) {
-        self.board[from].warriors[player] -= n;
-        self.board[to].warriors[player] += n;
+        *self.warriors_at_mut(player, from) -= n;
+        *self.warriors_at_mut(player, to) += n;
+        if to == BURROW {
+            return;
+        }
         // sul Lago le radure costiere non sono mai adiacenti fra loro: se non c'è un sentiero (o
         // un fiume, per chi lo usa) il movimento è col Traghetto
-        if !self.adjacent_to(player, from).any(|c| c == to) {
+        if from != BURROW && !self.adjacent_to(player, from).any(|c| c == to) {
             self.use_ferry(player, to);
         }
         self.check_outrage(player, to);

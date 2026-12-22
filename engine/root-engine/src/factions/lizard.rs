@@ -424,10 +424,6 @@ impl GameState {
         self.place_building(player, BuildingKind::Garden, clearing);
     }
 
-    fn card_suit(&self, card: CardId) -> Suit {
-        self.cards.cards[usize::from(card)].suit
-    }
-
     /// Law 10.5.1: radure del seme governate con uno spazio libero, se c'è un giardino del seme.
     fn garden_clearings(&self, player: usize, suit: Suit) -> Vec<usize> {
         if self.gardens_on_map(suit) >= GARDENS {
@@ -468,7 +464,7 @@ impl GameState {
             .hand
             .iter()
             .copied()
-            .filter(|&c| possible(self.card_suit(c)))
+            .filter(|&c| possible(self.suit_of(c)))
             .collect()
     }
 
@@ -499,7 +495,7 @@ impl GameState {
     }
 
     fn perform_ritual(&mut self, player: usize, ritual: Ritual, card: CardId) {
-        let suit = self.card_suit(card);
+        let suit = self.suit_of(card);
         if ritual == Ritual::Score {
             // Law 10.5.3: la carta mostrata si spende
             self.play_card(player, card);

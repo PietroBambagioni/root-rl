@@ -968,6 +968,14 @@ mod tests {
     }
 
     #[test]
+    fn the_network_sees_the_rivers_when_the_company_plays() {
+        let river = |g: &GameState| g.node_adjacency()[3 * 22 * 22 + 22 + 3];
+        assert_eq!(river(&company()), 1.0);
+        let without = bare_table(&[Faction::Generic, Faction::Generic], 0);
+        assert_eq!(river(&without), 0.0);
+    }
+
+    #[test]
     fn riverboats_make_rivers_paths_until_the_end_of_the_turn() {
         // Law 11.2.7.II: anche per l'adiacenza, ma bisogna governare come sui sentieri
         let mut g = company();

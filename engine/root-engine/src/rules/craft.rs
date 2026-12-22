@@ -101,6 +101,10 @@ impl GameState {
             && total >= cost.len() as u32
     }
 
+    pub(crate) fn suit_of(&self, card: CardId) -> Suit {
+        self.card(card).suit
+    }
+
     fn card(&self, id: CardId) -> &Card {
         &self.cards.cards[usize::from(id)]
     }

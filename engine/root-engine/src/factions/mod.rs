@@ -4,12 +4,14 @@
 use crate::board::{BuildingKind, Piece, TokenKind};
 use crate::state::{Button, GameState, Step};
 use alliance::AllianceState;
+use duchy::{DuchyState, DuchyStep};
 use eyrie::EyrieState;
 use lizard::LizardState;
 use riverfolk::{RiverfolkState, RiverfolkStep};
 use vagabond::VagabondState;
 
 pub(crate) mod alliance;
+pub(crate) mod duchy;
 pub(crate) mod eyrie;
 pub(crate) mod lizard;
 pub(crate) mod marquise;
@@ -26,6 +28,7 @@ pub(crate) enum FactionState {
     Vagabond(VagabondState),
     Lizard(LizardState),
     Riverfolk(RiverfolkState),
+    Duchy(DuchyState),
 }
 
 impl FactionState {
@@ -36,6 +39,7 @@ impl FactionState {
             Faction::Vagabond => FactionState::Vagabond(VagabondState::default()),
             Faction::Lizard => FactionState::Lizard(LizardState::default()),
             Faction::Riverfolk => FactionState::Riverfolk(RiverfolkState::default()),
+            Faction::Duchy => FactionState::Duchy(DuchyState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -76,6 +80,8 @@ pub enum Faction {
     Lizard,
     /// Compagnia del Fiume (Law 11).
     Riverfolk,
+    /// Ducato Sotterraneo (Law 12).
+    Duchy,
 }
 
 impl Faction {
@@ -97,14 +103,20 @@ impl Faction {
             Faction::Alliance => piece == Piece::Token(TokenKind::Sympathy),
             // Law 10.2.1
             Faction::Lizard => piece == Piece::Building(BuildingKind::Garden),
+            // Law 12.2.1
+            Faction::Duchy => matches!(
+                piece,
+                Piece::Building(BuildingKind::Citadel | BuildingKind::Market)
+            ),
             Faction::Vagabond | Faction::Riverfolk => false,
         }
     }
 
-    /// Azioni del Giorno a inizio turno (Marquise: 3, Law 6.5).
+    /// Azioni del Giorno a inizio turno (Marquise: 3, Law 6.5; Ducato: 2, Law 12.5.1).
     pub(crate) fn daylight_actions(self) -> u8 {
         match self {
             Faction::Marquise => 3,
+            Faction::Duchy => 2,
             _ => 0,
         }
     }
@@ -120,6 +132,7 @@ impl Faction {
             // E è il secondo Vagabondo
             Faction::Lizard => Some('F'),
             Faction::Riverfolk => Some('G'),
+            Faction::Duchy => Some('H'),
             Faction::Generic => None,
         }
     }
@@ -133,12 +146,16 @@ impl Faction {
             Faction::Vagabond => 0,
             Faction::Lizard => lizard::WARRIORS,
             Faction::Riverfolk => riverfolk::WARRIORS,
+            Faction::Duchy => duchy::WARRIORS,
         }
     }
 
-    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2).
+    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2, 12.3.3).
     pub(crate) fn starts_in_corner(self) -> bool {
-        matches!(self, Faction::Marquise | Faction::Eyrie | Faction::Lizard)
+        matches!(
+            self,
+            Faction::Marquise | Faction::Eyrie | Faction::Lizard | Faction::Duchy
+        )
     }
 }
 
@@ -169,6 +186,7 @@ impl GameState {
             .map(|(p, other)| match &other.state {
                 FactionState::Alliance(a) if p == player => a.officers,
                 FactionState::Lizard(l) if p == player => l.acolytes,
+                FactionState::Duchy(d) if p == player => d.burrow,
                 FactionState::Riverfolk(r) => r.held(player),
                 _ => 0,
             })
@@ -180,6 +198,7 @@ impl GameState {
         match self.players[player].faction {
             Faction::Lizard => self.lizard_daylight_buttons(player),
             Faction::Riverfolk => self.riverfolk_daylight_buttons(player),
+            Faction::Duchy => self.duchy_daylight_buttons(player),
             _ => Vec::new(),
         }
     }
@@ -190,6 +209,7 @@ impl GameState {
         match self.players[player].faction {
             Faction::Lizard => self.lizard_daylight(player, button),
             Faction::Riverfolk => self.riverfolk_daylight(player, button),
+            Faction::Duchy => self.duchy_daylight(player, button),
             _ => false,
         }
     }
@@ -202,6 +222,10 @@ impl GameState {
                 player,
                 step: RiverfolkStep::Business,
             }),
+            Faction::Duchy => self.stack.push(Step::Duchy {
+                player,
+                step: DuchyStep::Muster,
+            }),
             _ => {}
         }
     }
@@ -211,6 +235,7 @@ impl GameState {
         match self.players[player].faction {
             Faction::Lizard => self.lizard_evening(player),
             Faction::Riverfolk => self.riverfolk_evening(player),
+            Faction::Duchy => self.duchy_evening(player),
             _ => {}
         }
     }
@@ -228,6 +253,7 @@ impl GameState {
             Faction::Alliance => self.alliance_piece_removed(dealer, taker, clearing, piece),
             Faction::Lizard => self.garden_removed(taker),
             Faction::Riverfolk => self.trade_post_removed(taker, clearing),
+            Faction::Duchy => self.duchy_piece_removed(taker, piece),
             _ => {}
         }
     }
@@ -238,14 +264,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{Faction, FactionState};
-    use crate::board::Piece;
+    use crate::board::{Piece, BURROW};
     use crate::cards::CardId;
     use crate::rng::Rng;
-    use crate::state::{Action, GameState, Pending};
+    use crate::state::{Action, GameState, Pending, Question};
     use crate::testutil::new_game_on;
 
     /// Fazioni di espansione già scritte.
-    const EXPANSIONS: [Faction; 2] = [Faction::Lizard, Faction::Riverfolk];
+    const EXPANSIONS: [Faction; 3] = [Faction::Lizard, Faction::Riverfolk, Faction::Duchy];
     const BASE: [Faction; 4] = [
         Faction::Marquise,
         Faction::Eyrie,
@@ -268,6 +294,7 @@ mod tests {
                 }
                 FactionState::Alliance(a) => cards.extend(&a.supporters),
                 FactionState::Lizard(l) => cards.extend(l.lost_souls.iter().chain(&l.revealed)),
+                FactionState::Duchy(d) => cards.extend(&d.revealed),
                 FactionState::Board | FactionState::Vagabond(_) | FactionState::Riverfolk(_) => {}
             }
         }
@@ -283,10 +310,12 @@ mod tests {
             Piece::Building(B::Roost) => 7,
             Piece::Building(B::Base(_)) => 1,
             Piece::Building(B::Garden) => 15,
+            Piece::Building(B::Citadel | B::Market) => 3,
             Piece::Token(T::Keep) => 1,
             Piece::Token(T::Wood) => 8,
             Piece::Token(T::Sympathy) => 10,
             Piece::Token(T::TradePost) => 9,
+            Piece::Token(T::Tunnel) => 3,
         }
     }
 
@@ -326,9 +355,26 @@ mod tests {
                     let actions: Vec<Action> = g.legal_actions();
                     assert!(!actions.is_empty(), "{:?} {:?}", g.pending(), g.stack);
                     if step % 64 == 0 {
-                        // ogni azione ha un indice
+                        // ogni azione ha un indice, e l'indice il suo nome
+                        let names = g.action_names();
                         for &a in &actions {
-                            assert!(g.encode_action(a).is_some(), "{a:?} senza indice");
+                            let name = &names[g.encode_action(a).unwrap()];
+                            match (a, g.pending()) {
+                                (
+                                    Action::Button(i),
+                                    Pending::Decision {
+                                        question: Question::Buttons(b),
+                                        ..
+                                    },
+                                ) => assert_eq!(name, &format!("button:{:?}", b[i])),
+                                (Action::Clearing(BURROW), _) => assert_eq!(name, "burrow"),
+                                (Action::Piece(p), _) => {
+                                    let piece = format!("{p:?}").replace(")", "");
+                                    let kind = piece.rsplit('(').next().unwrap();
+                                    assert!(name.starts_with("piece:") && name.contains(kind));
+                                }
+                                _ => {}
+                            }
                         }
                         // l'osservazione non dipende da quello che chi guarda non sa
                         let viewer = step / 64 % g.players.len();

@@ -276,7 +276,9 @@ impl GameState {
                 let ruled = (0..self.board.len())
                     .filter(|&c| self.ruler(c) == Some(player))
                     .count();
-                self.score(player, ruled as u32);
+                // Law 12.2.2: la Tana è una radura che il Ducato governa sempre
+                let burrow = self.players[player].faction == Faction::Duchy;
+                self.score(player, ruled as u32 + u32::from(burrow));
             }
             Button::StandAndDeliver => {
                 self.turn_state.stood_and_delivered = true;

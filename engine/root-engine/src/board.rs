@@ -12,6 +12,9 @@ pub const MAX_FORESTS: usize = 10;
 /// Nodi del grafo della mappa: le radure, poi le foreste (la foresta i è il nodo
 /// `MAX_CLEARINGS + i`).
 pub const MAX_NODES: usize = MAX_CLEARINGS + MAX_FORESTS;
+/// Law 12.2.2: la Tana del Ducato, nelle domande e nelle risposte dei movimenti. Non è sulla mappa,
+/// quindi non è un nodo del grafo.
+pub const BURROW: usize = MAX_NODES;
 
 /// Tipi di edificio. Si aggiungono con le fazioni.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub enum BuildingKind {
     Base(Suit),
     /// Law 10: giardino del Culto; il seme stampato è sempre quello della sua radura (10.5.1).
     Garden,
+    /// Law 12: cittadelle e mercati del Ducato.
+    Citadel,
+    Market,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +47,8 @@ pub enum TokenKind {
     Sympathy,
     /// Law 11.2.5: stazione commerciale; il seme stampato è quello della sua radura (11.5.6.III).
     TradePost,
+    /// Law 12.2.4: tunnel del Ducato.
+    Tunnel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

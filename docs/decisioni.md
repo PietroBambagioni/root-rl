@@ -461,3 +461,26 @@ Limiti noti: la carta che la Compagnia dà ai Sostenitori con l'Oltraggio era sc
 non la ricordano; le IA ufficiali portate in `root-ai` non comprano servizi.
 
 **Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.
+
+## D24. Ducato Sotterraneo: letture della Law da confermare
+
+22/12/2026 · `T3.10` · proposta di Claude
+
+**Contesto.** Punti del Ducato (Law 12) in cui la Law tace o si presta a più letture.
+
+**Decisione e motivo.**
+- *La Tana (12.2.2).* È una radura, ma fuori dalla mappa («off the map» nel *Learning to Play*): conta
+  per la Pretesa reale, che dà un punto per radura governata, e non per l'Esattore, che toglie un
+  guerriero «dalla mappa».
+- *Prezzo del Fallimento (12.2.3).* Una volta per rimozione, anche se cadono più edifici insieme. Un
+  Favore è una rimozione sola: il motore svuota una radura alla volta (`T4.7`), ma il prezzo si paga
+  alla fine, come vuole la 1.5.4. Senza ministri convinti si scarta comunque la carta a caso.
+- *Scavare (12.5.1.V, 12.2.4).* Si può anche con la Tana vuota, come nel gioco digitale, e si può
+  scavare nella radura da cui si è appena tolto un tunnel.
+- *Ordine del Giorno (12.5).* Far agire un ministro chiude l'Assemblea, convincerne uno chiude il
+  Parlamento: non serve un bottone per passare di fase.
+- *Sindaco (12.5.2.VI).* Può copiare anche uno scudiero o un nobile che ha già agito.
+- *Icone delle cittadelle (12.4).* Uno, due e due guerrieri, che si sommano: sono i valori del gioco
+  digitale.
+
+**Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.

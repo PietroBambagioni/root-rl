@@ -5,7 +5,7 @@
 //! orario, ...), così la stessa rete gioca da ogni seggio. Le informazioni nascoste (le mani degli
 //! altri, l'ordine del mazzo) non entrano nell'osservazione.
 
-use crate::board::{BuildingKind, Piece, TokenKind, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
+use crate::board::{BuildingKind, Piece, TokenKind, BURROW, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::factions::vagabond::{quests, ItemState, Relationship, CHARACTERS, ITEMS, QUEST_CARDS};
@@ -45,17 +45,23 @@ const PIECES: [Piece; 10] = [
 /// Pezzi delle fazioni di espansione, col loro nome. Ogni tipo è di una sola fazione, quindi basta
 /// una colonna per nodo (quanti ce ne sono) invece di una per giocatore; come azioni stanno in
 /// coda allo spazio.
-const EXTRA_PIECES: [(&str, Piece); 2] = [
+const EXTRA_PIECES: [(&str, Piece); 5] = [
     ("Garden", Piece::Building(BuildingKind::Garden)),
     ("TradePost", Piece::Token(TokenKind::TradePost)),
+    ("Citadel", Piece::Building(BuildingKind::Citadel)),
+    ("Market", Piece::Building(BuildingKind::Market)),
+    ("Tunnel", Piece::Token(TokenKind::Tunnel)),
 ];
+/// Azioni delle fazioni di espansione: bottoni, pezzi e la Tana del Ducato (12.2.2).
+const EXTRA_BUTTONS: usize = Button::COUNT - Button::BASE_COUNT;
+const EXTRA_ACTIONS: usize = EXTRA_BUTTONS + EXTRA_PIECES.len() + 1;
 const BUILDINGS: usize = BUILDING_KINDS.len();
 const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 /// Fazioni nell'ordine di `Faction as usize` (il one-hot della fazione).
-const FACTION_KINDS: [Faction; 7] = [
+const FACTION_KINDS: [Faction; 8] = [
     Faction::Marquise,
     Faction::Eyrie,
     Faction::Alliance,
@@ -63,6 +69,7 @@ const FACTION_KINDS: [Faction; 7] = [
     Faction::Generic,
     Faction::Lizard,
     Faction::Riverfolk,
+    Faction::Duchy,
 ];
 const FACTIONS: usize = FACTION_KINDS.len();
 const QUESTIONS: usize = 15;
@@ -170,10 +177,10 @@ pub struct Observation {
 
 impl GameState {
     pub fn action_space_size(&self) -> usize {
-        self.extra_actions() + Button::COUNT - Button::BASE_COUNT + EXTRA_PIECES.len()
+        self.extra_actions() + EXTRA_ACTIONS
     }
 
-    /// Primo indice delle azioni delle fazioni di espansione: bottoni, poi pezzi.
+    /// Primo indice delle azioni delle fazioni di espansione.
     fn extra_actions(&self) -> usize {
         CARD + self.cards.kinds
     }
@@ -207,7 +214,8 @@ impl GameState {
             a[2 * stride + u * n + v] = 1.0;
             a[2 * stride + v * n + u] = 1.0;
         }
-        if self.map.ferry.is_some() {
+        // Law M.3.2 e 11.2.2: i fiumi contano sul Lago e quando gioca la Compagnia
+        if self.map.ferry.is_some() || self.seat_of(Faction::Riverfolk).is_some() {
             for &[u, v] in &self.map.rivers {
                 a[3 * stride + u * n + v] = 1.0;
                 a[3 * stride + v * n + u] = 1.0;
@@ -231,6 +239,7 @@ impl GameState {
                 },
                 _ => return None,
             },
+            Action::Clearing(BURROW) => self.extra_actions() + EXTRA_BUTTONS + EXTRA_PIECES.len(),
             Action::Clearing(c) => CLEARING + c,
             Action::Number(n) if n <= MAX_NUMBER => NUMBER + n as usize,
             Action::Number(_) => return None,
@@ -241,7 +250,8 @@ impl GameState {
             Action::Piece(p) => match PIECES.iter().position(|&q| q == p) {
                 Some(base) => PIECE + base,
                 None => {
-                    self.extra_actions() + Button::COUNT - Button::BASE_COUNT
+                    self.extra_actions()
+                        + EXTRA_BUTTONS
                         + EXTRA_PIECES.iter().position(|&(_, q)| q == p)?
                 }
             },
@@ -291,6 +301,7 @@ impl GameState {
         names.extend(self.card_kind_names().iter().map(|k| format!("card:{k}")));
         names.extend(extra.iter().map(|b| format!("button:{b:?}")));
         names.extend(EXTRA_PIECES.map(|(name, _)| format!("piece:{name}")));
+        names.push("burrow".to_string());
         names
     }
 
@@ -419,6 +430,7 @@ impl GameState {
         names.extend(seats("step_player:1"));
         names.extend(Self::lizard_feature_names(&kinds));
         names.extend(Self::riverfolk_feature_names());
+        names.extend(Self::duchy_feature_names(&kinds));
         names
     }
 
@@ -468,6 +480,7 @@ impl GameState {
             + Self::step_features(k)
             + Self::lizard_features(k)
             + Self::RIVERFOLK_FEATURES
+            + Self::duchy_features(k)
     }
 
     /// Parametri del passo corrente che non stanno sulla plancia (la carta scelta, la colonna del
@@ -706,6 +719,7 @@ impl GameState {
         self.encode_step(&mut f, viewer);
         self.encode_lizard(&mut f);
         self.encode_riverfolk(&mut f, viewer);
+        self.encode_duchy(&mut f);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
@@ -853,9 +867,11 @@ impl GameState {
             Some(Step::Outrage {
                 player, alliance, ..
             }) => [Some(*player), Some(*alliance)],
-            Some(Step::Lizard { player, .. } | Step::Riverfolk { player, .. }) => {
-                [Some(*player), info.and_then(|i| i.other)]
-            }
+            Some(
+                Step::Lizard { player, .. }
+                | Step::Riverfolk { player, .. }
+                | Step::Duchy { player, .. },
+            ) => [Some(*player), info.and_then(|i| i.other)],
             _ => [None, None],
         };
         for p in players {

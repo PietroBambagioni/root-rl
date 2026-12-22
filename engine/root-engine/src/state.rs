@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::board::{BuildingKind, ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
+use crate::factions::duchy::DuchyStep;
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
 use crate::factions::lizard::LizardStep;
@@ -219,11 +220,25 @@ pub enum Button {
     /// Law M.3.5, 11.2.2: attraversare il lago col Traghetto o a nuoto.
     TakeFerry,
     Swim,
+    /// Law 12.5.1.V: scava un tunnel.
+    Dig,
+    /// Law 12.5.3: convinci un ministro.
+    Sway,
+    /// Law 12.5.2: i ministri del Ducato, per farli agire, copiarli, convincerli o perderli.
+    Foremole,
+    Captain,
+    Marshal,
+    Brigadier,
+    Banker,
+    Mayor,
+    DuchessOfMud,
+    BaronOfDirt,
+    EarlOfStone,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 45] = [
+    pub const ALL: [Button; 56] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -269,6 +284,17 @@ impl Button {
         Button::Export,
         Button::TakeFerry,
         Button::Swim,
+        Button::Dig,
+        Button::Sway,
+        Button::Foremole,
+        Button::Captain,
+        Button::Marshal,
+        Button::Brigadier,
+        Button::Banker,
+        Button::Mayor,
+        Button::DuchessOfMud,
+        Button::BaronOfDirt,
+        Button::EarlOfStone,
     ];
     pub const COUNT: usize = Button::ALL.len();
     /// Bottoni delle fazioni base: nello spazio delle azioni gli altri vanno in coda, dopo le
@@ -840,6 +866,11 @@ pub enum Step {
         player: usize,
         step: RiverfolkStep,
     },
+    /// Law 12: Ducato Sotterraneo.
+    Duchy {
+        player: usize,
+        step: DuchyStep,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -870,16 +901,18 @@ impl Step {
         match self {
             Step::Lizard { step, .. } => Some(step.info()),
             Step::Riverfolk { step, .. } => Some(step.info()),
+            Step::Duchy { step, .. } => Some(step.info()),
             _ => None,
         }
     }
 
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = Self::RIVERFOLK + RiverfolkStep::KINDS;
+    pub(crate) const KINDS: usize = Self::DUCHY + DuchyStep::KINDS;
     /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
     /// `step:N` dell'osservazione: si aggiungono solo in coda.
     const LIZARD: usize = 107;
     const RIVERFOLK: usize = Self::LIZARD + LizardStep::KINDS;
+    const DUCHY: usize = Self::RIVERFOLK + RiverfolkStep::KINDS;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -1000,6 +1033,10 @@ impl Step {
             Step::Riverfolk { step, .. } => {
                 let info = step.info();
                 (Self::RIVERFOLK + info.kind, info.focus)
+            }
+            Step::Duchy { step, .. } => {
+                let info = step.info();
+                (Self::DUCHY + info.kind, info.focus)
             }
         }
     }
@@ -1489,6 +1526,9 @@ impl GameState {
             }
             (Some(Step::Riverfolk { player, step }), action) => {
                 self.riverfolk_apply(player, step, action);
+            }
+            (Some(Step::Duchy { player, step }), action) => {
+                self.duchy_apply(player, step, action);
             }
             (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
@@ -2360,7 +2400,7 @@ impl GameState {
                 }
                 Step::MoveCount { player, from, .. } => {
                     // Law 4.2: qualsiasi numero, più di zero, dei propri guerrieri
-                    let max = u32::from(self.board[from].warriors[player]);
+                    let max = u32::from(self.warriors_at(player, from));
                     return Pending::Decision {
                         player,
                         question: Question::Number { min: 1, max },
@@ -2926,6 +2966,10 @@ impl GameState {
                                     left: riverfolk::STARTING_WARRIORS,
                                 },
                             },
+                            Faction::Duchy => Step::Duchy {
+                                player,
+                                step: DuchyStep::Corner,
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -3367,6 +3411,12 @@ impl GameState {
                         return decision;
                     }
                 }
+                Step::Duchy { player, step } => {
+                    let question = self.duchy_question(player, step);
+                    if let Some(decision) = self.ask(player, question) {
+                        return decision;
+                    }
+                }
                 Step::Crossing { player, .. } => {
                     return Pending::Decision {
                         player,
@@ -3532,6 +3582,7 @@ impl GameState {
             match step {
                 Some(Step::Lizard { player, step }) => self.lizard_apply(player, step, only),
                 Some(Step::Riverfolk { player, step }) => self.riverfolk_apply(player, step, only),
+                Some(Step::Duchy { player, step }) => self.duchy_apply(player, step, only),
                 _ => unreachable!("domanda di fazione senza il passo che la chiede"),
             }
             return None;
