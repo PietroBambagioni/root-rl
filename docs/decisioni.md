@@ -603,6 +603,12 @@ corretti; il quarto, 800 partite intere fra le dieci fazioni, da 2 a 5 giocatori
 nessuno, e una volta sola è servita la ricerca lunga. Costa circa 1 ms per evento. Si rifà con
 `cargo test --release -- --ignored whole_games`.
 
+Le partite con le correzioni a mano (D30), più strane di quelle normali, hanno poi trovato altri casi rari, che
+senza correzioni non si erano mai visti: una carta data di nascosto per l'Oltraggio e scoperta subito dopo; molte
+carte scoperte insieme, con una già riconosciuta messa nel posto sbagliato; due copie uguali, di cui un altro ne
+aveva vista una; due Oltraggi di fila senza carte adatte, che trovava solo la ricerca lunga. Corretti, ognuno col
+suo test.
+
 ## D29. Assistente al tavolo: una pagina servita dal Mac, l'Esperto a pezzi di turno
 
 22/12/2026 · `T6.1`, `T6.2` · proposta di Claude approvata da Pietro ("si")
@@ -634,3 +640,37 @@ serve comunque, e da solo basta già per giocare una partita vera.
 Chromium e in WebKit (il motore dell'iPhone), con tutte le fazioni e le mappe: nessun errore.
 
 **Stato.** Aperta finché non c'è una partita vera: finora ha visto solo partite simulate.
+
+## D30. Correggere a mano la partita seguita
+
+22/12/2026 · `T6.2` · correzione di pezzi, punti e carte approvata da Pietro ("si"), metodo scelto da Claude
+
+**Contesto.** Al tavolo si sbaglia: un guerriero in più, un punto non segnato, una carta pescata di troppo.
+L'assistente applica le regole, quindi da quel momento non dice più quello che c'è davvero.
+
+**Decisione e motivo.**
+- *Si mette com'è il tavolo, non la mossa sbagliata.* Punti, guerrieri, edifici, segnalini, pedine, oggetti del
+  Vagabondo, numero di carte in mano e di Sostenitori. Il motore controlla solo che i pezzi bastino e ci stiano.
+- *Una carta in più viene dal mazzo; una in meno ci torna, o è negli scarti.* Sono due errori diversi: chi ha
+  pescato una carta in meno non ha lasciato niente negli scarti, chi ne ha scartata una di troppo sì, e lì la si
+  nomina. Rimettere nel mazzo e ripescare corregge anche una carta della propria mano chiamata col nome sbagliato.
+- *Solo fra una mossa e l'altra.* A metà di una battaglia i passi in corso danno per scontati i pezzi che
+  c'erano, e spostarne uno mandava il motore in errore. La pagina dice di finire la mossa o annullarla.
+- *Vale in ogni situazione ancora possibile* (D28): non si sa se un altro ha rinunciato a qualcosa prima o dopo
+  che il tavolo fosse così. Per il resto è un evento come gli altri: si annulla, si salva, sta in cronaca.
+- *Dopo una correzione la partita sta ferma.* Di solito l'assistente risponde da solo alle domande con una
+  risposta sola; qui avrebbe cominciato la battaglia successiva prima della seconda correzione.
+- *Scartato: poter cambiare tutto.* Decreto, leader, ministri, complotti scoperti, reliquie, carte fabbricate e
+  il nome di una carta negli scarti non si correggono: per quelli si annulla fino all'errore (gli ultimi 50 tocchi
+  sono immediati) e si rifà da lì.
+
+**Limite.** Due strade che sembrano uguali, che la pagina unisce prendendo la prima (D28), dopo una correzione
+possono non esserlo più: con la Tana corretta a 2 prima o dopo il guerriero che arriva da solo all'Alba, i
+guerrieri della Tana poi non tornano e si correggono di nuovo. In 400 partite con 14.132 correzioni è successo
+due volte, sempre così.
+
+**Esito.** La prova alla cieca di D28, con correzioni a caso fra una mossa e l'altra: 750 partite con 19.461
+correzioni (3.152 di una carta persa) e altre 300 senza, fra le dieci fazioni, tutte uguali alla partita vera
+e senza mai la ricerca lunga. Sulla pagina 1.488 tocchi a caso, 163 correzioni comprese, in Chromium e
+WebKit: nessun errore. L'Esperto su posizioni corrette: 129 consigli in 14 partite con 591 correzioni,
+nessun errore, il più lento 1,6 s. Una correzione costa da 1 a 66 ms.

@@ -244,14 +244,14 @@ Scelta (26/11/2026): **macchina a stati esplicita**. Lo stato è solo dati, quin
 ### M6 — Applicazione
 | ID | Task | Fatto quando | Gemini |
 |---|---|---|---|
-| [ ] T6.1 | App desktop (Mac): iPhone come webcam via **Continuity Camera** (senza scrivere un'app iOS nella prima versione) e **aggregatore di micro-decisioni** che esegue in avanti i passi deterministici della policy/ricerca fino al prossimo nodo di caso o risposta avversaria per mostrare un'unica istruzione in italiano (*"Muovi 3 gatti da Volpe-5 a Topo-2"*) | Mostra la mossa consigliata completa su una partita fisica reale (MVP Marchesa vs Aquile su Autunno) | ⚠️ |
-| [ ] T6.2 | Dialogo per eventi e informazioni non visibili dalla plancia: propria mano (se non inquadrata), conteggio carte avversarie ed eventuali carte viste (`known_cards` da `Decifratori`/`Imboscata ai viandanti`/`Oltraggio` — le mani altrui restano ignote anche all'utente, Law 1.2.1), esiti di dadi e pescate (iniettati nei nodi di caso del motore), conferme e undo | Partita fisica completa giocata dall'inizio alla fine con l'assistente | ⚠️ |
+| [~] T6.1 | App desktop (Mac): iPhone come webcam via **Continuity Camera** (senza scrivere un'app iOS nella prima versione) e **aggregatore di micro-decisioni** che esegue in avanti i passi deterministici della policy/ricerca fino al prossimo nodo di caso o risposta avversaria per mostrare un'unica istruzione in italiano (*"Muovi 3 gatti da Volpe-5 a Topo-2"*). ✅ consiglio dell'Esperto (T4.5) in italiano, fino al prossimo dado, carta pescata o risposta altrui (`table/advice.py`), in una pagina web servita dal Mac invece che in un'app (D29, 22/12/2026); ⏳ telecamera dopo `T5.5`, e la prova su una partita fisica | Mostra la mossa consigliata completa su una partita fisica reale (MVP Marchesa vs Aquile su Autunno) | ⚠️ |
+| [~] T6.2 | Dialogo per eventi e informazioni non visibili dalla plancia: propria mano (se non inquadrata), conteggio carte avversarie ed eventuali carte viste (`known_cards` da `Decifratori`/`Imboscata ai viandanti`/`Oltraggio` — le mani altrui restano ignote anche all'utente, Law 1.2.1), esiti di dadi e pescate (iniettati nei nodi di caso del motore), conferme e undo. ✅ tutta la partita si inserisce a mano, con annulla, salvataggio automatico e correzione di pezzi, punti e carte (`uv run python -m table`, D28–D30, 22/12/2026); ⏳ manca la partita fisica | Partita fisica completa giocata dall'inizio alla fine con l'assistente | ⚠️ |
 | [ ] T6.3 | (Opzionale) App iOS nativa collegata al Mac | — | ⚠️ |
 
 **Ordine di lavoro** (decisione del 27/11/2026: prima tutto il motore, poi la prova su una partita fisica):
 1. ✅ **MVP di addestramento (2 giocatori, Marchesa vs Aquile su Autunno + semi casuali)**: M1 → M2 → M3 (`T3.1–T3.5`) → `T4.1–T4.3`.
 2. **Motore completo**: `T3.6` (mappe complete + `Codebreakers`/`known_cards`) → `T3.7–T3.12` (8 fazioni rimanenti, Exiles, Landmarks, Hirelings, ADSET), ognuna con test della Law e replay contro l'oracolo; `T4.4` (4 mappe con adiacenza dinamica, ponte IA ufficiali, 3–5 giocatori) segue man mano.
-3. **Al tavolo**: `T5.1–T5.6` e `T6.1–T6.2` su una partita fisica reale, poi `T4.5` (livelli e IS-MCTS). Il dataset di visione (`T5.2`) può avanzare in parallelo.
+3. **Al tavolo**: `T5.1–T5.6` e `T6.1–T6.2` su una partita fisica reale, poi `T4.5` (livelli e IS-MCTS). Il dataset di visione (`T5.2`) può avanzare in parallelo. Il 22/12/2026 `T6.1–T6.2` sono passati davanti alla visione, con l'inserimento a mano (D29).
 
 ---
 
