@@ -674,3 +674,33 @@ correzioni (3.152 di una carta persa) e altre 300 senza, fra le dieci fazioni, t
 e senza mai la ricerca lunga. Sulla pagina 1.488 tocchi a caso, 163 correzioni comprese, in Chromium e
 WebKit: nessun errore. L'Esperto su posizioni corrette: 129 consigli in 14 partite con 591 correzioni,
 nessun errore, il più lento 1,6 s. Una correzione costa da 1 a 66 ms.
+
+## D31. Una rete sola per dieci fazioni, su tavoli da 4 e da 5 sorteggiati
+
+22/12/2026 · `T4.11` · proposta di Claude approvata da Pietro ("si")
+
+**Contesto.** Il gruppo di Pietro gioca in 4 o in 5 con tutte le fazioni uscite. La rete dell'assistente
+(`t44_v2_h192_4maps_3000it`) ha visto solo le quattro fazioni base in 4: segue ogni tavolo, ma fuori da
+quello i consigli non valgono.
+
+**Decisione e motivo.**
+- *Una rete condivisa, che parte da quella attuale.* I pesi passano per nome (`rl/layout.py`), le voci delle
+  fazioni nuove partono da zero.
+- *Scartate: reti separate.* In `T4.6` hanno perso contro quella condivisa (63,3% contro 74,3%), perché ogni
+  parte vede meno partite. Una rete solo per le sei fazioni nuove, poi, non insegnerebbe alle base a
+  giocarci contro.
+- *Scartato: ripartire da zero.* Butterebbe quello che la rete sa già.
+- *Tavoli.* A ogni partita si sorteggia se si gioca in 4 o in 5, poi uno dei tavoli con la Portata
+  consigliata (Law 5.2): 163 in 4 e 220 in 5. Restano fuori i sei con cinque fazioni che partono da un
+  angolo: vogliono l'Advanced Setup (Law 5), che il motore non ha. Il numero di giocatori non segue il giro
+  delle mappe, altrimenti ogni mappa vedrebbe sempre la stessa quantità.
+- *Avversari.* La rete stessa, le sue versioni precedenti, Greedy e Random. TuberAi siede solo alle fazioni
+  base, perché con le altre muove a caso; il clone BC resta fuori, ha visto solo tavoli base.
+- *Metro.* `best.pt` segue la media contro Greedy ai tavoli misti, l'unico avversario che gioca tutte e dieci
+  le fazioni. Contro TuberAi si misura il tavolo base, per accorgersi se la rete disimpara.
+- *Assistente.* In 4 con le fazioni base resta la rete di prima; quella nuova serve per gli altri tavoli.
+
+**Limite.** Le regole delle sei fazioni nuove non sono mai state confrontate col gioco digitale, e le letture
+D22–D27 sono ancora aperte: se una cambia molto, la rete va riallenata.
+
+**Stato.** Codice pronto; prova corta e allenamento li fa partire Pietro.
