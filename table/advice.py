@@ -7,8 +7,9 @@ scritte come quelle della cronaca.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +18,14 @@ import numpy as np
 from rl.search import NetEvaluator, SearchConfig, staged_choice, staged_matrix, state_key
 from table.session import Session
 
-CHECKPOINT = Path(__file__).resolve().parents[1] / "checkpoints" / "t44_v2_h192_4maps_3000it" / "best.pt"
+CHECKPOINTS = Path(__file__).resolve().parents[1] / "checkpoints"
+# allenata solo in 4 con le fazioni base (T4.4), e a dieci fazioni in 4 e in 5 (T4.11)
+CHECKPOINT = CHECKPOINTS / "t44_v2_h192_4maps_3000it" / "best.pt"
+MIXED_CHECKPOINT = CHECKPOINTS / "t411_ten_factions" / "best.pt"
 # C1 a stadi (D11 in docs/decisioni.md)
 EXPERT = SearchConfig(rollouts=32, top_k=4, level="hard", threads=2, margin=0.02, viewer_policy="net", depth=1,
                       opponent_policy="net", prune_z=2.0)
-# le fazioni su cui la rete è allenata
-TRAINED = {"marquise", "eyrie", "alliance", "vagabond"}
+BASE_TABLE = {"marquise", "eyrie", "alliance", "vagabond"}
 LONGEST_PLAN = 40
 
 
@@ -36,6 +39,7 @@ class Expert:
         self.model, config = load(checkpoint)
         self.model.eval()
         self.net = NetEvaluator(self.model, config.shaping)
+        self.trained = set(config.factions.split(","))
         self.tensors = tensors
 
     def options(self, game: Any) -> list[tuple[int, float]]:
@@ -59,6 +63,15 @@ class Expert:
         best = staged_choice(order, mat, EXPERT)
         options = sorted(zip(map(int, order), shares.tolist()), key=lambda o: (o[0] != best, -o[1]))
         return [(action, min(max(share, 0.0), 1.0)) for action, share in options]
+
+
+_load = lru_cache(maxsize=2)(Expert)
+
+
+def expert_for(factions: Iterable[str], base: Path = CHECKPOINT, mixed: Path = MIXED_CHECKPOINT) -> Expert:
+    """L'Esperto del tavolo (D31): in 4 con le fazioni base la rete allenata solo lì, altrove quella a dieci
+    fazioni, se c'è."""
+    return _load(base if set(factions) == BASE_TABLE or not mixed.exists() else mixed)
 
 
 @dataclass(frozen=True)

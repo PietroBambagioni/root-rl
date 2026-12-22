@@ -10,25 +10,28 @@ import pytest
 
 from rl.search import make_search_policy_fn
 from table import advice
-from table.advice import Expert, my_question, plan
+from table.advice import Expert, expert_for, my_question, plan
 from table.session import Session, Setup
 from test_session import BASE, play
 
 SMALL = replace(advice.EXPERT, rollouts=8, top_k=3, threads=1)
 
 
-@pytest.fixture(scope="module")
-def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def save_network(path: Path, factions: list[str]) -> Path:
     """Una rete piccola e mai allenata: conta solo che le scelte siano le stesse."""
     import torch
 
     from rl.ppo import Config, SelfPlay, make_model
 
     torch.manual_seed(0)
-    cfg = Config(envs=1, hidden=16, factions=",".join(BASE), random_suits=True)
-    path = tmp_path_factory.mktemp("rete") / "net.pt"
+    cfg = Config(envs=1, hidden=16, factions=",".join(factions), random_suits=True)
     torch.save({"model": make_model(SelfPlay(cfg).games[0], cfg).state_dict(), "config": asdict(cfg)}, path)
     return path
+
+
+@pytest.fixture(scope="module")
+def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return save_network(tmp_path_factory.mktemp("rete") / "net.pt", BASE)
 
 
 @pytest.fixture
@@ -93,3 +96,16 @@ def test_no_advice_when_somebody_else_decides(expert: Expert) -> None:
     session = Session(Setup("fall", BASE, 3))
     assert my_question(session) is None  # comincia la Marchesa, e prima ci sono le carte da nominare
     assert list(plan(session, expert)) == []
+
+
+def test_each_table_gets_the_network_trained_for_it(checkpoint: Path, tmp_path: Path) -> None:
+    mixed = tmp_path / "mixed.pt"
+    # finché la rete a dieci fazioni non c'è, consiglia quella di prima
+    assert expert_for(["lizard", "eyrie"], checkpoint, mixed).trained == set(BASE)
+    save_network(mixed, [*BASE, "lizard"])
+    # in quattro con le fazioni base, in qualunque ordine di turno, resta la rete allenata solo lì
+    assert expert_for(BASE[::-1], checkpoint, mixed).trained == set(BASE)
+    for factions in (["lizard", "eyrie"], [*BASE, "lizard"], BASE[:3], BASE[:2]):
+        assert expert_for(factions, checkpoint, mixed).trained == {*BASE, "lizard"}
+    # la rete si legge dal disco una volta sola
+    assert expert_for(BASE, checkpoint, mixed) is expert_for(BASE, checkpoint, mixed)

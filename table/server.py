@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from table.advice import TRAINED, Expert, Move, my_question, plan
+from table.advice import Expert, Move, my_question, plan
 from table.fixes import node_fixes, seat_fixes
 from table.session import Session, Setup
 from table.words import FACTIONS, MAPS, bare, capital
@@ -39,19 +39,19 @@ class Advice:
     lines: list[str] = field(default_factory=list)
     thinking: bool = True
     error: str = ""
+    note: str = ""
 
 
 class Room:
     """Il tavolo aperto. Ogni cambiamento aumenta `version` e sveglia gli schermi in attesa."""
 
-    def __init__(self, folder: Path, load_expert: Callable[[], Expert]) -> None:
+    def __init__(self, folder: Path, expert_for: Callable[[list[str]], Expert]) -> None:
         self.folder = folder
         self.changed = threading.Condition()
         self.version = 0
         self.session: Session | None = None
         self.advice: Advice | None = None
-        self.expert_error = ""
-        threading.Thread(target=self._think, args=(load_expert,), daemon=True).start()
+        threading.Thread(target=self._think, args=(expert_for,), daemon=True).start()
 
     # --- quello che chiede la pagina ------------------------------------------------------------
 
@@ -151,16 +151,8 @@ class Room:
         else:
             self._advise()
 
-    def _think(self, load_expert: Callable[[], Expert]) -> None:
+    def _think(self, expert_for: Callable[[list[str]], Expert]) -> None:
         """Il filo che calcola i consigli: ne segue uno per volta e lo lascia appena non serve più."""
-        try:
-            expert = load_expert()
-        except Exception as error:  # senza rete l'assistente segue lo stesso la partita
-            traceback.print_exc()
-            with self.changed:
-                self.expert_error = str(error)
-                self._tell()
-            return
         done: Advice | None = None
         while True:
             with self.changed:
@@ -169,6 +161,10 @@ class Room:
             assert advice is not None
             error = ""
             try:
+                factions = advice.session.setup.factions
+                expert = expert_for(factions)
+                if not set(factions) <= expert.trained:
+                    advice.note = "La rete non è allenata con tutte queste fazioni: il consiglio è poco affidabile."
                 for move, lines in plan(advice.session, expert):
                     with self.changed:
                         if self.advice is not advice:
@@ -185,14 +181,6 @@ class Room:
                 self._tell()
 
     def _advice_view(self) -> dict[str, Any] | None:
-        if self.session is None:
-            return None
-        factions = self.session.setup.factions
-        note = ""
-        if not set(factions) <= TRAINED:
-            note = "La rete non è allenata con tutte queste fazioni: il consiglio è poco affidabile."
-        if self.expert_error:
-            return {"lines": [], "thinking": False, "error": self.expert_error, "note": note}
         if self.advice is None:
             return None
         lines: dict[int, dict[str, Any]] = {}
@@ -200,7 +188,7 @@ class Room:
             line = lines.setdefault(move.line, {"text": self.advice.lines[move.line], "moves": []})
             line["moves"].append(asdict(move))
         return {"lines": list(lines.values()), "thinking": self.advice.thinking, "error": self.advice.error,
-                "note": note}
+                "note": self.advice.note}
 
 
 class Stale(Exception):

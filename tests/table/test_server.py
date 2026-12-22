@@ -22,6 +22,8 @@ SETUP = {"map": "fall", "factions": BASE, "viewer": 0, "random_suits": False}
 class FakeExpert:
     """Consiglia sempre la prima mossa legale."""
 
+    trained = set(BASE)
+
     def options(self, game: Any) -> list[tuple[int, float]]:
         return [(int(action), 0.5) for action in np.flatnonzero(game.action_mask())[:2]]
 
@@ -57,9 +59,9 @@ class Screen:
         return self.ask("/play", {"at": at, "events": list(events)})[0]
 
 
-def serve(folder: Path, load_expert: Callable[[], Any]) -> tuple[Screen, Callable[[], None]]:
+def serve(folder: Path, expert_for: Callable[[list[str]], Any]) -> tuple[Screen, Callable[[], None]]:
     key = access_key(folder)
-    server = make_server(Room(folder, load_expert), key)
+    server = make_server(Room(folder, expert_for), key)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def close() -> None:
@@ -71,7 +73,7 @@ def serve(folder: Path, load_expert: Callable[[], Any]) -> tuple[Screen, Callabl
 
 @pytest.fixture
 def screen(tmp_path: Path) -> Iterator[Screen]:
-    opened, close = serve(tmp_path, FakeExpert)
+    opened, close = serve(tmp_path, lambda factions: FakeExpert())
     yield opened
     close()
 
@@ -198,7 +200,7 @@ def test_a_closed_game_can_be_resumed(screen: Screen) -> None:
 
 
 def test_the_game_goes_on_without_the_network(tmp_path: Path) -> None:
-    def missing() -> Any:
+    def missing(factions: list[str]) -> Any:
         raise FileNotFoundError("la rete non c'è")
 
     screen, close = serve(tmp_path, missing)
@@ -213,4 +215,22 @@ def test_factions_the_network_never_saw_come_with_a_warning(screen: Screen) -> N
     screen.ask("/new", {"setup": {**SETUP, "factions": ["lizard", "eyrie"], "viewer": 1}})
     for at, card in enumerate(["fox_anvil", "bird_ambush", "mouse_sword"]):
         screen.play({"kind": "card", "card": card}, at=at)
-    assert "poco affidabile" in screen.state(lambda s: s["advice"])["advice"]["note"]
+    assert "poco affidabile" in screen.state(lambda s: s["advice"] and not s["advice"]["thinking"])["advice"]["note"]
+
+
+def test_the_table_chooses_who_gives_the_advice(tmp_path: Path) -> None:
+    asked: list[list[str]] = []
+
+    def expert_for(factions: list[str]) -> Any:
+        asked.append(factions)
+        return FakeExpert()
+
+    screen, close = serve(tmp_path, expert_for)
+    name_my_hand(screen)
+    assert screen.state(lambda s: s["advice"] and not s["advice"]["thinking"])["advice"]["note"] == ""
+    assert screen.ask("/new", {"setup": {**SETUP, "factions": ["lizard", "eyrie"], "viewer": 1}})[0] == 200
+    for at, card in enumerate(["fox_anvil", "bird_ambush", "mouse_sword"]):
+        screen.play({"kind": "card", "card": card}, at=at)
+    screen.state(lambda s: s["advice"] and not s["advice"]["thinking"])
+    assert asked[0] == BASE and asked[-1] == ["lizard", "eyrie"]
+    close()
