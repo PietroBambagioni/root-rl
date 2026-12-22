@@ -12,6 +12,7 @@ import root_rs
 
 from rl.arena import compute_elo, evaluate_pair, run_arena
 from rl.baselines import _action_rank, greedy_bot, random_bot
+from rl.layout import base_layout
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
@@ -35,7 +36,8 @@ def test_greedy_priority_from_action_names_matches_the_old_indices() -> None:
     added = {"button:OpenPath", "button:Codebreakers", "button:Mobilize", "button:Train",
              "button:EndOperations", "button:Move", "button:Organize", "button:Explore", "button:Repair", "button:Strike", "button:Aid", "button:Quest", "button:QuestScore", "button:QuestDraw", "button:Special",
              "piece:Base(Fox)", "piece:Base(Rabbit)", "piece:Base(Mouse)", "piece:Sympathy"}
-    kept = [i for i, n in enumerate(game.action_names) if n not in added and not n.startswith(("forest:", "character:", "item:", "quest:"))]
+    base = set(base_layout()["actions"])  # senza le fazioni di espansione
+    kept = [i for i, n in enumerate(game.action_names) if n in base and n not in added and not n.startswith(("forest:", "character:", "item:", "quest:"))]
     assert len(kept) == len(old) == 119
     expected = np.empty(len(old), dtype=np.int32)
     expected[old] = np.arange(len(old))

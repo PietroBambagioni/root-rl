@@ -395,16 +395,13 @@ impl GameState {
 
     /// Reazioni dell'Alleanza alla rimozione di un suo pezzo: Oltraggio (Law 8.2.6) e Basi
     /// (8.2.4).
-    pub(crate) fn piece_removed(
+    pub(crate) fn alliance_piece_removed(
         &mut self,
         dealer: usize,
         taker: usize,
         clearing: usize,
         piece: Piece,
     ) {
-        if self.players[taker].faction != Faction::Alliance {
-            return;
-        }
         match piece {
             Piece::Token(TokenKind::Sympathy) if dealer != taker => {
                 self.stack.push(Step::Outrage {

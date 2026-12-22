@@ -42,18 +42,23 @@ const PIECES: [Piece; 10] = [
     Piece::Token(TOKEN_KINDS[1]),
     Piece::Token(TOKEN_KINDS[2]),
 ];
+/// Pezzi delle fazioni di espansione, col loro nome. Ogni tipo è di una sola fazione, quindi basta
+/// una colonna per nodo (quanti ce ne sono) invece di una per giocatore; come azioni stanno in
+/// coda allo spazio.
+const EXTRA_PIECES: [(&str, Piece); 1] = [("Garden", Piece::Building(BuildingKind::Garden))];
 const BUILDINGS: usize = BUILDING_KINDS.len();
 const TOKENS: usize = TOKEN_KINDS.len();
 const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 /// Fazioni nell'ordine di `Faction as usize` (il one-hot della fazione).
-const FACTION_KINDS: [Faction; 5] = [
+const FACTION_KINDS: [Faction; 6] = [
     Faction::Marquise,
     Faction::Eyrie,
     Faction::Alliance,
     Faction::Vagabond,
     Faction::Generic,
+    Faction::Lizard,
 ];
 const FACTIONS: usize = FACTION_KINDS.len();
 const QUESTIONS: usize = 15;
@@ -82,10 +87,12 @@ const NODE_PLAYER: usize = 4 + BUILDINGS + TOKENS;
 /// Posizione della pedina del Vagabondo nel blocco di un giocatore.
 const NODE_PAWN: usize = 3;
 
-// Spazio delle azioni: segmenti uno dopo l'altro; le carte per ultime (dipendono dal mazzo).
+// Spazio delle azioni: segmenti uno dopo l'altro, poi le carte (dipendono dal mazzo) e in coda le
+// azioni delle fazioni di espansione (`GameState::extra_actions`): gli indici delle altre non
+// cambiano, quindi partite registrate e campioni di imitazione restano validi.
 const PASS: usize = 0;
 const BUTTON: usize = PASS + 1;
-const CLEARING: usize = BUTTON + Button::COUNT;
+const CLEARING: usize = BUTTON + Button::BASE_COUNT;
 const NUMBER: usize = CLEARING + MAX_NODES;
 const PLAYER: usize = NUMBER + MAX_NUMBER as usize + 1;
 const LEADER: usize = PLAYER + MAX_PLAYERS;
@@ -100,8 +107,10 @@ const CARD: usize = QUEST + QUEST_CARDS;
 /// Primo indice delle azioni "radura" (una per nodo: radure, poi foreste), per i logit per nodo.
 pub const CLEARING_ACTIONS: usize = CLEARING;
 
+/// Colonna che segna le foreste (Law 2.4).
+const NODE_FOREST: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 4;
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
-pub const CLEARING_FEATURES: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 4 + 1;
+pub const CLEARING_FEATURES: usize = NODE_FOREST + 1 + 2 * MAX_PLAYERS + EXTRA_PIECES.len();
 
 /// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
 /// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
@@ -140,6 +149,9 @@ pub fn clearing_feature_names() -> Vec<String> {
         .map(String::from),
     );
     names
+        .extend((0..MAX_PLAYERS).flat_map(|r| [format!("p{r}:buildings"), format!("p{r}:tokens")]));
+    names.extend(EXTRA_PIECES.map(|(name, _)| format!("piece:{name}")));
+    names
 }
 
 /// Osservazione di un giocatore: una riga per radura (per una rete sul grafo della mappa) e un
@@ -154,6 +166,11 @@ pub struct Observation {
 
 impl GameState {
     pub fn action_space_size(&self) -> usize {
+        self.extra_actions() + Button::COUNT - Button::BASE_COUNT + EXTRA_PIECES.len()
+    }
+
+    /// Primo indice delle azioni delle fazioni di espansione: bottoni, poi pezzi.
+    fn extra_actions(&self) -> usize {
         CARD + self.cards.kinds
     }
 
@@ -204,7 +221,10 @@ impl GameState {
         Some(match action {
             Action::Pass => PASS,
             Action::Button(i) => match question {
-                Question::Buttons(b) => BUTTON + *b.get(i)? as usize,
+                Question::Buttons(b) => match *b.get(i)? as usize {
+                    base if base < Button::BASE_COUNT => BUTTON + base,
+                    extra => self.extra_actions() + extra - Button::BASE_COUNT,
+                },
                 _ => return None,
             },
             Action::Clearing(c) => CLEARING + c,
@@ -214,7 +234,13 @@ impl GameState {
             Action::Leader(l) => LEADER + l as usize,
             Action::Column(c) => COLUMN + c as usize,
             Action::Suit(s) => SUIT + s as usize,
-            Action::Piece(p) => PIECE + PIECES.iter().position(|&q| q == p)?,
+            Action::Piece(p) => match PIECES.iter().position(|&q| q == p) {
+                Some(base) => PIECE + base,
+                None => {
+                    self.extra_actions() + Button::COUNT - Button::BASE_COUNT
+                        + EXTRA_PIECES.iter().position(|&(_, q)| q == p)?
+                }
+            },
             Action::Card(c) => CARD + self.cards.cards[usize::from(c)].kind_index,
             Action::Character(c) => CHARACTER + c as usize,
             Action::Item(i, s) => ITEM + i as usize * ItemState::STATES.len() + s.index(),
@@ -227,7 +253,8 @@ impl GameState {
     /// non gli offset, così aggiungere azioni non li rompe.
     pub fn action_names(&self) -> Vec<String> {
         let mut names = vec!["pass".to_string()];
-        names.extend(Button::ALL.iter().map(|b| format!("button:{b:?}")));
+        let (base, extra) = Button::ALL.split_at(Button::BASE_COUNT);
+        names.extend(base.iter().map(|b| format!("button:{b:?}")));
         names.extend((0..MAX_CLEARINGS).map(|c| format!("clearing:{c}")));
         names.extend((0..MAX_NODES - MAX_CLEARINGS).map(|f| format!("forest:{f}")));
         names.extend((0..=MAX_NUMBER).map(|n| format!("number:{n}")));
@@ -258,6 +285,8 @@ impl GameState {
         }
         names.extend((0..QUEST_CARDS).map(|q| format!("quest:{q}")));
         names.extend(self.card_kind_names().iter().map(|k| format!("card:{k}")));
+        names.extend(extra.iter().map(|b| format!("button:{b:?}")));
+        names.extend(EXTRA_PIECES.map(|(name, _)| format!("piece:{name}")));
         names
     }
 
@@ -384,6 +413,7 @@ impl GameState {
         );
         names.extend(seats("step_player:0"));
         names.extend(seats("step_player:1"));
+        names.extend(Self::lizard_feature_names(&kinds));
         names
     }
 
@@ -431,6 +461,7 @@ impl GameState {
             + QUESTIONS
             + 2 * Step::KINDS
             + Self::step_features(k)
+            + Self::lizard_features(k)
     }
 
     /// Parametri del passo corrente che non stanno sulla plancia (la carta scelta, la colonna del
@@ -512,11 +543,23 @@ impl GameState {
             f.push(closed.count() as f32 / 2.0);
             // Law V.6.2: la F della Terra bruciata
             f.push(f32::from(u8::from(state.scorched)));
+            f.skip(1); // la colonna delle foreste
+            for rel in 0..MAX_PLAYERS {
+                if rel >= n {
+                    f.skip(2);
+                    continue;
+                }
+                f.push(state.buildings_of(seat(rel)) as f32);
+                f.push(state.tokens_of(seat(rel)) as f32);
+            }
+            for (_, piece) in EXTRA_PIECES {
+                f.push(state.count_of(piece) as f32);
+            }
         }
-        // Law 2.4: le righe delle foreste, segnate dall'ultima caratteristica
+        // Law 2.4: le righe delle foreste, segnate da `NODE_FOREST`
         for i in 0..self.map.forests.len() {
             let row = (MAX_CLEARINGS + i) * CLEARING_FEATURES;
-            clearings[row + CLEARING_FEATURES - 1] = 1.0;
+            clearings[row + NODE_FOREST] = 1.0;
             for rel in 0..n {
                 if self.pawn_at(seat(rel)) == Some(MAX_CLEARINGS + i) {
                     clearings[row + NODE_HEAD + rel * NODE_PLAYER + NODE_PAWN] = 1.0;
@@ -655,12 +698,15 @@ impl GameState {
         let below = self.stack.iter().rev().skip(1).map(|s| s.kind().0);
         f.counts(Step::KINDS, below);
         self.encode_step(&mut f, viewer);
+        self.encode_lizard(&mut f);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
 
     fn encode_step(&self, f: &mut Features, viewer: usize) {
         let step = self.stack.last();
+        // i passi delle fazioni di espansione dicono da soli che cosa mostrare
+        let info = step.and_then(Step::info);
         let card = match step {
             Some(
                 Step::CraftPay { card, .. }
@@ -668,7 +714,7 @@ impl GameState {
                 | Step::DecreeAddColumn { card, .. }
                 | Step::SpendForDominance { target: card, .. },
             ) => Some(self.kind_of(*card)),
-            _ => None,
+            _ => info.and_then(|i| i.card).map(|c| self.kind_of(c)),
         };
         f.one_hot(self.cards.kinds, card);
         let column = match step {
@@ -680,7 +726,7 @@ impl GameState {
         f.one_hot(COLUMNS, column);
         let suit = match step {
             Some(Step::DecreeTarget { suit, .. }) => Some(*suit as usize),
-            _ => None,
+            _ => info.and_then(|i| i.suit).map(|s| s as usize),
         };
         f.one_hot(SUITS, suit);
         match step {
@@ -711,7 +757,7 @@ impl GameState {
                 | Step::SpendSupporters { left, .. }
                 | Step::MilitaryOperations { left, .. },
             ) => f32::from(*left) / 10.0,
-            _ => 0.0,
+            _ => info.map_or(0.0, |i| f32::from(i.left) / 10.0),
         };
         f.push(left);
         let flag = |b: bool| f32::from(u8::from(b));
@@ -800,6 +846,7 @@ impl GameState {
             Some(Step::Outrage {
                 player, alliance, ..
             }) => [Some(*player), Some(*alliance)],
+            Some(Step::Lizard { player, .. }) => [Some(*player), info.and_then(|i| i.other)],
             _ => [None, None],
         };
         for p in players {
@@ -850,32 +897,36 @@ impl GameState {
         (p + n - viewer) % n
     }
 
-    fn kind_of(&self, card: crate::cards::CardId) -> usize {
+    pub(crate) fn kind_of(&self, card: crate::cards::CardId) -> usize {
         self.cards.cards[usize::from(card)].kind_index
     }
 }
 
 /// Scrive le caratteristiche in ordine.
-struct Features<'a>(&'a mut [f32], usize);
+pub(crate) struct Features<'a>(&'a mut [f32], usize);
 
 impl Features<'_> {
-    fn push(&mut self, v: f32) {
+    pub(crate) fn push(&mut self, v: f32) {
         self.0[self.1] = v;
         self.1 += 1;
     }
 
-    fn skip(&mut self, n: usize) {
+    pub(crate) fn flag(&mut self, on: bool) {
+        self.push(f32::from(u8::from(on)));
+    }
+
+    pub(crate) fn skip(&mut self, n: usize) {
         self.1 += n;
     }
 
-    fn one_hot(&mut self, n: usize, i: Option<usize>) {
+    pub(crate) fn one_hot(&mut self, n: usize, i: Option<usize>) {
         if let Some(i) = i {
             self.0[self.1 + i] = 1.0;
         }
         self.1 += n;
     }
 
-    fn counts(&mut self, n: usize, values: impl Iterator<Item = usize>) {
+    pub(crate) fn counts(&mut self, n: usize, values: impl Iterator<Item = usize>) {
         for v in values {
             self.0[self.1 + v] += 1.0;
         }
@@ -1096,7 +1147,7 @@ mod tests {
         let o = g.observe(0);
         assert_eq!(o.clearings.len(), MAX_NODES * CLEARING_FEATURES);
         let forest = |o: &super::Observation, v: usize| {
-            o.clearings[v * CLEARING_FEATURES + CLEARING_FEATURES - 1]
+            o.clearings[v * CLEARING_FEATURES + super::NODE_FOREST]
         };
         assert_eq!(forest(&o, 0), 0.0);
         assert_eq!(forest(&o, MAX_CLEARINGS), 1.0);
@@ -1240,7 +1291,10 @@ mod tests {
             owner: 2,
             kind: TokenKind::Sympathy,
         });
-        assert_eq!(changed(&h), vec![index("p2:token:Sympathy")]);
+        assert_eq!(
+            changed(&h),
+            vec![index("p2:token:Sympathy"), index("p2:tokens")]
+        );
         let mut h = g.clone();
         h.board[4].scorched = true;
         assert_eq!(changed(&h), vec![index("scorched")]);

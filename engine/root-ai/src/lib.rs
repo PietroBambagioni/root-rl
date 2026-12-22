@@ -70,6 +70,11 @@ impl TuberAi {
             return Some(legal[0]);
         }
 
+        if state.faction(player).is_expansion() {
+            // nessun profilo da portare: mosse legali a caso
+            return Some(legal[self.rng.below(legal.len() as u64) as usize]);
+        }
+
         let step = state.current_step()?;
         let c = self.difficulty.constants();
 
@@ -184,7 +189,7 @@ impl TuberAi {
                 }
                 Faction::Alliance => alliance::choose_daylight_button(state, player, btns, c),
                 Faction::Vagabond => vagabond::choose_daylight_button(state, player, btns, c, rng),
-                Faction::Generic => Action::Button(0),
+                _ => Action::Button(0),
             },
 
             // --- Menu dell'Alba (carte permanenti) ---

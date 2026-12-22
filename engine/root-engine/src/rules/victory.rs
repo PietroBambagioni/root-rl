@@ -152,6 +152,7 @@ impl GameState {
         if p.faction == Faction::Vagabond {
             buttons.extend(self.vagabond_daylight_buttons(player));
         }
+        buttons.extend(self.expansion_daylight_buttons(player));
         if self.tax_collector_usable(player) {
             buttons.push(Button::TaxCollector);
         }

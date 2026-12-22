@@ -17,6 +17,10 @@ impl GameState {
         if self.players[player].faction == Faction::Vagabond {
             return 0;
         }
+        // Law 10.2.1: solo i giardini dal seme uguale all'Emarginato
+        if self.players[player].faction == Faction::Lizard && !self.is_outcast(player, clearing) {
+            return 0;
+        }
         let c = &self.board[clearing];
         (match self.players[player].faction.crafting_piece() {
             Piece::Building(kind) => c

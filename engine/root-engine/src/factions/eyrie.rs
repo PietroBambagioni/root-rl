@@ -136,18 +136,13 @@ impl GameState {
                 .any(|t| t.kind == TokenKind::Keep && t.owner != player)
     }
 
-    /// Radure d'angolo iniziali degli altri giocatori (per ora il Mastio della Marquise).
-    fn starting_corners(&self, player: usize) -> Vec<usize> {
-        (0..self.players.len())
-            .filter(|&p| p != player && self.players[p].faction == Faction::Marquise)
-            .filter_map(|p| self.keep_clearing(p))
-            .collect()
-    }
-
-    /// Law 7.3.2: un angolo che non sia iniziale di un altro e, se possibile, diagonalmente
-    /// opposto a un angolo iniziale.
-    pub(crate) fn eyrie_corner_options(&self, player: usize) -> Vec<usize> {
-        let taken = self.starting_corners(player);
+    /// Law 7.3.2 (e 10.3.2, 12.3.3, 14.3.2, 15.3.3): un angolo che non sia iniziale di un altro e,
+    /// se possibile, diagonalmente opposto a un angolo iniziale.
+    pub(crate) fn corner_options(&self, player: usize) -> Vec<usize> {
+        let taken: Vec<usize> = (0..self.players.len())
+            .filter(|&p| p != player)
+            .filter_map(|p| self.players[p].corner)
+            .collect();
         let free: Vec<usize> = (0..self.board.len())
             .filter(|&c| self.map.clearings[c].corner && !taken.contains(&c))
             .filter(|&c| self.can_place(player, c))
@@ -170,6 +165,7 @@ impl GameState {
 
     /// Law 7.3.2: un posatoio e sei guerrieri.
     pub(crate) fn place_eyrie_start(&mut self, player: usize, clearing: usize) {
+        self.players[player].corner = Some(clearing);
         self.place_building(player, BuildingKind::Roost, clearing);
         self.board[clearing].warriors[player] += STARTING_WARRIORS;
     }

@@ -234,7 +234,7 @@ def check_supported_policy(sd: dict[str, torch.Tensor]) -> None:
 
 def build_viewer(ckpt_path: Path, out_path: Path, n_games: int = 0) -> None:
     ckpt = torch.load(ckpt_path, weights_only=True)
-    sd = ckpt["model"]
+    sd = model_state(ckpt)
     check_supported_policy(sd)
     game = new_game((DATA / "maps" / "fall.json").read_text(), (DATA / "cards" / "base.json").read_text(), 0)
     names = getattr(game, "action_names", None)  # assente nei motori più vecchi di T3.6
@@ -248,7 +248,7 @@ def build_viewer(ckpt_path: Path, out_path: Path, n_games: int = 0) -> None:
             raise SystemExit(f"il motore installato osserva {engine} (feature radura, globali, azioni), il "
                              f"checkpoint vuole {trained}: usa il motore del commit su cui è stato addestrato")
         model = make_policy(game, sd["embed.weight"].shape[0])
-        model.load_state_dict(model_state(ckpt))
+        model.load_state_dict(sd)
         model.eval()
         infos, acts = collect_states(model, [rec for _, rec in games])
         states = {"games": [name for name, _ in games], "list": infos,

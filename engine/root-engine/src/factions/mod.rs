@@ -2,12 +2,15 @@
 //! della fazione; qui solo le proprietà che servono alle regole comuni.
 
 use crate::board::{BuildingKind, Piece, TokenKind};
+use crate::state::{Button, GameState};
 use alliance::AllianceState;
 use eyrie::EyrieState;
+use lizard::LizardState;
 use vagabond::VagabondState;
 
 pub(crate) mod alliance;
 pub(crate) mod eyrie;
+pub(crate) mod lizard;
 pub(crate) mod marquise;
 pub mod vagabond;
 
@@ -19,6 +22,7 @@ pub(crate) enum FactionState {
     Eyrie(EyrieState),
     Alliance(AllianceState),
     Vagabond(VagabondState),
+    Lizard(LizardState),
 }
 
 impl FactionState {
@@ -27,6 +31,7 @@ impl FactionState {
             Faction::Eyrie => FactionState::Eyrie(EyrieState::new()),
             Faction::Alliance => FactionState::Alliance(AllianceState::default()),
             Faction::Vagabond => FactionState::Vagabond(VagabondState::default()),
+            Faction::Lizard => FactionState::Lizard(LizardState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -62,9 +67,17 @@ pub enum Faction {
     /// Solo per i test delle regole comuni: nessun setup né azioni di fazione; le officine
     /// fanno da pezzi di crafting. Non usarla in partite vere.
     Generic,
+    // Le fazioni di espansione stanno dopo Generic: è l'ordine del one-hot nell'osservazione
+    /// Culto delle Lucertole (Law 10).
+    Lizard,
 }
 
 impl Faction {
+    /// Le fazioni fuori dalla scatola base: l'IA ufficiale (`root-ai`) non ha il loro profilo.
+    pub fn is_expansion(self) -> bool {
+        self as usize > Faction::Generic as usize
+    }
+
     /// Law 4.1.1: il pezzo di crafting della fazione (sezione Crafting della sua scheda).
     pub(crate) fn crafting_piece(self) -> Piece {
         match self {
@@ -73,6 +86,8 @@ impl Faction {
             Faction::Eyrie => Piece::Building(BuildingKind::Roost),
             // Law 8.2.1
             Faction::Alliance => Piece::Token(TokenKind::Sympathy),
+            // Law 10.2.1
+            Faction::Lizard => Piece::Building(BuildingKind::Garden),
             // Law 9.2.1: il Vagabondo fabbrica esaurendo martelli, senza pezzi sulla mappa
             Faction::Vagabond => unreachable!("il Vagabondo non ha pezzi di crafting"),
         }
@@ -82,7 +97,7 @@ impl Faction {
     pub(crate) fn daylight_actions(self) -> u8 {
         match self {
             Faction::Marquise => 3,
-            Faction::Eyrie | Faction::Alliance | Faction::Vagabond | Faction::Generic => 0,
+            _ => 0,
         }
     }
 
@@ -94,7 +109,244 @@ impl Faction {
             Faction::Eyrie => Some('B'),
             Faction::Alliance => Some('C'),
             Faction::Vagabond => Some('D'),
+            // E è il secondo Vagabondo
+            Faction::Lizard => Some('F'),
             Faction::Generic => None,
+        }
+    }
+
+    /// Guerrieri della fazione (Law 1.5.1; sezioni Setup).
+    pub(crate) fn warriors(self) -> usize {
+        match self {
+            Faction::Marquise | Faction::Lizard | Faction::Generic => 25,
+            Faction::Eyrie => 20,
+            Faction::Alliance => 10,
+            Faction::Vagabond => 0,
+        }
+    }
+
+    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2).
+    pub(crate) fn starts_in_corner(self) -> bool {
+        matches!(self, Faction::Marquise | Faction::Eyrie | Faction::Lizard)
+    }
+}
+
+/// Agganci delle fazioni di espansione nelle regole comuni.
+impl GameState {
+    /// Seggio di una fazione che può essere in gioco una volta sola.
+    pub(crate) fn seat_of(&self, faction: Faction) -> Option<usize> {
+        self.players.iter().position(|p| p.faction == faction)
+    }
+
+    /// Law 1.5.1, 1.5.3: guerrieri nella riserva, cioè né sulla mappa né sulla plancia.
+    pub(crate) fn warrior_supply(&self, player: usize) -> usize {
+        let on_map: usize = self
+            .board
+            .iter()
+            .map(|c| usize::from(c.warriors[player]))
+            .sum();
+        let on_board = match &self.players[player].state {
+            FactionState::Alliance(a) => usize::from(a.officers),
+            FactionState::Lizard(l) => usize::from(l.acolytes),
+            _ => 0,
+        };
+        self.players[player]
+            .faction
+            .warriors()
+            .saturating_sub(on_map + on_board)
+    }
+
+    pub(crate) fn expansion_daylight_buttons(&self, player: usize) -> Vec<Button> {
+        match self.players[player].faction {
+            Faction::Lizard => self.lizard_daylight_buttons(player),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Prepara l'azione del Giorno di una fazione di espansione; `false` se il bottone è uno di
+    /// quelli comuni a tutti.
+    pub(crate) fn expansion_daylight(&mut self, player: usize, button: Button) -> bool {
+        match self.players[player].faction {
+            Faction::Lizard => self.lizard_daylight(player, button),
+            _ => false,
+        }
+    }
+
+    /// Mette in pila i passi dell'Alba, in ordine inverso.
+    pub(crate) fn expansion_birdsong(&mut self, player: usize) {
+        if self.players[player].faction == Faction::Lizard {
+            self.lizard_birdsong(player);
+        }
+    }
+
+    /// Mette in pila i passi della Sera, in ordine inverso.
+    pub(crate) fn expansion_evening(&mut self, player: usize) {
+        if self.players[player].faction == Faction::Lizard {
+            self.lizard_evening(player);
+        }
+    }
+
+    /// Reazioni alla rimozione di un edificio o segnalino di `taker`. Law 1.5.4: vanno in pila, e
+    /// si risolvono quando tutti i pezzi sono stati tolti.
+    pub(crate) fn piece_removed(
+        &mut self,
+        dealer: usize,
+        taker: usize,
+        clearing: usize,
+        piece: Piece,
+    ) {
+        match self.players[taker].faction {
+            Faction::Alliance => self.alliance_piece_removed(dealer, taker, clearing, piece),
+            Faction::Lizard => self.garden_removed(taker),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{Faction, FactionState};
+    use crate::board::Piece;
+    use crate::cards::CardId;
+    use crate::rng::Rng;
+    use crate::state::{Action, GameState, Pending};
+    use crate::testutil::new_game_on;
+
+    /// Fazioni di espansione già scritte.
+    const EXPANSIONS: [Faction; 1] = [Faction::Lizard];
+    const BASE: [Faction; 4] = [
+        Faction::Marquise,
+        Faction::Eyrie,
+        Faction::Alliance,
+        Faction::Vagabond,
+    ];
+    const MAPS: [&str; 4] = ["fall", "winter", "lake", "mountain"];
+
+    /// Tutte le carte del mazzo, ovunque siano.
+    fn all_cards(g: &GameState) -> Vec<CardId> {
+        let mut cards = [&g.deck[..], &g.discard, &g.available_dominance].concat();
+        for p in &g.players {
+            cards.extend(p.hand.iter().chain(&p.crafted).chain(&p.dominance));
+            match &p.state {
+                FactionState::Eyrie(e) => {
+                    cards.extend(e.decree.iter().flatten().filter_map(|c| match c {
+                        crate::factions::eyrie::DecreeCard::Card(id) => Some(*id),
+                        crate::factions::eyrie::DecreeCard::Vizier => None,
+                    }))
+                }
+                FactionState::Alliance(a) => cards.extend(&a.supporters),
+                FactionState::Lizard(l) => cards.extend(l.lost_souls.iter().chain(&l.revealed)),
+                FactionState::Board | FactionState::Vagabond(_) => {}
+            }
+        }
+        cards.sort_unstable();
+        cards
+    }
+
+    /// Law 1.5.1: i pezzi sono limitati da quelli in scatola.
+    fn limit(piece: Piece) -> usize {
+        use crate::board::{BuildingKind as B, TokenKind as T};
+        match piece {
+            Piece::Building(B::Sawmill | B::Workshop | B::Recruiter) => 6,
+            Piece::Building(B::Roost) => 7,
+            Piece::Building(B::Base(_)) => 1,
+            Piece::Building(B::Garden) => 15,
+            Piece::Token(T::Keep) => 1,
+            Piece::Token(T::Wood) => 8,
+            Piece::Token(T::Sympathy) => 10,
+        }
+    }
+
+    fn check(g: &GameState, cards: &[CardId]) {
+        assert_eq!(all_cards(g), cards, "carte perse o doppie");
+        for (p, player) in g.players.iter().enumerate() {
+            let on_map: usize = g.board.iter().map(|c| usize::from(c.warriors[p])).sum();
+            assert!(
+                on_map <= player.faction.warriors(),
+                "troppi guerrieri a {p}"
+            );
+        }
+        let mut pieces: BTreeMap<String, (Piece, usize)> = BTreeMap::new();
+        for (c, state) in g.board.iter().enumerate() {
+            let used = state.buildings.len() + usize::from(state.ruin);
+            assert!(used <= usize::from(g.map.clearings[c].slots), "radura {c}");
+            let buildings = state.buildings.iter().map(|b| Piece::Building(b.kind));
+            let tokens = state.tokens.iter().map(|t| Piece::Token(t.kind));
+            for piece in buildings.chain(tokens) {
+                pieces.entry(format!("{piece:?}")).or_insert((piece, 0)).1 += 1;
+            }
+        }
+        for (name, (piece, n)) in pieces {
+            assert!(n <= limit(piece), "{n} pezzi {name}");
+        }
+    }
+
+    /// Gioca a caso fino alla fine o a `steps` decisioni; `true` se la partita è finita.
+    fn play(g: &mut GameState, seed: u64, steps: usize) -> bool {
+        let cards: Vec<CardId> = all_cards(g);
+        let mut pick = Rng::new(seed ^ 0x6c1f);
+        for step in 0..steps {
+            match g.pending() {
+                Pending::GameOver { .. } => return true,
+                Pending::Chance(_) => {
+                    let outcome = g.sample_chance().unwrap();
+                    g.resolve_chance(outcome).unwrap();
+                }
+                Pending::Decision { .. } => {
+                    let actions: Vec<Action> = g.legal_actions();
+                    assert!(!actions.is_empty(), "{:?} {:?}", g.pending(), g.stack);
+                    if step % 64 == 0 {
+                        // ogni azione ha un indice
+                        for &a in &actions {
+                            assert!(g.encode_action(a).is_some(), "{a:?} senza indice");
+                        }
+                        // l'osservazione non dipende da quello che chi guarda non sa
+                        let viewer = step / 64 % g.players.len();
+                        let world = g.determinize(viewer, step as u64);
+                        assert_eq!(g.observe(viewer), world.observe(viewer));
+                        check(&world, &cards);
+                    }
+                    let a = actions[pick.below(actions.len() as u64) as usize];
+                    g.apply(a).unwrap();
+                }
+            }
+            check(g, &cards);
+        }
+        false
+    }
+
+    #[test]
+    fn random_games_with_the_expansions_keep_every_piece() {
+        for new in EXPANSIONS {
+            let (mut finished, mut games, mut turns) = (0, 0, 0);
+            for seed in 0..48u64 {
+                let mut rng = Rng::new(seed ^ 0x3a7);
+                // la fazione nuova e altre 1–4 fra tutte, in ordine di turno casuale
+                let mut others: Vec<Faction> = BASE.into_iter().chain(EXPANSIONS).collect();
+                others.retain(|&f| f != new);
+                let order = rng.permutation(others.len());
+                let n = 1 + rng.below(4) as usize;
+                let mut factions: Vec<Faction> =
+                    order.into_iter().take(n).map(|i| others[i]).collect();
+                factions.insert(rng.below(n as u64 + 1) as usize, new);
+                let map = MAPS[seed as usize % 4];
+                let Ok(mut g) = new_game_on(map, &factions, seed) else {
+                    // Law 5: al massimo quattro fazioni negli angoli
+                    let corners = factions.iter().filter(|f| f.starts_in_corner()).count();
+                    assert!(corners > 4, "{factions:?}");
+                    continue;
+                };
+                games += 1;
+                finished += usize::from(play(&mut g, seed, 6_000));
+                turns += g.turn();
+            }
+            eprintln!("{new:?}: finite {finished} su {games}, {turns} giri in tutto");
+            assert!(
+                finished * 3 > games,
+                "{new:?}: finite {finished} partite su {games}"
+            );
         }
     }
 }

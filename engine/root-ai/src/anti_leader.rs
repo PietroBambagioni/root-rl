@@ -92,7 +92,8 @@ pub fn expected_points_per_turn(state: &GameState, player: usize) -> f64 {
                 .sum();
             (unexhausted as f64) / 3.5 + f64::from(royal_claim_bonus())
         }
-        Faction::Generic => 1.0,
+        // Generic e le fazioni di espansione, di cui non c'è il profilo
+        _ => 1.0,
     }
 }
 
@@ -164,7 +165,7 @@ pub fn may_intervene_against_player(state: &GameState, source: usize, target: us
                 .sum();
             unexhausted > 3 && (0.5 * all as f64) > (damaged as f64)
         }
-        Faction::Generic => false,
+        _ => false,
     }
 }
 
@@ -204,7 +205,7 @@ pub fn best_intervention(
             Faction::Eyrie => eval_attack_eyrie_roosts(state, source, target),
             Faction::Alliance => eval_attack_alliance_bases(state, source, target),
             Faction::Vagabond => eval_attack_vagabond(state, source, target),
-            Faction::Generic => None,
+            _ => None,
         };
         if let Some(p) = plan {
             if p.score > f64::from(c.min_value_for_intervention)

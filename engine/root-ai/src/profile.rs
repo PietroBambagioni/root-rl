@@ -213,7 +213,7 @@ pub fn progress_towards_victory(state: &GameState, player: usize) -> i32 {
                 .unwrap_or(0);
             (rel_sum / n) + ((all_items - 4) / 2) + (max_suit_quests - 1)
         }
-        Faction::Generic => 0,
+        _ => 0,
     };
     base + extra
 }

@@ -196,7 +196,7 @@ pub fn eval_stand_and_deliver(state: &GameState, player: usize) -> (Option<usize
         Faction::Eyrie => state.eyrie_draw_count(player),
         Faction::Alliance => state.alliance_draw_count(player),
         Faction::Vagabond => state.vagabond_draw_count(player),
-        Faction::Generic => 1,
+        _ => 1,
     };
     let projected = state.hand(player).len() as i32 + draw_count as i32 + 1;
     let need_bonus = if projected < 5 { 25 } else { 0 };

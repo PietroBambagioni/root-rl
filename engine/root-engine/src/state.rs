@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-use crate::board::{ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
+use crate::board::{BuildingKind, ClearingState, Piece, MAX_CLEARINGS, MAX_FORESTS, MAX_PLAYERS};
 use crate::cards::{CardDb, CardId, Item, ITEM_SUPPLY};
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
+use crate::factions::lizard::LizardStep;
 use crate::factions::vagabond::{self, Character, ItemState, QuestId};
 use crate::factions::{alliance, marquise};
 use crate::factions::{Faction, FactionState};
@@ -92,6 +93,44 @@ pub enum Question {
     Quest(Vec<QuestId>),
 }
 
+impl Question {
+    /// Le risposte possibili, nell'ordine delle opzioni.
+    pub(crate) fn answers(&self) -> Vec<Action> {
+        fn all<T: Copy>(options: &[T], action: fn(T) -> Action) -> Vec<Action> {
+            options.iter().copied().map(action).collect()
+        }
+        fn or_pass(mut actions: Vec<Action>) -> Vec<Action> {
+            actions.push(Action::Pass);
+            actions
+        }
+        let item = |(item, state)| Action::Item(item, state);
+        match self {
+            Question::Buttons(b) => (0..b.len()).map(Action::Button).collect(),
+            Question::Clearing(c) => all(c, Action::Clearing),
+            Question::OptionalClearing(c) => or_pass(all(c, Action::Clearing)),
+            Question::Number { min, max } => (*min..=*max).map(Action::Number).collect(),
+            Question::Player(p) => all(p, Action::Player),
+            Question::OptionalPlayer(p) => or_pass(all(p, Action::Player)),
+            Question::Leader(l) => all(l, Action::Leader),
+            Question::Column(c) => all(c, Action::Column),
+            Question::Suit(s) => all(s, Action::Suit),
+            Question::Piece(p) => all(p, Action::Piece),
+            Question::Card { cards, optional } => {
+                let actions = all(cards, Action::Card);
+                if *optional {
+                    or_pass(actions)
+                } else {
+                    actions
+                }
+            }
+            Question::Character(c) => all(c, Action::Character),
+            Question::Item(items) => all(items, item),
+            Question::OptionalItem(items) => or_pass(all(items, item)),
+            Question::Quest(q) => all(q, Action::Quest),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     EndDaylight,
@@ -153,11 +192,23 @@ pub enum Button {
     QuestDraw,
     /// Law 9.5.9: azione speciale del personaggio del Vagabondo.
     Special,
+    /// Law 10.4.3.I: Crociata delle Lucertole, una battaglia...
+    Crusade,
+    /// ...o un movimento e poi, se si vuole, una battaglia.
+    CrusadeMove,
+    /// Law 10.4.3.II: Conversione di un guerriero.
+    Convert,
+    /// Law 10.4.3.III: Santificazione di un edificio.
+    Sanctify,
+    /// Law 10.5.3: rituale dei punti.
+    Score,
+    /// Law 10.5.4: Sacrificio.
+    Sacrifice,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 30] = [
+    pub const ALL: [Button; 36] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -188,8 +239,17 @@ impl Button {
         Button::QuestScore,
         Button::QuestDraw,
         Button::Special,
+        Button::Crusade,
+        Button::CrusadeMove,
+        Button::Convert,
+        Button::Sanctify,
+        Button::Score,
+        Button::Sacrifice,
     ];
     pub const COUNT: usize = Button::ALL.len();
+    /// Bottoni delle fazioni base: nello spazio delle azioni gli altri vanno in coda, dopo le
+    /// carte (`encoding.rs`).
+    pub const BASE_COUNT: usize = 30;
 }
 
 /// Risposta alla domanda in attesa.
@@ -734,6 +794,15 @@ pub enum Step {
     DiscardSupporters {
         player: usize,
     },
+    /// Scarta una carta a caso della mano, se ce n'è (es. Law 10.2.5: evento casuale).
+    DiscardRandom {
+        player: usize,
+    },
+    /// Law 10: Culto delle Lucertole.
+    Lizard {
+        player: usize,
+        step: LizardStep,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -743,9 +812,35 @@ pub enum Step {
     EndTurn,
 }
 
+/// Quello che chi decide deve vedere di un passo di fazione (`encoding.rs`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StepInfo {
+    /// Indice del passo dentro la sua fazione.
+    pub(crate) kind: usize,
+    /// Radure a cui si riferisce la domanda.
+    pub(crate) focus: [Option<usize>; 2],
+    pub(crate) card: Option<CardId>,
+    pub(crate) suit: Option<Suit>,
+    /// Quanti ne restano (pezzi, carte, azioni).
+    pub(crate) left: u8,
+    /// L'altro giocatore coinvolto.
+    pub(crate) other: Option<usize>,
+}
+
 impl Step {
+    /// Parametri dei passi delle fazioni di espansione.
+    pub(crate) fn info(&self) -> Option<StepInfo> {
+        match self {
+            Step::Lizard { step, .. } => Some(step.info()),
+            _ => None,
+        }
+    }
+
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = 105;
+    pub(crate) const KINDS: usize = Self::LIZARD + LizardStep::KINDS;
+    /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
+    /// `step:N` dell'osservazione: si aggiungono solo in coda.
+    const LIZARD: usize = 106;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -857,6 +952,11 @@ impl Step {
             Step::VagabondInstigateDefender { .. } => (102, [None, None]),
             Step::VagabondOrder { .. } => (103, [None, None]),
             Step::VagabondExplore { .. } => (104, [None, None]),
+            Step::DiscardRandom { .. } => (105, [None, None]),
+            Step::Lizard { step, .. } => {
+                let info = step.info();
+                (Self::LIZARD + info.kind, info.focus)
+            }
         }
     }
 }
@@ -913,6 +1013,8 @@ pub(crate) struct Player {
     pub(crate) items: Vec<Item>,
     /// Law 3.3.1: carta Dominio attivata (nell'area di gioco).
     pub(crate) dominance: Option<CardId>,
+    /// Radura d'angolo iniziale (Law 6.3.2, 7.3.2, 10.3.2...), per chi parte da un angolo.
+    pub(crate) corner: Option<usize>,
     pub(crate) state: FactionState,
 }
 
@@ -962,11 +1064,14 @@ impl Player {
             crafted: Vec::new(),
             items: Vec::new(),
             dominance: None,
+            corner: None,
             state: FactionState::new(faction),
         }
     }
 }
 
+/// Law 3.3.1.II: ogni mappa ha quattro angoli.
+const CORNERS: usize = 4;
 /// Law 5.1.3: carte della mano iniziale.
 const STARTING_HAND: u8 = 3;
 /// Limite di mano a fine Sera (Law 6.6 e le sezioni Sera delle altre fazioni).
@@ -990,6 +1095,10 @@ impl GameState {
             _ => f[..i].contains(&f[i]),
         };
         if (0..n).any(repeated) {
+            return Err(EngineError::InvalidConfig);
+        }
+        // Law 5: con cinque o più fazioni che partono da un angolo serve l'Advanced Setup
+        if f.iter().filter(|f| f.starts_in_corner()).count() > CORNERS {
             return Err(EngineError::InvalidConfig);
         }
         // Law 5.1.3: con due giocatori si tolgono le carte Dominio
@@ -1057,9 +1166,15 @@ impl GameState {
         &self.cards
     }
 
-    /// Law 2.5, con i Signori della Foresta (7.2.2).
+    /// Law 2.5, con i Signori della Foresta (7.2.2) e i Pellegrini (10.2.4).
     pub fn ruler(&self, clearing: usize) -> Option<usize> {
-        self.board[clearing].ruler(self.lords_of_the_forest())
+        let c = &self.board[clearing];
+        // Law 10.2.4: dove c'è un giardino governa il Culto, anche sui Signori della Foresta
+        let garden = c.buildings.iter().find(|b| b.kind == BuildingKind::Garden);
+        match garden {
+            Some(garden) => Some(garden.owner),
+            None => c.ruler(self.lords_of_the_forest()),
+        }
     }
 
     pub fn board(&self) -> &[ClearingState] {
@@ -1123,86 +1238,7 @@ impl GameState {
     /// Opzioni legali della decisione in attesa (vuote se si aspetta un evento casuale).
     pub fn legal_actions(&self) -> Vec<Action> {
         match self.pending() {
-            Pending::Decision {
-                question: Question::Buttons(b),
-                ..
-            } => (0..b.len()).map(Action::Button).collect(),
-            Pending::Decision {
-                question: Question::Clearing(c),
-                ..
-            } => c.iter().copied().map(Action::Clearing).collect(),
-            Pending::Decision {
-                question: Question::OptionalClearing(c),
-                ..
-            } => c
-                .iter()
-                .copied()
-                .map(Action::Clearing)
-                .chain([Action::Pass])
-                .collect(),
-            Pending::Decision {
-                question: Question::Number { min, max },
-                ..
-            } => (*min..=*max).map(Action::Number).collect(),
-            Pending::Decision {
-                question: Question::Player(p),
-                ..
-            } => p.iter().copied().map(Action::Player).collect(),
-            Pending::Decision {
-                question: Question::Leader(l),
-                ..
-            } => l.iter().copied().map(Action::Leader).collect(),
-            Pending::Decision {
-                question: Question::Column(c),
-                ..
-            } => c.iter().copied().map(Action::Column).collect(),
-            Pending::Decision {
-                question: Question::Suit(s),
-                ..
-            } => s.iter().copied().map(Action::Suit).collect(),
-            Pending::Decision {
-                question: Question::Piece(p),
-                ..
-            } => p.iter().copied().map(Action::Piece).collect(),
-            Pending::Decision {
-                question: Question::Card { cards, optional },
-                ..
-            } => {
-                let mut actions: Vec<Action> = cards.iter().copied().map(Action::Card).collect();
-                if *optional {
-                    actions.push(Action::Pass);
-                }
-                actions
-            }
-            Pending::Decision {
-                question: Question::Character(c),
-                ..
-            } => c.iter().copied().map(Action::Character).collect(),
-            Pending::Decision {
-                question: Question::Item(items),
-                ..
-            } => items.iter().map(|&(i, s)| Action::Item(i, s)).collect(),
-            Pending::Decision {
-                question: Question::Quest(q),
-                ..
-            } => q.iter().copied().map(Action::Quest).collect(),
-            Pending::Decision {
-                question: Question::OptionalPlayer(p),
-                ..
-            } => p
-                .iter()
-                .copied()
-                .map(Action::Player)
-                .chain([Action::Pass])
-                .collect(),
-            Pending::Decision {
-                question: Question::OptionalItem(items),
-                ..
-            } => items
-                .iter()
-                .map(|&(i, s)| Action::Item(i, s))
-                .chain([Action::Pass])
-                .collect(),
+            Pending::Decision { question, .. } => question.answers(),
             Pending::Chance(_) | Pending::GameOver { .. } => Vec::new(),
         }
     }
@@ -1226,84 +1262,8 @@ impl GameState {
                     // finita l'azione si torna al menu del Giorno
                     self.stack.push(Step::Daylight);
                 }
-                // Law 9.5.2: il Vagabondo esaurisce una S invece di spendere un'azione
-                if button == Button::Battle && self.players[player].faction == Faction::Vagabond {
-                    self.vagabond_mut(player).exhaust(Item::Sword);
-                } else if matches!(
-                    button,
-                    Button::Battle
-                        | Button::March
-                        | Button::Recruit
-                        | Button::Build
-                        | Button::Overwork
-                ) {
-                    self.turn_state.actions -= 1;
-                    self.turn_state.acted = true;
-                }
-                match button {
-                    Button::EndDaylight => {}
-                    Button::ResolveDecree => self.stack.push(Step::DecreeResolve {
-                        player,
-                        column: DecreeAction::Recruit,
-                        used: [0; 4],
-                        offered: true,
-                    }),
-                    Button::TaxCollector => self.stack.push(Step::TaxCollector { player }),
-                    Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
-                        unreachable!("bottone dell'Alba nel menu del Giorno")
-                    }
-                    Button::Move => self.stack.push(Step::VagabondMove { player }),
-                    Button::Explore => self.explore(player),
-                    Button::Strike => self.stack.push(Step::VagabondStrike { player }),
-                    Button::Aid => self.stack.push(Step::VagabondAid { player }),
-                    Button::Quest => self.stack.push(Step::VagabondQuest { player }),
-                    Button::QuestScore | Button::QuestDraw => {
-                        unreachable!("ricompensa della Missione nel menu del Giorno")
-                    }
-                    Button::Repair => {
-                        self.vagabond_mut(player).exhaust(Item::Hammer);
-                        self.stack.push(Step::VagabondRepair { player });
-                    }
-                    Button::Special => self.special_action(player),
-                    Button::EndOperations | Button::Organize => {
-                        unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
-                    }
-                    Button::ActivateDominance => {
-                        self.stack.push(Step::ActivateDominance { player });
-                    }
-                    Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
-                    Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
-                    Button::Codebreakers => self.stack.push(Step::Codebreakers { player }),
-                    Button::Mobilize => self.stack.push(Step::Mobilize { player }),
-                    Button::Train => self.stack.push(Step::Train { player }),
-                    Button::Craft => {
-                        self.turn_state.crafted = true;
-                        self.stack.push(Step::Craft {
-                            player,
-                            first: true,
-                        });
-                    }
-                    Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
-                    Button::March => {
-                        // il secondo movimento è facoltativo
-                        self.stack.extend([
-                            Step::MoveOrigin {
-                                player,
-                                optional: true,
-                            },
-                            Step::MoveOrigin {
-                                player,
-                                optional: false,
-                            },
-                        ]);
-                    }
-                    Button::Recruit => {
-                        self.turn_state.recruited = true;
-                        self.start_placement(player, marquise::Placement::Warrior);
-                    }
-                    Button::SpendBird => self.stack.push(Step::SpendBird { player }),
-                    Button::Build => self.stack.push(Step::MarquiseBuildClearing { player }),
-                    Button::Overwork => self.stack.push(Step::OverworkCard { player }),
+                if !self.expansion_daylight(player, button) {
+                    self.base_daylight(player, button);
                 }
             }
             (Some(Step::ActivateDominance { player }), Action::Card(card)) => {
@@ -1433,7 +1393,11 @@ impl GameState {
                 self.stack.push(Step::MoveCount { player, from, to });
             }
             (Some(Step::MoveCount { player, from, to }), Action::Number(n)) => {
+                self.crusade_arrives(to);
                 self.move_warriors(player, from, to, n as u8);
+            }
+            (Some(Step::Lizard { player, step }), action) => {
+                self.lizard_apply(player, step, action);
             }
             (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
@@ -1996,6 +1960,86 @@ impl GameState {
         Ok(())
     }
 
+    /// Azione del Giorno comune a tutti o di una fazione base, scelta dal menu.
+    fn base_daylight(&mut self, player: usize, button: Button) {
+        // Law 9.5.2: il Vagabondo esaurisce una S invece di spendere un'azione
+        if button == Button::Battle && self.players[player].faction == Faction::Vagabond {
+            self.vagabond_mut(player).exhaust(Item::Sword);
+        } else if matches!(
+            button,
+            Button::Battle | Button::March | Button::Recruit | Button::Build | Button::Overwork
+        ) {
+            self.turn_state.actions -= 1;
+            self.turn_state.acted = true;
+        }
+        match button {
+            Button::EndDaylight => {}
+            Button::ResolveDecree => self.stack.push(Step::DecreeResolve {
+                player,
+                column: DecreeAction::Recruit,
+                used: [0; 4],
+                offered: true,
+            }),
+            Button::TaxCollector => self.stack.push(Step::TaxCollector { player }),
+            Button::EndBirdsong | Button::RoyalClaim | Button::StandAndDeliver => {
+                unreachable!("bottone dell'Alba nel menu del Giorno")
+            }
+            Button::Move => self.stack.push(Step::VagabondMove { player }),
+            Button::Explore => self.explore(player),
+            Button::Strike => self.stack.push(Step::VagabondStrike { player }),
+            Button::Aid => self.stack.push(Step::VagabondAid { player }),
+            Button::Quest => self.stack.push(Step::VagabondQuest { player }),
+            Button::QuestScore | Button::QuestDraw => {
+                unreachable!("ricompensa della Missione nel menu del Giorno")
+            }
+            Button::Repair => {
+                self.vagabond_mut(player).exhaust(Item::Hammer);
+                self.stack.push(Step::VagabondRepair { player });
+            }
+            Button::Special => self.special_action(player),
+            Button::EndOperations | Button::Organize => {
+                unreachable!("bottone della Sera dell'Alleanza nel menu del Giorno")
+            }
+            Button::ActivateDominance => {
+                self.stack.push(Step::ActivateDominance { player });
+            }
+            Button::TakeDominance => self.stack.push(Step::TakeDominance { player }),
+            Button::OpenPath => self.stack.push(Step::OpenPathFrom { player }),
+            Button::Codebreakers => self.stack.push(Step::Codebreakers { player }),
+            Button::Mobilize => self.stack.push(Step::Mobilize { player }),
+            Button::Train => self.stack.push(Step::Train { player }),
+            Button::Craft => {
+                self.turn_state.crafted = true;
+                self.stack.push(Step::Craft {
+                    player,
+                    first: true,
+                });
+            }
+            Button::Battle => self.stack.push(Step::BattleClearing { attacker: player }),
+            Button::March => {
+                // il secondo movimento è facoltativo
+                self.stack.extend([
+                    Step::MoveOrigin {
+                        player,
+                        optional: true,
+                    },
+                    Step::MoveOrigin {
+                        player,
+                        optional: false,
+                    },
+                ]);
+            }
+            Button::Recruit => {
+                self.turn_state.recruited = true;
+                self.start_placement(player, marquise::Placement::Warrior);
+            }
+            Button::SpendBird => self.stack.push(Step::SpendBird { player }),
+            Button::Build => self.stack.push(Step::MarquiseBuildClearing { player }),
+            Button::Overwork => self.stack.push(Step::OverworkCard { player }),
+            other => unreachable!("{other:?} non è un'azione del Giorno di questa fazione"),
+        }
+    }
+
     /// Estrae l'esito dell'evento casuale in attesa con il RNG della partita.
     pub fn sample_chance(&mut self) -> Result<ChanceOutcome, EngineError> {
         match self.pending() {
@@ -2052,15 +2096,18 @@ impl GameState {
                 self.resolve_roll(attacker, defender, clearing, dice);
             }
             (Chance::RandomCard { cards }, ChanceOutcome::Index(i)) if i < *cards => {
-                let Some(Step::StealCard {
-                    player,
-                    from,
-                    scores,
-                }) = self.stack.pop()
-                else {
-                    unreachable!("carta a caso in attesa senza il passo StealCard");
-                };
-                self.steal_card(player, from, i, scores);
+                match self.stack.pop() {
+                    Some(Step::StealCard {
+                        player,
+                        from,
+                        scores,
+                    }) => self.steal_card(player, from, i, scores),
+                    Some(Step::DiscardRandom { player }) => {
+                        let card = self.players[player].hand.remove(i);
+                        self.discard_card(card);
+                    }
+                    _ => unreachable!("carta a caso in attesa senza il passo che la chiede"),
+                }
             }
             (Chance::SuitMarkers { clearings }, ChanceOutcome::Permutation(perm))
                 if is_permutation(&perm, *clearings) =>
@@ -2782,12 +2829,16 @@ impl GameState {
                                 n: alliance::STARTING_SUPPORTERS,
                             },
                             Faction::Vagabond => Step::VagabondCharacter { player },
+                            Faction::Lizard => Step::Lizard {
+                                player,
+                                step: LizardStep::Corner,
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
                 }
                 Step::EyrieCorner { player } => {
-                    let options = self.eyrie_corner_options(player);
+                    let options = self.corner_options(player);
                     if let [only] = options.as_slice() {
                         self.stack.pop();
                         self.place_eyrie_start(player, *only);
@@ -3199,6 +3250,20 @@ impl GameState {
                         cards: self.players[from].hand.len(),
                     });
                 }
+                Step::DiscardRandom { player } => {
+                    let cards = self.players[player].hand.len();
+                    if cards == 0 {
+                        self.stack.pop();
+                    } else {
+                        return Pending::Chance(Chance::RandomCard { cards });
+                    }
+                }
+                Step::Lizard { player, step } => {
+                    let question = self.lizard_question(player, step);
+                    if let Some(decision) = self.ask(player, question) {
+                        return decision;
+                    }
+                }
                 Step::BetterBurrowBank { player } => {
                     return Pending::Decision {
                         player,
@@ -3214,6 +3279,7 @@ impl GameState {
                         // Law 6.4: un legno per segheria
                         self.start_placement(player, marquise::Placement::Wood);
                     }
+                    self.expansion_birdsong(player);
                     if self.players[player].faction == Faction::Alliance {
                         // Law 8.4: prima le Rivolte, poi Diffondere la Simpatia
                         self.stack.extend([
@@ -3290,6 +3356,7 @@ impl GameState {
                             Step::Draw { player, n },
                         ]);
                     }
+                    self.expansion_evening(player);
                     if self.players[player].faction == Faction::Alliance {
                         // Law 8.6: Operazioni Militari, poi pesca e scarto fino a cinque. La
                         // pesca si conta dopo le operazioni (le Basi possono cambiare)
@@ -3345,6 +3412,21 @@ impl GameState {
                 }
             }
         }
+    }
+
+    /// Decisione di un passo di fazione. Con una sola risposta possibile non si chiede: si
+    /// applica subito, e la rete non impara da scelte obbligate.
+    fn ask(&mut self, player: usize, question: Option<Question>) -> Option<Pending> {
+        let question = question?;
+        if let [only] = question.answers()[..] {
+            let step = self.stack.pop();
+            match step {
+                Some(Step::Lizard { player, step }) => self.lizard_apply(player, step, only),
+                _ => unreachable!("domanda di fazione senza il passo che la chiede"),
+            }
+            return None;
+        }
+        Some(Pending::Decision { player, question })
     }
 
     /// Una carta giocata va dalla mano agli scarti; una carta Dominio invece resta
@@ -3403,8 +3485,17 @@ impl GameState {
         }
     }
 
-    /// Law 3.3.3: una carta Dominio scartata diventa disponibile invece di andare negli scarti.
+    /// Carta spesa o scartata. Law 10.2.6: con il Culto delle Lucertole in gioco va nelle Anime
+    /// Perdute, anche se è un Dominio.
     pub(crate) fn discard_card(&mut self, card: CardId) {
+        match self.seat_of(Faction::Lizard) {
+            Some(cult) => self.lizard_mut(cult).lost_souls.push(card),
+            None => self.put_on_discard_pile(card),
+        }
+    }
+
+    /// Law 3.3.3: una carta Dominio scartata diventa disponibile invece di andare negli scarti.
+    pub(crate) fn put_on_discard_pile(&mut self, card: CardId) {
         if self.cards.cards[usize::from(card)].dominance {
             self.available_dominance.push(card);
         } else {
@@ -3420,7 +3511,7 @@ impl GameState {
 
     /// Law 2.1: gli scarti diventano il mazzo, da mescolare (evento casuale `Shuffle`).
     /// L'ordine prima della permutazione è quello degli scarti, dal più vecchio.
-    fn reshuffle(&mut self) {
+    pub(crate) fn reshuffle(&mut self) {
         self.deck = std::mem::take(&mut self.discard);
         self.stack.push(Step::ShuffleDeck);
     }

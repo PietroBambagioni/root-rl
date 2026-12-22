@@ -22,6 +22,8 @@ pub enum BuildingKind {
     Roost,
     /// Law 8.2: Base dell'Alleanza, una per seme (volpe, coniglio, topo).
     Base(Suit),
+    /// Law 10: giardino del Culto; il seme stampato è sempre quello della sua radura (10.5.1).
+    Garden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +77,14 @@ impl ClearingState {
 
     pub fn tokens_of(&self, player: usize) -> usize {
         self.tokens.iter().filter(|t| t.owner == player).count()
+    }
+
+    /// Quanti pezzi di questo tipo ci sono, di chiunque siano.
+    pub(crate) fn count_of(&self, piece: Piece) -> usize {
+        match piece {
+            Piece::Building(kind) => self.buildings.iter().filter(|b| b.kind == kind).count(),
+            Piece::Token(kind) => self.tokens.iter().filter(|t| t.kind == kind).count(),
+        }
     }
 
     /// Law 2.5: governa chi ha più guerrieri ed edifici, sommati, di ciascun altro giocatore.

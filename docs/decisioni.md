@@ -395,3 +395,44 @@ imitazione salvano indici, che così restano validi. I tipi di passo si numerano
 
 Il grafo resta di 22 nodi: `Policy` v1 fa la media anche sui nodi vuoti, quindi un nodo in più
 cambierebbe le mosse delle reti attuali. La Tana del Ducato avrà un'azione e delle voci globali sue.
+
+## D21. Alleggerire la cartella: cosa è stato tolto e come si ripristina
+
+22/12/2026 · deciso da Pietro ("cancella e comprimi"), eseguito da Claude
+
+**Contesto.** La cartella pesava 50 GB, quasi tutti log grezzi delle partite dell'oracolo.
+
+**Decisione.** Tolti: le build di `engine/target`, il worktree di `T4.10` già unito, gli shard delle due
+distillazioni (`distill_*/shards`, si rigenerano con `rl/distill.py`), i pesi che il motore non carica
+più (`fix_rs_*`, `heads_seed*`, `league_rs_*`, `long_rs_*`, `main_seed*`, `nets_seed*`, `order_rs_*`,
+`pfsp_rs_*`, `ppo_rs_*`, `ppo_seed0`, `t46_*`: provati uno per uno) e i checkpoint `it*.pt` di
+`4f_*`, `gate_*`, `ppo_bc10k_seed0` e `ppo_bc20k_*`. Restano `best`, `latest`, metriche e partite
+registrate; `t44_*`, `t410_*`, `gemini_*` e `levels_t45` sono interi.
+
+I log grezzi non sono persi: ogni cartella `raw_logs` e otto cartelle di `extracted/` sono in archivi
+`.tar.zst`, confrontati byte per byte con gli originali prima di toglierli. Si riaprono con
+`zstd -dc --long=27 X.tar.zst | tar -xf -`.
+
+**Esito.** Da 50 a 7,9 GB.
+
+## D22. Lucertole: letture della Law da confermare
+
+22/12/2026 · `T3.9` · proposta di Claude
+
+**Contesto.** Punti del Culto (Law 10) in cui la Law tace o si presta a più letture.
+
+**Decisione e motivo.**
+- *Bonus di pesca dei giardini (10.6.3).* La Law rimanda alla plancia. Nel gioco digitale il bonus è
+  sul secondo spazio di tutti e tre i semi; nella plancia stampabile della prima edizione è sul
+  secondo per volpe, sul terzo per coniglio, sul quarto per topo. Vale il digitale (`GARDEN_DRAW`).
+- *Anime Perdute vuote o senza carte di un seme (10.4.1).* «If no one suit had the most cards»
+  comprende la pila vuota: l'Emarginato resta e diventa Odiato.
+- *Sostituire (10.4.3.II–III, G.23).* È una rimozione seguita da un piazzamento: contro la Marquise
+  fa scattare gli Ospedali da Campo (6.2.3), togliere un edificio vale un punto (3.2.1), e non si può
+  fare dove non si potrebbe piazzare (Mastio).
+- *Carte mostrate (10.5).* Stanno fuori dalla mano fino alla Sera e tutti le vedono; tornate in mano,
+  gli altri sanno quali sono.
+- *Mazzo vuoto.* Le Anime Perdute non sono scarti (10.2.6): se mazzo e scarti sono vuoti si pesca
+  meno del dovuto.
+
+**Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.

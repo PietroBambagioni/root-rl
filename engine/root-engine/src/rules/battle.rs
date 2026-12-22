@@ -184,6 +184,7 @@ impl GameState {
         let to_attacker = self.remove_warriors(attacker, clearing, defender_hits);
         self.vagabond_removed_in_battle(attacker, defender, to_defender.0);
         self.vagabond_removed_in_battle(defender, attacker, to_attacker.0);
+        self.revenge(defender, to_defender.0);
         if to_attacker.0 > 0 {
             self.warriors_removed(attacker, clearing, to_attacker.0);
         }

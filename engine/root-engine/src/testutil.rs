@@ -6,7 +6,7 @@ use crate::board::{Building, BuildingKind};
 use crate::cards::{CardDb, CardId};
 use crate::factions::Faction;
 use crate::map::Map;
-use crate::state::{Config, GameState, Step};
+use crate::state::{Config, EngineError, GameState, Step};
 
 /// Partita sulla mappa Autunno, mazzo mescolato, in attesa della fine del Giorno del giocatore 0.
 pub(crate) fn game(players: usize) -> GameState {
@@ -31,6 +31,23 @@ pub(crate) fn game_on(name: &str, players: usize) -> GameState {
     let outcome = g.sample_chance().unwrap();
     g.resolve_chance(outcome).unwrap();
     g
+}
+
+/// Partita vera sulla mappa `data/maps/<name>.json`, dal setup; semi casuali con i seed dispari.
+pub(crate) fn new_game_on(
+    name: &str,
+    factions: &[Faction],
+    seed: u64,
+) -> Result<GameState, EngineError> {
+    let path = format!("{}/../../data/maps/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let map = Map::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cards = CardDb::from_json(include_str!("../../../data/cards/base.json")).unwrap();
+    let config = Config {
+        factions: factions.to_vec(),
+        seed,
+        random_suits: seed % 2 == 1,
+    };
+    GameState::new(Arc::new(map), Arc::new(cards), config)
 }
 
 impl GameState {

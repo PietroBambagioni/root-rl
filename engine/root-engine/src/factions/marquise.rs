@@ -54,6 +54,7 @@ impl GameState {
 
     /// Law 6.3.2–6.3.3: Mastio, poi un guerriero in ogni radura tranne l'angolo opposto.
     pub(crate) fn place_keep(&mut self, player: usize, keep: usize) {
+        self.players[player].corner = Some(keep);
         self.board[keep].tokens.push(Token {
             owner: player,
             kind: TokenKind::Keep,
@@ -283,9 +284,7 @@ impl GameState {
             BuildingKind::Sawmill => SAWMILL_VP[space],
             BuildingKind::Workshop => WORKSHOP_VP[space],
             BuildingKind::Recruiter => RECRUITER_VP[space],
-            BuildingKind::Roost | BuildingKind::Base(_) => {
-                unreachable!("la Marquise costruisce solo i suoi edifici")
-            }
+            _ => unreachable!("la Marquise costruisce solo i suoi edifici"),
         };
         // piazzare prima di pagare non cambia le radure governate: l'edificio rafforza solo
         // il governo della radura scelta

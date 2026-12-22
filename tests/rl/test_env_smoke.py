@@ -98,6 +98,16 @@ def test_three_and_four_factions_with_the_vagabond():
         assert finished > 5
 
 
+@pytest.mark.parametrize("faction", ["lizard"])
+def test_expansion_factions_play_through_the_env(faction: str):
+    # T3.9–T3.11: da sole e a un tavolo pieno
+    for factions in (("marquise", faction), (faction, "eyrie", "alliance", "vagabond")):
+        env = RootEnv(factions=factions)
+        api_test(env, num_cycles=500)
+        for seed in range(5):
+            play_random_game(env, seed)
+
+
 def test_adjacency_follows_opened_paths():
     """Law M.4.3: aprire un sentiero della Montagna cambia l'adiacenza che vede l'agente."""
     env = RootEnv(map_name="mountain")
