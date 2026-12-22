@@ -729,8 +729,11 @@ class Voice:
             there = places[node].get(name)
             places[node][name] = Pieces(name, (there.count if there else 0) + count, shape, seat)
 
+        # Law 14.2.2: il motore conta il Signore della Guerra fra i guerrieri, ma al tavolo è un'altra pedina
+        warlords = [(p["state"]["Hundreds"]["warlord"] if "Hundreds" in p["state"] else None) for p in game["players"]]
         for node, clearing in enumerate(game["board"]):
-            for seat, n in enumerate(clearing["warriors"]):
+            for seat, (n, warlord) in enumerate(zip(clearing["warriors"], warlords)):
+                n -= warlord == node
                 if n:
                     put(node, f"guerrieri di {self.seats[seat]}", "warriors", seat, n)
             for shape in ("building", "token"):

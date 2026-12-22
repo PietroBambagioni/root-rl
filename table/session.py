@@ -27,6 +27,8 @@ GUESS_SEED = 1
 SNAPSHOTS = 50
 SUIT_MARKERS = ("fox", "rabbit", "mouse")  # Law A.1: quattro segnalini per seme, in quest'ordine
 RELIC_MARKERS = ("Figure", "Tablet", "Jewelry")  # Law 15.3.1: quattro reliquie per tipo
+# Law 5: partono da un angolo; con più di quattro serve l'Advanced Setup, che il motore non ha
+CORNER_FACTIONS = ("marquise", "eyrie", "lizard", "duchy", "hundreds", "keepers")
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,8 @@ class Setup:
             raise ValueError(f"fazioni sconosciute: {unknown}")
         if not 0 <= self.viewer < len(self.factions):
             raise ValueError(f"posto {self.viewer} fuori dai {len(self.factions)} giocatori")
+        if sum(f in CORNER_FACTIONS for f in self.factions) > 4:
+            raise ValueError("cinque fazioni che partono da un angolo vogliono l'Advanced Setup, che qui non c'è")
 
     def table(self) -> root_rs.Table:
         game = root_rs.Game(
@@ -89,6 +93,7 @@ class Snapshot:
     points: list[dict[str, Any]]
     groups: list[list[int]]
     lines: list[Line]
+    before: dict[str, Any] | None
 
 
 class Session:
@@ -114,9 +119,11 @@ class Session:
         self.snapshots: deque[Snapshot] = deque(maxlen=SNAPSHOTS)
         self._look(None)
 
-    def _look(self, before: dict[str, Any] | None, more: bool = False) -> None:
+    def _look(
+        self, before: dict[str, Any] | None, more: bool = False, corrected: dict[str, Any] | None = None
+    ) -> None:
         """Dove può essere la partita adesso; `before` è com'era il tavolo prima dell'evento, `more` fa
-        cercare più a fondo."""
+        cercare più a fondo, `corrected` è com'era prima di una correzione a mano."""
         while True:
             if more:
                 self.table.explore_more()
@@ -124,9 +131,10 @@ class Session:
             self.points: list[dict[str, Any]] = [
                 {**p, "index": i} for i, p in enumerate(json.loads(self.table.view())) if not self._only_silence(p)
             ]
-            self._explain(before)
+            self._explain(before, corrected)
             only = self.points[0]
-            if len(self.points) > 1 or only["unknown"] or len(only["answers"]) != 1:
+            # dopo una correzione si sta fermi: può servirne un'altra, e a metà di una mossa non si può
+            if corrected or len(self.points) > 1 or only["unknown"] or len(only["answers"]) != 1:
                 break
             # quello che può essere successo in un modo solo non si chiede
             before = only["game"]
@@ -166,14 +174,17 @@ class Session:
         """Un evento del tavolo. Se non può essere successo la partita resta com'era."""
         # un evento cambia solo l'ultima riga della cronaca, o ne aggiunge
         last = [Line(ln.seat, ln.text, list(ln.steps), list(ln.changes)) for ln in self.lines[-1:]]
-        before = Snapshot(self.table.clone(), self.points, self.groups, self.lines[:-1] + last)
+        before = Snapshot(self.table.clone(), self.points, self.groups, self.lines[:-1] + last, self.before)
         try:
-            chosen = self.points[self.groups[int(event.get("point", 0))][0]]
-            if self.lines:
-                self.lines[-1].changes += chosen["changes"]  # adesso si sa che è andata così
-            self._apply(event)
-            self._look(chosen["game"], more=bool(event.get("more")))
-        except Exception:
+            if event["kind"] == "correct":
+                self._correct(event)
+            else:
+                chosen = self.points[self.groups[int(event.get("point", 0))][0]]
+                if self.lines:
+                    self.lines[-1].changes += chosen["changes"]  # adesso si sa che è andata così
+                self._apply(event)
+                self._look(chosen["game"], more=bool(event.get("more")))
+        except BaseException:  # anche un panico del motore, che non è una `Exception`
             self._go_back_to(before)
             raise
         self.events.append(event)
@@ -185,19 +196,24 @@ class Session:
         fork = Session.__new__(Session)
         fork.setup, fork.path, fork.voice, fork.names = self.setup, None, self.voice, self.names
         fork.table, fork.points, fork.groups = self.table.clone(), self.points, self.groups
+        fork.before = self.before
         fork.events, fork.lines, fork.snapshots = [], [], deque(maxlen=0)
         return fork
 
     def _go_back_to(self, before: Snapshot) -> None:
         self.table, self.points, self.groups, self.lines = before.table, before.points, before.groups, before.lines
+        self.before = before.before
 
-    def _explain(self, before: dict[str, Any] | None) -> None:
+    def _explain(self, before: dict[str, Any] | None, corrected: dict[str, Any] | None) -> None:
         """Quello che è cambiato in ogni caso va in cronaca; il resto distingue i punti fra loro."""
+        self.before = before
         for point in self.points:
             point["changes"] = self.voice.changes(before, point["game"]) if before else []
         common = [c for c in self.points[0]["changes"] if all(c in p["changes"] for p in self.points)]
         for point in self.points:
             point["changes"] = [c for c in point["changes"] if c not in common]
+        if corrected:
+            common = self.voice.changes(corrected, self.points[0]["game"])
         if self.lines:
             line = self.lines[-1]
             line.changes += [c for c in common if c != line.text]
@@ -253,6 +269,18 @@ class Session:
             self._chance(group[0], event["value"])
         else:
             raise ValueError(f"evento sconosciuto: {kind!r}")
+
+    def _correct(self, event: dict[str, Any]) -> None:
+        """Al tavolo c'è qualcosa di diverso: vale in ogni situazione possibile, che resta da scegliere."""
+        seat, shown = int(event["seat"]), self.points[0]["game"]
+        if not self.table.can_correct():
+            raise ValueError("c'è una mossa a metà: finiscila o annullala, poi correggi")
+        try:
+            self.table.correct(seat, json.dumps(event["change"]))
+        except ValueError:
+            raise ValueError("così non può essere: pezzi o carte non bastano, o non ci stanno") from None
+        self.lines.append(Line(seat, "Correzione a mano"))
+        self._look(self.before, more=bool(event.get("more")), corrected=shown)
 
     def _act(self, point: int, answer: int) -> None:
         p = self.points[point]
@@ -346,6 +374,7 @@ class Session:
             ],
             "events": len(self.events),
             "searched": bool(self.events and self.events[-1].get("more")),
+            "correctable": self.table.can_correct(),
             "over": "GameOver" in self.points[0]["pending"],
         }
 

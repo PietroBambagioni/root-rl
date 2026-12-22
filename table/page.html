@@ -57,6 +57,7 @@ button.quiet { background: none; border-color: transparent; color: var(--muted);
 main { display: flex; flex-direction: column; gap: 12px; padding: 12px 12px 88px; max-width: 1500px; margin: 0 auto; }
 .side, .field { display: contents; }
 #advice { order: 1; } #question { order: 2; } #map { order: 3; } #hand { order: 4; } #log { order: 5; } #boards { order: 6; }
+.fixing #map { order: 1; }  /* si tocca una radura, e sotto si corregge */
 section { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
 section:empty { display: none; }
 @media (min-width: 960px) {
@@ -79,6 +80,8 @@ section:empty { display: none; }
 .seat i { position: absolute; left: 0; bottom: 0; height: 5px; background: var(--c); }
 .seat[aria-current] { background: var(--c); color: var(--on); }
 .seat[aria-current] i { background: var(--on); }
+.seat[aria-pressed] { cursor: pointer; }
+.seat[aria-pressed=true] { outline: 3px solid var(--pick); outline-offset: -3px; }
 
 .who { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .who::before { content: ""; width: 14px; height: 14px; border-radius: 4px; background: var(--c, var(--muted)); }
@@ -99,6 +102,14 @@ section:empty { display: none; }
 button.card:active small { color: inherit; }
 .hand { display: flex; flex-wrap: wrap; gap: 6px; }
 .hand .card { width: auto; padding: 6px 10px; border: 1px solid var(--line); border-left: 7px solid var(--c); border-radius: 10px; background: var(--raised); }
+
+.fix { display: grid; grid-template-columns: minmax(0, 1fr) 44px 32px 44px; gap: 8px; align-items: center; padding: 6px 0 6px 10px; border-left: 5px solid var(--c); }
+.fix + .fix { margin-top: 4px; }
+.fix b { text-align: center; font-variant-numeric: tabular-nums; }
+.fix button { text-align: center; padding: 0; font-size: 20px; }
+.fix.words { display: flex; }
+.fix.words span { flex: 1; }
+.fix.words button { padding: 0 12px; font-size: 16px; }
 
 .head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .move { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 12px; align-items: center; }
@@ -147,7 +158,7 @@ svg { display: block; width: 100%; height: auto; font-weight: 600; }
 .setup section { display: grid; gap: 10px; }
 .segments { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .segments button { text-align: center; padding-inline: 4px; }
-[aria-pressed=true] { border: 2px solid var(--pick); font-weight: 600; }
+button[aria-pressed=true] { border: 2px solid var(--pick); font-weight: 600; }
 .place { display: grid; grid-template-columns: 14px minmax(0, 1fr) 92px 44px; gap: 8px; align-items: center; }
 .place button { text-align: center; padding-inline: 4px; }
 .place select {
@@ -179,6 +190,8 @@ let state = null;   // l'ultima risposta di /state
 let setup = null;   // l'ultima risposta di /start
 let draft = { map: "fall", factions: ["marquise", "eyrie", "alliance", "vagabond"], viewer: 0, random_suits: false };
 let ui = untouched();
+let fixing = null;  // correzione a mano: null, {} o la radura {node} o il giocatore {seat} scelto
+let fixes = null;   // l'ultima risposta di /fixes per quello scelto
 let sending = false;
 const opened = new Set(); // i <details> aperti restano aperti quando la pagina si ridisegna
 
@@ -202,6 +215,11 @@ const h = (tag, props = {}, ...children) => make(document.createElement(tag), pr
 const s = (tag, props = {}, ...children) => make(document.createElementNS("http://www.w3.org/2000/svg", tag), props, children);
 
 const button = (label, onclick, props = {}) => h("button", { type: "button", onclick, ...props }, label);
+/** Per toccare anche quello che non è un pulsante. */
+const tappable = act => ({
+  role: "button", onclick: act,
+  onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } },
+});
 const percent = share => `${Math.round(share * 100)}%`;
 
 function details(id, summary, ...children) {
@@ -224,22 +242,25 @@ function render() {
       h("div", { class: "field" }, ["map", "boards"].map(id => h("section", { id }))),
     );
   }
-  $("seats").replaceChildren(...table.seats.map((seat, i) => seatView(seat, i === table.viewer)));
-  $("advice").replaceChildren(...adviceView(state.advice));
+  $("main").classList.toggle("fixing", correcting());
+  $("seats").replaceChildren(...table.seats.map((seat, i) => seatView(seat, i, i === table.viewer)));
+  $("advice").replaceChildren(...(correcting() ? [] : adviceView(state.advice)));
   $("question").replaceChildren(...questionView(table));
   $("map").replaceChildren(...mapView(table));
   $("hand").replaceChildren(...handView(table));
   $("log").replaceChildren(...logView(table));
   $("boards").replaceChildren(...boardsView(table));
   $("bar").replaceChildren(
-    button("Annulla l'ultima mossa", () => post("/undo", { at: table.events }), { disabled: table.events === 0 }),
+    button("Annulla", () => post("/undo", { at: table.events }), { disabled: table.events === 0, "aria-label": "Annulla l'ultima mossa" }),
+    button(fixing ? "Ho finito" : "Correggi", () => fix(fixing ? null : {}), { class: fixing && "primary" }),
     button("Altre partite", () => post("/close")),
   );
 }
 
-function seatView(seat, mine) {
+function seatView(seat, i, mine) {
   const dominance = seat.facts["Dominio"];
-  return h("li", { class: "seat", "data-faction": seat.faction, "aria-current": seat.current && "true" },
+  const pick = correcting() && { ...tappable(() => fix({ seat: i })), tabindex: 0, "aria-pressed": String(fixing.seat === i) };
+  return h("li", { class: "seat", "data-faction": seat.faction, "aria-current": seat.current && "true", ...pick },
     h("b", { class: dominance && "dominance" }, dominance ? "Dom." : seat.vp),
     mine && h("em", {}, "tu"),
     h("span", {}, seat.name),
@@ -294,12 +315,65 @@ function situations(table) {
 
 function questionView(table) {
   const last = table.lines.at(-1);
+  if (correcting()) return fixingView(table);
   return [
     last && h("p", { class: "last", "data-faction": table.seats[last.seat]?.faction }, last.text),
     ...situations(table).map(([key, places]) => situationView(table, key, places)),
     table.events > 0 && !table.over && h("div", { class: "situation" }, table.searched
-      ? h("p", { class: "small" }, "Ho già cercato a fondo. Se quello che è successo non c'è, qualcosa prima è andato diversamente: annulla fino a lì.")
+      ? h("p", { class: "small" }, "Ho già cercato a fondo. Se quello che è successo non c'è, qualcosa prima è andato diversamente: annulla fino a lì, oppure tocca Correggi e metti i pezzi come sono.")
       : button("Quello che è successo non c'è", () => post("/more", { at: table.events }), { class: "quiet" })),
+  ].filter(Boolean);
+}
+
+// --- correzione a mano ----------------------------------------------------------------------------
+
+/** Una carta scoperta da una correzione si nomina subito, prima di correggere altro. */
+function correcting() {
+  return fixing !== null && !state.table.points.some(p => p.cards);
+}
+
+/** Sceglie che cosa correggere, o smette con `null`. */
+async function fix(subject) {
+  fixing = subject;
+  fixes = null;
+  await loadFixes();
+  render();
+  if (fixing) showQuestion();
+}
+
+async function loadFixes() {
+  if (fixing?.node === undefined && fixing?.seat === undefined) return;
+  const [[name, value]] = Object.entries(fixing);
+  // le voci non cambiano posto sotto il dito mentre si corregge
+  const order = fixes?.entries.map(entry => entry.label) ?? [];
+  const place = entry => (order.indexOf(entry.label) + order.length + 1) % (order.length + 1);
+  try {
+    fixes = await get(`/fixes?k=${KEY}&${name}=${value}`);
+    fixes.entries.sort((a, b) => place(a) - place(b));
+  } catch (error) {
+    fixes = null;
+    notify(error.message);
+  }
+}
+
+function fixingView(table) {
+  const send = (entry, change) => play([{ kind: "correct", seat: entry.seat, change }]);
+  const step = (sign, entry, change, name) => button(sign, () => send(entry, change), { disabled: !change, "aria-label": `${entry.label}: ${name}` });
+  if (!table.correctable) return [
+    h("h2", {}, "C'è una mossa a metà"),
+    h("p", { class: "small", style: "margin-top: 4px" }, "Tocca «Ho finito» e finiscila, oppure annullala. Poi puoi correggere."),
+  ];
+  return [
+    h("h2", {}, fixes ? fixes.title : "Che cosa c'è di diverso?"),
+    h("p", { class: "small", style: "margin: 4px 0 10px" },
+      !fixes ? "Tocca una radura sulla mappa, o un giocatore in alto per i punti e le carte."
+        : fixes.entries.length ? "Metti quello che vedi al tavolo." : "Qui non c'è niente da correggere."),
+    fixes && h("div", { class: "fixes" }, fixes.entries.map(entry =>
+      h("div", { class: entry.buttons ? "fix words" : "fix", "data-faction": table.seats[entry.seat].faction },
+        h("span", {}, entry.label),
+        entry.buttons
+          ? entry.buttons.map(([name, change]) => button(name, () => send(entry, change)))
+          : [step("−", entry, entry.less, "uno in meno"), h("b", {}, entry.count), step("+", entry, entry.more, "uno in più")]))),
   ].filter(Boolean);
 }
 
@@ -400,7 +474,8 @@ function targets(table) {
 
 function mapView(table) {
   const { nodes, paths, closed_paths, rivers, ferry, tower } = table.board;
-  const open = targets(table);
+  const open = correcting() ? new Map() : targets(table);
+  const tapped = correcting() ? fixing.node : ui.node;
   const chance = table.points[0].chance;
   const at = i => [nodes[i].x * WIDE, nodes[i].y * HIGH];
   const line = (pair, name) => {
@@ -414,17 +489,17 @@ function mapView(table) {
     closed_paths.map(pair => line(pair, "path closed")),
     nodes.map((node, i) => {
       const [x, y] = at(i);
-      const act = open.get(i) ?? (() => { ui.node = ui.node === i ? null : i; render(); });
+      const look = () => { ui.node = ui.node === i ? null : i; render(); };
+      const act = open.get(i) ?? (correcting() ? () => fix({ node: i }) : look);
       const forest = node.slots === undefined;
       return s("g", {
-        class: `node${open.has(i) ? " target" : ""}${ui.node === i ? " chosen" : ""}`, transform: `translate(${x} ${y})`,
-        "data-suit": suitOf(i), role: "button", tabindex: forest && !open.has(i) && !node.pieces.length ? -1 : 0,
-        "aria-label": describe(node), onclick: act,
-        onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } },
+        class: `node${open.has(i) ? " target" : ""}${tapped === i ? " chosen" : ""}`, transform: `translate(${x} ${y})`,
+        "data-suit": suitOf(i), tabindex: forest && !open.has(i) && !node.pieces.length ? -1 : 0,
+        "aria-label": describe(node), ...tappable(act),
       }, forest ? forestView(node) : clearingView(node, suitOf(i), table, i === ferry ? "traghetto" : i === tower ? "torre" : ""));
     }));
-  const chosen = nodes[ui.node];
-  return [drawing, h("p", { class: "small", style: "margin-top: 8px" },
+  const chosen = nodes[tapped];
+  return correcting() ? [drawing] : [drawing, h("p", { class: "small", style: "margin-top: 8px" },
     chosen ? describe(chosen) : `Nel mazzo ${table.deck_size} carte. Tocca una radura per leggere che cosa c'è.`)];
 }
 
@@ -622,12 +697,16 @@ async function follow() {
       if (lost) notify("");
       lost = false;
       version = next.version;
-      if (!next.table) setup = await get(`/start?k=${KEY}`);
+      if (!next.table) {
+        setup = await get(`/start?k=${KEY}`);
+        fixing = null;
+      }
       const moved = next.table?.events !== state?.table?.events;
       state = next;
       if (moved) ui = untouched();
+      if (moved && fixing) await loadFixes();
       render();
-      if (moved && next.table) showQuestion();
+      if (moved && next.table && !correcting()) showQuestion();
     } catch (error) {
       lost = true;
       version = -1; // il Mac può essere ripartito, e lì le versioni ricominciano da capo

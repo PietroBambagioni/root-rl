@@ -170,6 +170,9 @@ def test_setups_that_do_not_exist_are_refused() -> None:
             Setup(*setup)
     with pytest.raises(ValueError):  # Law 5.1.1: una fazione per giocatore
         Session(Setup("fall", ["eyrie", "eyrie"], 0))
+    with pytest.raises(ValueError, match="Advanced Setup"):  # Law 5: gli angoli sono quattro
+        Setup("fall", ["marquise", "eyrie", "lizard", "duchy", "keepers"], 0)
+    Session(Setup("fall", ["marquise", "eyrie", "lizard", "duchy", "corvid"], 0))
 
 
 def test_relics_are_asked_where_they_can_go() -> None:

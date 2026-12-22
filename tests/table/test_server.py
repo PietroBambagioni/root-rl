@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from table.server import Room, access_key, make_server
-from test_session import BASE
+from table.session import Session, Setup
+from test_session import BASE, start
 
 SETUP = {"map": "fall", "factions": BASE, "viewer": 0, "random_suits": False}
 
@@ -146,6 +147,44 @@ def test_undo_and_a_deeper_search(screen: Screen) -> None:
     assert screen.state()["table"] == before
     assert screen.ask("/more", {"at": 3})[0] == 200
     assert screen.state()["table"]["searched"]
+
+
+def test_corrections_go_through_the_page(screen: Screen, tmp_path: Path) -> None:
+    start(Session(Setup("fall", BASE, 1), tmp_path / "partita.json"), until="Che cosa fa nel Giorno?")
+    assert screen.ask("/resume", {"name": "partita.json"})[0] == 200
+    at = screen.state()["table"]["events"]
+
+    def warriors() -> dict[str, Any]:
+        entries = screen.ask("/fixes", node=5)[1]["entries"]
+        return next(entry for entry in entries if entry["label"] == "Guerrieri della Marchesa")
+
+    before = warriors()
+    one_more = {"kind": "correct", "seat": before["seat"], "change": before["more"]}
+    assert screen.play(one_more, at=at) == 200
+    assert warriors()["count"] == before["count"] + 1
+    too_many = {"Warriors": {"clearing": 5, "count": 90}}
+    assert screen.play({**one_more, "change": too_many}, at=at + 1) == 400
+    assert screen.state()["table"]["events"] == at + 1
+    assert screen.ask("/fixes", seat=2)[1]["title"] == "Alleanza"
+    assert screen.ask("/fixes", node=99)[0] == 400
+
+
+def test_a_program_error_leaves_the_game_as_it_was(screen: Screen, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Panic(BaseException):
+        """Come quello del motore, che non è una `Exception`."""
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise Panic("indice sbagliato")
+
+    before = name_my_hand(screen)["table"]
+    keep = {"kind": "act", "action": "clearing:0"}
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "_look", broken)
+        assert screen.play(keep, at=3) == 500
+    assert screen.state()["table"] == before
+    # e i consigli continuano ad arrivare
+    assert screen.play(keep, at=3) == 200
+    assert screen.state(lambda s: s["advice"] and not s["advice"]["thinking"])["advice"]["lines"]
 
 
 def test_a_closed_game_can_be_resumed(screen: Screen) -> None:

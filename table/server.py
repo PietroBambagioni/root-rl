@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from table.advice import TRAINED, Expert, Move, my_question, plan
+from table.fixes import node_fixes, seat_fixes
 from table.session import Session, Setup
 from table.words import FACTIONS, MAPS, bare, capital
 
@@ -68,6 +69,13 @@ class Room:
             saved = json.loads(path.read_text())
             saves.append({"name": path.name, **saved["setup"], "events": len(saved["events"])})
         return {"maps": MAPS, "factions": {f: capital(bare(name)) for f, name in FACTIONS.items()}, "saves": saves}
+
+    def fixes(self, node: int | None, seat: int | None) -> dict[str, Any]:
+        """Quello che si può correggere di una radura o di un giocatore."""
+        with self.changed:
+            if self.session is None:
+                raise ValueError("nessuna partita aperta")
+            return node_fixes(self.session, node) if node is not None else seat_fixes(self.session, seat or 0)
 
     def new(self, setup: dict[str, Any]) -> None:
         table = Setup(**setup)
@@ -168,7 +176,8 @@ class Room:
                         advice.moves.append(move)
                         advice.lines = lines
                         self._tell()
-            except Exception as problem:  # il consiglio è un di più: la partita va avanti senza
+            # il consiglio è un di più: la partita va avanti senza, anche dopo un panico del motore
+            except BaseException as problem:
                 traceback.print_exc()
                 error = str(problem)
             with self.changed:
@@ -225,12 +234,15 @@ def make_server(room: Room, key: str, host: str = "127.0.0.1", port: int = 0) ->
             url, query = self._url()
             if not self._allowed(query):
                 return
+            number = {name: int(value) for name, value in query.items() if value.removeprefix("-").isdigit()}
             if url == "/":
                 self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif url == "/state":
-                self._json(200, room.state(int(query.get("after", "-1"))))
+                self._answer(lambda: room.state(number.get("after", -1)))
             elif url == "/start":
-                self._json(200, room.start())
+                self._answer(room.start)
+            elif url == "/fixes":
+                self._answer(lambda: room.fixes(number.get("node"), number.get("seat")))
             else:
                 self._json(404, {"error": "indirizzo sconosciuto"})
 
@@ -247,14 +259,20 @@ def make_server(room: Room, key: str, host: str = "127.0.0.1", port: int = 0) ->
             if url not in actions:
                 self._json(404, {"error": "indirizzo sconosciuto"})
                 return
+            self._answer(lambda: actions[url](**json.loads(body or b"{}")))
+
+        def _answer(self, ask: Callable[[], Any]) -> None:
             try:
-                actions[url](**json.loads(body or b"{}"))
+                value = ask()
             except Stale:
                 self._json(409, {"error": "la partita è già andata avanti"})
             except (ValueError, KeyError, IndexError, TypeError) as error:
                 self._json(400, {"error": str(error)})
+            except BaseException:  # un panico del motore non è una `Exception`
+                traceback.print_exc()
+                self._json(500, {"error": "errore del programma: la partita è rimasta com'era"})
             else:
-                self._json(200, {})
+                self._json(200, value)
 
         def _url(self) -> tuple[str, dict[str, str]]:
             url = urlsplit(self.path)
