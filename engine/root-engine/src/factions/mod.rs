@@ -8,6 +8,7 @@ use corvid::CorvidState;
 use duchy::{DuchyState, DuchyStep};
 use eyrie::EyrieState;
 use hundreds::HundredsState;
+use keepers::KeepersState;
 use lizard::LizardState;
 use riverfolk::{RiverfolkState, RiverfolkStep};
 use vagabond::VagabondState;
@@ -17,6 +18,7 @@ pub(crate) mod corvid;
 pub(crate) mod duchy;
 pub(crate) mod eyrie;
 pub(crate) mod hundreds;
+pub(crate) mod keepers;
 pub(crate) mod lizard;
 pub(crate) mod marquise;
 pub(crate) mod riverfolk;
@@ -35,6 +37,7 @@ pub(crate) enum FactionState {
     Duchy(DuchyState),
     Corvid(CorvidState),
     Hundreds(HundredsState),
+    Keepers(KeepersState),
 }
 
 impl FactionState {
@@ -48,6 +51,7 @@ impl FactionState {
             Faction::Duchy => FactionState::Duchy(DuchyState::default()),
             Faction::Corvid => FactionState::Corvid(CorvidState::default()),
             Faction::Hundreds => FactionState::Hundreds(HundredsState::default()),
+            Faction::Keepers => FactionState::Keepers(KeepersState::default()),
             Faction::Marquise | Faction::Generic => FactionState::Board,
         }
     }
@@ -94,6 +98,8 @@ pub enum Faction {
     Corvid,
     /// Signore delle Centurie (Law 14).
     Hundreds,
+    /// Custodi di Ferro (Law 15).
+    Keepers,
 }
 
 impl Faction {
@@ -133,6 +139,8 @@ impl Faction {
             ),
             // Law 14.2.1
             Faction::Hundreds => piece == Piece::Building(BuildingKind::Stronghold),
+            // Law 15.2.3: le stazioni, di qualsiasi tipo
+            Faction::Keepers => matches!(piece, Piece::Building(BuildingKind::Waystation(..))),
             Faction::Vagabond | Faction::Riverfolk => false,
         }
     }
@@ -160,6 +168,7 @@ impl Faction {
             Faction::Duchy => Some('H'),
             Faction::Corvid => Some('I'),
             Faction::Hundreds => Some('J'),
+            Faction::Keepers => Some('K'),
             Faction::Generic => None,
         }
     }
@@ -176,10 +185,12 @@ impl Faction {
             Faction::Duchy => duchy::WARRIORS,
             Faction::Corvid => corvid::WARRIORS,
             Faction::Hundreds => hundreds::WARRIORS,
+            Faction::Keepers => keepers::WARRIORS,
         }
     }
 
-    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2, 12.3.3, 14.3.2).
+    /// Fazioni che partono da una radura d'angolo (Law 6.3.2, 7.3.2, 10.3.2, 12.3.3, 14.3.2,
+    /// 15.3.3).
     pub(crate) fn starts_in_corner(self) -> bool {
         matches!(
             self,
@@ -188,6 +199,7 @@ impl Faction {
                 | Faction::Lizard
                 | Faction::Duchy
                 | Faction::Hundreds
+                | Faction::Keepers
         )
     }
 }
@@ -239,6 +251,7 @@ impl GameState {
             Faction::Duchy => self.duchy_daylight_buttons(player),
             Faction::Corvid => self.corvid_daylight_buttons(player),
             Faction::Hundreds => self.hundreds_daylight_buttons(player),
+            Faction::Keepers => self.keepers_daylight_buttons(player),
             _ => Vec::new(),
         }
     }
@@ -252,6 +265,7 @@ impl GameState {
             Faction::Duchy => self.duchy_daylight(player, button),
             Faction::Corvid => self.corvid_daylight(player, button),
             Faction::Hundreds => self.hundreds_daylight(player, button),
+            Faction::Keepers => self.keepers_daylight(player, button),
             _ => false,
         }
     }
@@ -270,6 +284,7 @@ impl GameState {
             }),
             Faction::Corvid => self.corvid_birdsong(player),
             Faction::Hundreds => self.hundreds_birdsong(player),
+            Faction::Keepers => self.keepers_birdsong(player),
             _ => {}
         }
     }
@@ -282,6 +297,7 @@ impl GameState {
             Faction::Duchy => self.duchy_evening(player),
             Faction::Corvid => self.corvid_evening(player),
             Faction::Hundreds => self.hundreds_evening(player),
+            Faction::Keepers => self.keepers_evening(player),
             _ => {}
         }
     }
@@ -301,6 +317,7 @@ impl GameState {
             Faction::Riverfolk => self.trade_post_removed(taker, clearing),
             Faction::Duchy => self.duchy_piece_removed(taker, piece),
             Faction::Corvid => self.plot_removed(taker, clearing, piece),
+            Faction::Keepers => self.relic_removed(dealer, piece),
             _ => {}
         }
     }
@@ -310,20 +327,22 @@ impl GameState {
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::keepers::{self, KeepersStep};
     use super::{corvid, Faction, FactionState};
     use crate::board::{Piece, TokenKind, BURROW};
     use crate::cards::CardId;
     use crate::rng::Rng;
-    use crate::state::{Action, GameState, Pending, Question};
+    use crate::state::{Action, GameState, Pending, Question, Step};
     use crate::testutil::new_game_on;
 
     /// Fazioni di espansione già scritte.
-    const EXPANSIONS: [Faction; 5] = [
+    const EXPANSIONS: [Faction; 6] = [
         Faction::Lizard,
         Faction::Riverfolk,
         Faction::Duchy,
         Faction::Corvid,
         Faction::Hundreds,
+        Faction::Keepers,
     ];
     const BASE: [Faction; 4] = [
         Faction::Marquise,
@@ -348,6 +367,12 @@ mod tests {
                 FactionState::Alliance(a) => cards.extend(&a.supporters),
                 FactionState::Lizard(l) => cards.extend(l.lost_souls.iter().chain(&l.revealed)),
                 FactionState::Duchy(d) => cards.extend(&d.revealed),
+                FactionState::Keepers(k) => {
+                    cards.extend(k.retinue.iter().flatten().filter_map(|c| match c {
+                        keepers::RetinueCard::Card(id) => Some(*id),
+                        keepers::RetinueCard::Faithful => None,
+                    }))
+                }
                 FactionState::Board
                 | FactionState::Vagabond(_)
                 | FactionState::Riverfolk(_)
@@ -369,6 +394,7 @@ mod tests {
             Piece::Building(B::Garden) => 15,
             Piece::Building(B::Citadel | B::Market) => 3,
             Piece::Building(B::Stronghold) => 6,
+            Piece::Building(B::Waystation(..)) => 1,
             Piece::Token(T::Keep) => 1,
             Piece::Token(T::Wood) => 8,
             Piece::Token(T::Sympathy) => 10,
@@ -377,6 +403,7 @@ mod tests {
             Piece::Token(T::Plot) => 8,
             Piece::Token(T::Bomb | T::Snare | T::Extortion | T::Raid) => 2,
             Piece::Token(T::Mob) => 5,
+            Piece::Token(T::Relic(_, value)) => [0, 1, 1, 2][usize::from(value)],
         }
     }
 
@@ -409,6 +436,36 @@ mod tests {
                     "Signore della Guerra fuori da {c}"
                 );
             }
+        }
+        if let Some(p) = g.seat_of(Faction::Keepers) {
+            // Law 15.2.1, 15.2.2: dodici reliquie fra foreste, radure e plancia (una può essere
+            // in mano a chi la sta spostando), tre stazioni
+            let k = g.keepers(p);
+            let relics = |c: &crate::board::ClearingState| {
+                let relic = |t: &&crate::board::Token| matches!(t.kind, TokenKind::Relic(..));
+                c.tokens.iter().filter(relic).count()
+            };
+            let total = g.board.iter().map(relics).sum::<usize>()
+                + k.forests.iter().map(Vec::len).sum::<usize>()
+                + k.pile.len()
+                + k.recovered.iter().map(|&n| usize::from(n)).sum::<usize>();
+            let moving = |s: &Step| {
+                matches!(
+                    s,
+                    Step::Keepers {
+                        step: KeepersStep::Trophy { .. } | KeepersStep::Unearth { .. },
+                        ..
+                    }
+                )
+            };
+            let moving = g.stack.iter().filter(|s| moving(s)).count();
+            let setup = g.players[p].corner.is_none() && total == 0;
+            assert!(
+                setup || total + moving == 12,
+                "reliquie: {total} e {moving}"
+            );
+            assert!(g.board.iter().map(|c| c.buildings_of(p)).sum::<usize>() <= 3);
+            assert!(k.retinue.iter().map(Vec::len).sum::<usize>() <= 10);
         }
         if let Some(p) = g.seat_of(Faction::Corvid) {
             // un tipo per ogni segnalino coperto, due segnalini per tipo in tutto
@@ -455,9 +512,11 @@ mod tests {
                                 ) => assert_eq!(name, &format!("button:{:?}", b[i])),
                                 (Action::Clearing(BURROW), _) => assert_eq!(name, "burrow"),
                                 (Action::Piece(p), _) => {
-                                    let piece = format!("{p:?}").replace(")", "");
-                                    let kind = piece.rsplit('(').next().unwrap();
-                                    assert!(name.starts_with("piece:") && name.contains(kind));
+                                    let letters = |s: &str| -> String {
+                                        s.chars().filter(|c| c.is_alphanumeric()).collect()
+                                    };
+                                    let kind = letters(name.strip_prefix("piece:").unwrap());
+                                    assert!(letters(&format!("{p:?}")).ends_with(&kind));
                                 }
                                 _ => {}
                             }
@@ -530,5 +589,10 @@ mod tests {
     #[test]
     fn random_games_with_the_hundreds() {
         random_games(Faction::Hundreds);
+    }
+
+    #[test]
+    fn random_games_with_the_keepers() {
+        random_games(Faction::Keepers);
     }
 }

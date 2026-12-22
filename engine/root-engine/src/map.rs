@@ -94,6 +94,24 @@ impl Map {
         })
     }
 
+    /// Glossario ("Map Edge"): la radura è sul giro di sentieri, anche chiusi, che delimita la
+    /// mappa, cioè su un sentiero con una sola foresta accanto.
+    pub fn on_edge(&self, clearing: usize) -> bool {
+        let forests = |other: usize| {
+            let between = self.forests.iter().map(|f| &f.clearings);
+            between
+                .filter(|c| c.contains(&clearing) && c.contains(&other))
+                .count()
+        };
+        self.adjacent[clearing]
+            .iter()
+            .any(|&other| forests(other) == 1)
+            || self
+                .closed_paths
+                .iter()
+                .any(|&[a, b]| (a == clearing || b == clearing) && forests(a + b - clearing) == 1)
+    }
+
     /// Law M.4.3: toglie per sempre il segnalino del sentiero chiuso `index`; le due radure
     /// diventano adiacenti.
     pub fn open_path(&mut self, index: usize) {
@@ -184,6 +202,21 @@ mod tests {
         assert_eq!(map.closed_paths.len(), 5);
         assert!(map.adjacent[1].contains(&4) && map.adjacent[4].contains(&1));
         assert!(map.adjacent[1].windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn the_map_edge_is_the_outer_loop() {
+        // Glossario ("Map Edge"): sulla Montagna contano anche i sentieri chiusi [1,2] [1,4] [9,10]
+        for (name, inside) in [
+            ("fall", vec![3, 5, 6]),
+            ("winter", vec![5, 6]),
+            ("lake", vec![4, 5, 8]),
+            ("mountain", vec![3, 7]),
+        ] {
+            let map = load(name);
+            let found: Vec<usize> = (0..12).filter(|&c| !map.on_edge(c)).collect();
+            assert_eq!(found, inside, "{name}");
+        }
     }
 
     #[test]

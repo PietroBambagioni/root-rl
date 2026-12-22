@@ -14,6 +14,7 @@ use crate::factions::duchy::DuchyStep;
 use crate::factions::eyrie::DECREE_COLUMNS;
 use crate::factions::eyrie::{DecreeAction, DecreeCard, Leader};
 use crate::factions::hundreds::{HundredsStep, MOB_DIE};
+use crate::factions::keepers::KeepersStep;
 use crate::factions::lizard::LizardStep;
 use crate::factions::riverfolk::RiverfolkStep;
 use crate::factions::vagabond::{self, Character, ItemState, QuestId};
@@ -80,6 +81,8 @@ pub enum Question {
     Suit(Vec<Suit>),
     /// Scegli il tipo del prossimo pezzo da togliere.
     Piece(Vec<Piece>),
+    /// Come `Piece`, ma si può anche passare.
+    OptionalPiece(Vec<Piece>),
     /// Scegli una carta dalla mano tra queste; se `optional`, si può anche passare.
     Card {
         cards: Vec<CardId>,
@@ -119,6 +122,7 @@ impl Question {
             Question::Column(c) => all(c, Action::Column),
             Question::Suit(s) => all(s, Action::Suit),
             Question::Piece(p) => all(p, Action::Piece),
+            Question::OptionalPiece(p) => or_pass(all(p, Action::Piece)),
             Question::Card { cards, optional } => {
                 let actions = all(cards, Action::Card);
                 if *optional {
@@ -263,11 +267,19 @@ pub enum Button {
     Rowdy,
     Stubborn,
     Wrathful,
+    /// Law 15.5.2: le azioni del Seguito dei Custodi (col primo movimento, `Move`). Quando si
+    /// sceglie una colonna: `Move`, `Delve`, `Recover`.
+    Delve,
+    LateMove,
+    Recover,
+    /// Law 15.6.2: aggiungi carte al Seguito, o spostane una.
+    Gather,
+    Shift,
 }
 
 impl Button {
     /// Tutti i tipi di bottone, nell'ordine delle varianti (= indice nello spazio delle azioni).
-    pub const ALL: [Button; 74] = [
+    pub const ALL: [Button; 79] = [
         Button::EndDaylight,
         Button::ResolveDecree,
         Button::TaxCollector,
@@ -342,6 +354,11 @@ impl Button {
         Button::Rowdy,
         Button::Stubborn,
         Button::Wrathful,
+        Button::Delve,
+        Button::LateMove,
+        Button::Recover,
+        Button::Gather,
+        Button::Shift,
     ];
     pub const COUNT: usize = Button::ALL.len();
     /// Bottoni delle fazioni base: nello spazio delle azioni gli altri vanno in coda, dopo le
@@ -403,6 +420,21 @@ pub enum Chance {
     FirstVagabond,
     /// Law 14.4.1: il dado della folla (`ChanceOutcome::Index`: volpe, coniglio, topo).
     MobDie,
+    /// Law 15.3.1: le reliquie mescolate, quattro per tipo (`ChanceOutcome::Permutation`: la
+    /// foresta i riceve la reliquia perm[i]; le altre aspettano `RelicForests`).
+    Relics {
+        relics: usize,
+    },
+    /// Law 15.3.4: le foreste lontane mescolate (`ChanceOutcome::Permutation`): ricevono le
+    /// reliquie rimaste un giro dopo l'altro.
+    RelicForests {
+        forests: usize,
+    },
+    /// Law 15.5.2.IIa: il valore di una reliquia coperta (`ChanceOutcome::Index`), fra quelli non
+    /// ancora visti del suo tipo, in ordine crescente.
+    RelicValue {
+        relics: usize,
+    },
 }
 
 /// I 12 segnalini seme: 4 volpi, 4 conigli, 4 topi.
@@ -934,6 +966,11 @@ pub enum Step {
     MobDie {
         player: usize,
     },
+    /// Law 15: Custodi di Ferro; `player` è chi decide, anche chi toglie una reliquia (15.2.5).
+    Keepers {
+        player: usize,
+        step: KeepersStep,
+    },
     /// Law 5.1.7: setup delle fazioni in ordine di lettera.
     SetupFactions,
     Turn,
@@ -967,12 +1004,13 @@ impl Step {
             Step::Duchy { step, .. } => Some(step.info()),
             Step::Corvid { step, .. } => Some(step.info()),
             Step::Hundreds { step, .. } => Some(step.info()),
+            Step::Keepers { step, .. } => Some(step.info()),
             _ => None,
         }
     }
 
     /// Tipi di passo (per le osservazioni, `encoding.rs`).
-    pub(crate) const KINDS: usize = Self::HUNDREDS + HundredsStep::KINDS + 1;
+    pub(crate) const KINDS: usize = Self::KEEPERS + KeepersStep::KINDS;
     /// Primo indice dei passi di ogni fazione di espansione. Gli indici sono i nomi delle voci
     /// `step:N` dell'osservazione: si aggiungono solo in coda.
     const LIZARD: usize = 107;
@@ -980,6 +1018,8 @@ impl Step {
     const DUCHY: usize = Self::RIVERFOLK + RiverfolkStep::KINDS;
     const CORVID: usize = Self::DUCHY + DuchyStep::KINDS;
     const HUNDREDS: usize = Self::CORVID + CorvidStep::KINDS;
+    const MOB_DIE: usize = Self::HUNDREDS + HundredsStep::KINDS;
+    const KEEPERS: usize = Self::MOB_DIE + 1;
 
     /// Indice del tipo di passo e radure a cui si riferisce (es. la partenza di un movimento):
     /// dicono all'agente che cosa sta scegliendo.
@@ -1113,7 +1153,11 @@ impl Step {
                 let info = step.info();
                 (Self::HUNDREDS + info.kind, info.focus)
             }
-            Step::MobDie { .. } => (Self::HUNDREDS + HundredsStep::KINDS, [None, None]),
+            Step::MobDie { .. } => (Self::MOB_DIE, [None, None]),
+            Step::Keepers { step, .. } => {
+                let info = step.info();
+                (Self::KEEPERS + info.kind, info.focus)
+            }
         }
     }
 }
@@ -1616,6 +1660,9 @@ impl GameState {
             }
             (Some(Step::Hundreds { player, step }), action) => {
                 self.hundreds_apply(player, step, action);
+            }
+            (Some(Step::Keepers { player, step }), action) => {
+                self.keepers_apply(player, step, action);
             }
             (Some(Step::BattleClearing { attacker }), Action::Clearing(clearing)) => {
                 self.stack.push(Step::BattleDefender { attacker, clearing });
@@ -2276,8 +2323,8 @@ impl GameState {
                 self.rng.below(4) as u8,
                 self.rng.below(4) as u8,
             ])),
-            Pending::Chance(Chance::RandomCard { cards }) => {
-                let n = *cards as u64;
+            Pending::Chance(Chance::RandomCard { cards: n } | Chance::RelicValue { relics: n }) => {
+                let n = *n as u64;
                 Ok(ChanceOutcome::Index(self.rng.below(n) as usize))
             }
             Pending::Chance(Chance::FirstVagabond) => {
@@ -2290,7 +2337,9 @@ impl GameState {
             Pending::Chance(
                 Chance::SuitMarkers { clearings: n }
                 | Chance::Quests { cards: n }
-                | Chance::RuinItems { items: n },
+                | Chance::RuinItems { items: n }
+                | Chance::Relics { relics: n }
+                | Chance::RelicForests { forests: n },
             ) => {
                 let n = *n;
                 Ok(ChanceOutcome::Permutation(self.rng.permutation(n)))
@@ -2358,6 +2407,21 @@ impl GameState {
             {
                 self.place_ruin_items(&perm);
                 self.stack.pop();
+            }
+            (
+                Chance::Relics { relics: n } | Chance::RelicForests { forests: n },
+                ChanceOutcome::Permutation(perm),
+            ) if is_permutation(&perm, *n) => {
+                let Some(Step::Keepers { player, step }) = self.stack.pop() else {
+                    unreachable!("reliquie sparse senza il loro passo");
+                };
+                self.relics_scattered(player, step, &perm);
+            }
+            (Chance::RelicValue { relics }, ChanceOutcome::Index(i)) if i < *relics => {
+                let Some(Step::Keepers { player, step }) = self.stack.pop() else {
+                    unreachable!("reliquia scoperta senza il suo passo");
+                };
+                self.relic_unearthed(player, step, i);
             }
             (Chance::MobDie, ChanceOutcome::Index(i)) if i < MOB_DIE.len() => {
                 let Some(Step::MobDie { player }) = self.stack.pop() else {
@@ -3090,6 +3154,10 @@ impl GameState {
                                 player,
                                 step: HundredsStep::Corner,
                             },
+                            Faction::Keepers => Step::Keepers {
+                                player,
+                                step: KeepersStep::ScatterRelics,
+                            },
                             Faction::Generic => unreachable!("Generic non ha setup"),
                         });
                     }
@@ -3549,6 +3617,15 @@ impl GameState {
                         return decision;
                     }
                 }
+                Step::Keepers { player, step } => {
+                    if let Some(chance) = self.keepers_chance(player, step) {
+                        return Pending::Chance(chance);
+                    }
+                    let question = self.keepers_question(player, step);
+                    if let Some(decision) = self.ask(player, question) {
+                        return decision;
+                    }
+                }
                 Step::MobDie { player } => {
                     if self.mobs_can_spread(player) {
                         return Pending::Chance(Chance::MobDie);
@@ -3725,6 +3802,7 @@ impl GameState {
                 Some(Step::Duchy { player, step }) => self.duchy_apply(player, step, only),
                 Some(Step::Corvid { player, step }) => self.corvid_apply(player, step, only),
                 Some(Step::Hundreds { player, step }) => self.hundreds_apply(player, step, only),
+                Some(Step::Keepers { player, step }) => self.keepers_apply(player, step, only),
                 _ => unreachable!("domanda di fazione senza il passo che la chiede"),
             }
             return None;

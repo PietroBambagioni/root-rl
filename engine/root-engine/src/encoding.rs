@@ -5,7 +5,9 @@
 //! orario, ...), così la stessa rete gioca da ogni seggio. Le informazioni nascoste (le mani degli
 //! altri, l'ordine del mazzo) non entrano nell'osservazione.
 
-use crate::board::{BuildingKind, Piece, TokenKind, BURROW, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS};
+use crate::board::{
+    BuildingKind, Piece, RelicKind, TokenKind, BURROW, MAX_CLEARINGS, MAX_NODES, MAX_PLAYERS,
+};
 use crate::cards::Item;
 use crate::factions::eyrie::{DECREE_COLUMNS, LEADERS as LEADER_KINDS};
 use crate::factions::vagabond::{quests, ItemState, Relationship, CHARACTERS, ITEMS, QUEST_CARDS};
@@ -45,7 +47,7 @@ const PIECES: [Piece; 10] = [
 /// Pezzi delle fazioni di espansione, col loro nome. Ogni tipo è di una sola fazione, quindi basta
 /// una colonna per nodo (quanti ce ne sono) invece di una per giocatore; come azioni stanno in
 /// coda allo spazio.
-const EXTRA_PIECES: [(&str, Piece); 12] = [
+const EXTRA_PIECES: [(&str, Piece); 30] = [
     ("Garden", Piece::Building(BuildingKind::Garden)),
     ("TradePost", Piece::Token(TokenKind::TradePost)),
     ("Citadel", Piece::Building(BuildingKind::Citadel)),
@@ -58,7 +60,53 @@ const EXTRA_PIECES: [(&str, Piece); 12] = [
     ("Raid", Piece::Token(TokenKind::Raid)),
     ("Stronghold", Piece::Building(BuildingKind::Stronghold)),
     ("Mob", Piece::Token(TokenKind::Mob)),
+    // il lato scoperto, poi quello coperto
+    (
+        "WaystationFigureJewelry",
+        waystation(RelicKind::Figure, RelicKind::Jewelry),
+    ),
+    (
+        "WaystationJewelryFigure",
+        waystation(RelicKind::Jewelry, RelicKind::Figure),
+    ),
+    (
+        "WaystationJewelryTablet",
+        waystation(RelicKind::Jewelry, RelicKind::Tablet),
+    ),
+    (
+        "WaystationTabletJewelry",
+        waystation(RelicKind::Tablet, RelicKind::Jewelry),
+    ),
+    (
+        "WaystationTabletFigure",
+        waystation(RelicKind::Tablet, RelicKind::Figure),
+    ),
+    (
+        "WaystationFigureTablet",
+        waystation(RelicKind::Figure, RelicKind::Tablet),
+    ),
+    ("RelicFigure0", relic(RelicKind::Figure, 0)),
+    ("RelicFigure1", relic(RelicKind::Figure, 1)),
+    ("RelicFigure2", relic(RelicKind::Figure, 2)),
+    ("RelicFigure3", relic(RelicKind::Figure, 3)),
+    ("RelicTablet0", relic(RelicKind::Tablet, 0)),
+    ("RelicTablet1", relic(RelicKind::Tablet, 1)),
+    ("RelicTablet2", relic(RelicKind::Tablet, 2)),
+    ("RelicTablet3", relic(RelicKind::Tablet, 3)),
+    ("RelicJewelry0", relic(RelicKind::Jewelry, 0)),
+    ("RelicJewelry1", relic(RelicKind::Jewelry, 1)),
+    ("RelicJewelry2", relic(RelicKind::Jewelry, 2)),
+    ("RelicJewelry3", relic(RelicKind::Jewelry, 3)),
 ];
+
+const fn waystation(up: RelicKind, down: RelicKind) -> Piece {
+    Piece::Building(BuildingKind::Waystation(up, down))
+}
+
+const fn relic(kind: RelicKind, value: u8) -> Piece {
+    Piece::Token(TokenKind::Relic(kind, value))
+}
+
 /// Azioni delle fazioni di espansione: bottoni, pezzi e la Tana del Ducato (12.2.2).
 const EXTRA_BUTTONS: usize = Button::COUNT - Button::BASE_COUNT;
 const EXTRA_ACTIONS: usize = EXTRA_BUTTONS + EXTRA_PIECES.len() + 1;
@@ -68,7 +116,7 @@ const SUITS: usize = 4;
 const LEADERS: usize = 4;
 const COLUMNS: usize = 4;
 /// Fazioni nell'ordine di `Faction as usize` (il one-hot della fazione).
-const FACTION_KINDS: [Faction; 10] = [
+const FACTION_KINDS: [Faction; 11] = [
     Faction::Marquise,
     Faction::Eyrie,
     Faction::Alliance,
@@ -79,9 +127,10 @@ const FACTION_KINDS: [Faction; 10] = [
     Faction::Duchy,
     Faction::Corvid,
     Faction::Hundreds,
+    Faction::Keepers,
 ];
 const FACTIONS: usize = FACTION_KINDS.len();
-const QUESTIONS: usize = 15;
+const QUESTIONS: usize = 16;
 const PLACEMENTS: usize = 2;
 const STARTING_BUILDINGS: usize = 3;
 /// Flag dei passi: primo (craft/Decreto), uccello già aggiunto, abilità già offerte, facoltativo,
@@ -129,9 +178,11 @@ pub const CLEARING_ACTIONS: usize = CLEARING;
 
 /// Colonna che segna le foreste (Law 2.4).
 const NODE_FOREST: usize = NODE_HEAD + MAX_PLAYERS * NODE_PLAYER + 1 + 4;
+/// Prima colonna dei pezzi di espansione.
+const NODE_EXTRA_PIECES: usize = NODE_FOREST + 1 + 2 * MAX_PLAYERS;
 /// Caratteristiche di ogni radura (righe di `Observation::clearings`).
 pub const CLEARING_FEATURES: usize =
-    NODE_FOREST + 1 + 2 * MAX_PLAYERS + EXTRA_PIECES.len() + GameState::PLOT_FEATURES + 1;
+    NODE_EXTRA_PIECES + EXTRA_PIECES.len() + GameState::PLOT_FEATURES + 1;
 
 /// Nome di ogni colonna di `Observation::clearings` (`p1:warriors`, `p2:token:Sympathy`...;
 /// giocatori relativi a chi osserva): come per `action_names`, gli strumenti Python usano i nomi
@@ -444,6 +495,7 @@ impl GameState {
         names.extend(Self::riverfolk_feature_names());
         names.extend(Self::duchy_feature_names(&kinds));
         names.extend(Self::hundreds_feature_names());
+        names.extend(Self::keepers_feature_names());
         names
     }
 
@@ -495,6 +547,7 @@ impl GameState {
             + Self::RIVERFOLK_FEATURES
             + Self::duchy_features(k)
             + Self::HUNDREDS_FEATURES
+            + Self::KEEPERS_FEATURES
     }
 
     /// Parametri del passo corrente che non stanno sulla plancia (la carta scelta, la colonna del
@@ -599,6 +652,9 @@ impl GameState {
                 if self.pawn_at(seat(rel)) == Some(MAX_CLEARINGS + i) {
                     clearings[row + NODE_HEAD + rel * NODE_PLAYER + NODE_PAWN] = 1.0;
                 }
+            }
+            for (j, (_, piece)) in EXTRA_PIECES.into_iter().enumerate() {
+                clearings[row + NODE_EXTRA_PIECES + j] = self.relics_in_forest(i, piece) as f32;
             }
         }
 
@@ -724,6 +780,7 @@ impl GameState {
                 Question::OptionalItem(_) => 12,
                 Question::Quest(_) => 13,
                 Question::OptionalPlayer(_) => 14,
+                Question::OptionalPiece(_) => 15,
             }),
             _ => None,
         };
@@ -737,6 +794,7 @@ impl GameState {
         self.encode_riverfolk(&mut f, viewer);
         self.encode_duchy(&mut f);
         self.encode_hundreds(&mut f);
+        self.encode_keepers(&mut f);
         debug_assert_eq!(f.1, global.len());
         Observation { clearings, global }
     }
@@ -889,7 +947,8 @@ impl GameState {
                 | Step::Riverfolk { player, .. }
                 | Step::Duchy { player, .. }
                 | Step::Corvid { player, .. }
-                | Step::Hundreds { player, .. },
+                | Step::Hundreds { player, .. }
+                | Step::Keepers { player, .. },
             ) => [Some(*player), info.and_then(|i| i.other)],
             _ => [None, None],
         };

@@ -98,7 +98,7 @@ def test_three_and_four_factions_with_the_vagabond():
         assert finished > 5
 
 
-@pytest.mark.parametrize("faction", ["lizard", "riverfolk", "duchy", "corvid", "hundreds"])
+@pytest.mark.parametrize("faction", ["lizard", "riverfolk", "duchy", "corvid", "hundreds", "keepers"])
 def test_expansion_factions_play_through_the_env(faction: str):
     # T3.9–T3.11: da sole e a un tavolo pieno
     for factions in (("marquise", faction), (faction, "eyrie", "alliance", "vagabond")):

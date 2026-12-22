@@ -12,7 +12,6 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::cards::{CardDb, CardId, Item};
-use crate::factions::hundreds::MOB_DIE;
 use crate::factions::vagabond::{ItemState, Relationship, RUIN_ITEMS};
 use crate::factions::{Faction, FactionState};
 use crate::map::{Map, Suit};
@@ -720,21 +719,22 @@ fn successors(node: &Node, luck: &Luck) -> Vec<Node> {
                 Some(next)
             })
             .collect(),
-        Pending::Chance(chance @ (Chance::RandomCard { .. } | Chance::MobDie)) => {
-            let outcomes = match chance {
-                Chance::RandomCard { cards } => *cards,
-                _ => MOB_DIE.len(),
-            };
-            (0..outcomes)
-                .filter_map(|i| {
-                    let mut next = node.clone();
-                    let outcome = ChanceOutcome::Index(i);
-                    next.game.resolve_chance(outcome.clone()).ok()?;
-                    next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
-                    Some(next)
-                })
-                .collect()
-        }
+        Pending::Chance(Chance::RandomCard { cards }) => (0..*cards)
+            .filter_map(|i| {
+                let mut next = node.clone();
+                let outcome = ChanceOutcome::Index(i);
+                next.game.resolve_chance(outcome.clone()).ok()?;
+                next.trace = Trace::push(&node.trace, TraceStep::Chance(outcome));
+                Some(next)
+            })
+            .collect(),
+        // le partite con queste fazioni non si leggono ancora dai log (`parse_faction`)
+        Pending::Chance(
+            Chance::MobDie
+            | Chance::Relics { .. }
+            | Chance::RelicForests { .. }
+            | Chance::RelicValue { .. },
+        ) => unreachable!("evento casuale di una fazione di espansione"),
         // i semi vengono dal log, prima di ogni altra cosa (`replay`)
         Pending::Chance(Chance::SuitMarkers { .. }) => unreachable!("semi casuali non dal log"),
         Pending::Chance(chance @ (Chance::Quests { .. } | Chance::RuinItems { .. })) => {

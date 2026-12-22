@@ -254,6 +254,45 @@ fn plays_clean_games_on_all_maps_and_factions() {
 }
 
 #[test]
+fn base_ais_play_clean_games_against_every_expansion() {
+    // Le domande nuove poste alle fazioni base (servizi della Compagnia, Esposizione, reliquie da
+    // rimettere nelle foreste) non devono bloccare le loro IA. Le espansioni giocano a caso.
+    let expansions = [
+        Faction::Lizard,
+        Faction::Riverfolk,
+        Faction::Duchy,
+        Faction::Corvid,
+        Faction::Hundreds,
+        Faction::Keepers,
+    ];
+    let base = [
+        Faction::Marquise,
+        Faction::Eyrie,
+        Faction::Alliance,
+        Faction::Vagabond,
+    ];
+    let hard = Some(AiDifficulty::Hard);
+    for (i, expansion) in expansions.into_iter().enumerate() {
+        for (j, map) in ["fall", "winter", "lake", "mountain"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut factions = vec![expansion, expansions[(i + j) % 6]];
+            factions.extend(base.iter().cycle().skip(j).take(3));
+            factions.dedup();
+            let diffs = [hard; 5];
+            let seed = 900 + (10 * i + j) as u64;
+            let (winners, decisions, vps) =
+                play_ai_game(map, factions.clone(), &diffs, seed, false, 6000);
+            assert!(
+                winners.is_some(),
+                "{factions:?} su {map}: {decisions} decisioni, punti {vps:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn hard_ai_crushes_random_both_seats() {
     let games = 20;
     let mut marquise_wins = 0;

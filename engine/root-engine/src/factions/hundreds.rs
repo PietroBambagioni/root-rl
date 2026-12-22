@@ -932,9 +932,11 @@ impl GameState {
             .collect()
     }
 
-    /// Law 14.7.7: con Stubborn si ignora il primo colpo della battaglia, imboscata compresa.
+    /// Law 14.7.7, 15.2.4: con Stubborn, o da cavalieri devoti, si ignora il primo colpo della
+    /// battaglia, imboscata compresa.
     pub(crate) fn ignore_first_hit(&mut self, taker: usize, clearing: usize, hits: u32) -> u32 {
-        let ignores = self.has_mood_in(taker, clearing, Mood::Stubborn);
+        let ignores = self.has_mood_in(taker, clearing, Mood::Stubborn)
+            || self.devout_knights(taker, clearing);
         if hits == 0 || !ignores || self.turn_state.hit_ignored[taker] {
             return hits;
         }

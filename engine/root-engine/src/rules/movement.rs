@@ -112,6 +112,7 @@ impl GameState {
         }
         self.check_outrage(player, to);
         self.warlord_follows(player, from, to);
+        self.offer_relics(player, from, to, n);
     }
 }
 

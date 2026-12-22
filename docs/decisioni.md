@@ -540,3 +540,29 @@ esempio da come giocano i Corvi, non ci sono.
   complotto può liberare una radura; dopo si può ancora incitare.
 
 **Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.
+
+## D27. Custodi di Ferro: letture della Law da confermare
+
+22/12/2026 · `T3.11` · proposta di Claude
+
+**Contesto.** Punti dei Custodi (Law 15) in cui la Law tace o si presta a più letture, e due dati che
+nella Law non ci sono.
+
+**Decisione e motivo.**
+- *Bordo della mappa (15.3.3, 15.4.1, glossario).* Si ricava dal grafo: una radura è sul bordo se è su
+  un sentiero, anche chiuso, con una sola foresta accanto. Controllato a mano sulle quattro mappe.
+- *Stazioni (15.2.2).* Le tre tessere sono Statuetta/Gioiello, Gioiello/Tavoletta e
+  Tavoletta/Statuetta, lette dal gioco digitale.
+- *Reliquie coperte (15.2.1).* Il tipo è pubblico, il valore non lo sa nessuno: non è nello stato, si
+  estrae fra quelli non ancora visti quando la reliquia si scopre. Così non c'è niente da nascondere.
+- *Accamparsi senza pezzi sulla mappa (15.4.1).* Facoltativo, come nel regolamento per imparare, e
+  chiude il passo. Se i guerrieri sono tutti in pagamento alla Compagnia arriva solo la stazione.
+- *Carta usata (15.5.2).* Si scelgono la radura e il seme; fra carte dello stesso seme si usa la prima
+  della colonna, quindi il Servitore fedele prima di un altro uccello, come nel gioco digitale.
+- *Combattere e scavare (15.5.2.II).* Se nella radura si può combattere si deve. Senza battaglia lo
+  scavo è obbligatorio, altrimenti la carta non farebbe niente.
+- *Cavalieri devoti (15.2.4).* Un solo colpo ignorato per battaglia, imboscata compresa. Le reliquie
+  seguono i guerrieri in ogni movimento dei Custodi, non quando li muove un Vagabondo Alleato.
+- *Raccolta (15.6.2).* Aggiungere carte o spostarne una, non tutte e due.
+
+**Stato.** Aperta, da confermare. Nessuna partita dell'oracolo copre ancora questa fazione.

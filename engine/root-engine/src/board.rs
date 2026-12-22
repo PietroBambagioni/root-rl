@@ -16,6 +16,14 @@ pub const MAX_NODES: usize = MAX_CLEARINGS + MAX_FORESTS;
 /// quindi non è un nodo del grafo.
 pub const BURROW: usize = MAX_NODES;
 
+/// Law 15.2.1: tipi di reliquia dei Custodi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelicKind {
+    Figure,
+    Tablet,
+    Jewelry,
+}
+
 /// Tipi di edificio. Si aggiungono con le fazioni.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildingKind {
@@ -32,6 +40,8 @@ pub enum BuildingKind {
     Market,
     /// Law 14: roccaforte delle Centurie.
     Stronghold,
+    /// Law 15.2.2: stazione di posta dei Custodi, col tipo sul lato scoperto e su quello coperto.
+    Waystation(RelicKind, RelicKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +70,8 @@ pub enum TokenKind {
     Raid,
     /// Law 14: folla delle Centurie.
     Mob,
+    /// Law 15.2.1: reliquia dei Custodi col suo valore, 0 se è coperto (solo nelle foreste).
+    Relic(RelicKind, u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
