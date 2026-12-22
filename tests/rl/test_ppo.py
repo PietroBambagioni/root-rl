@@ -1,5 +1,6 @@
 """PPO (T4.2) e league (T4.3): GAE lungo le catene dei giocatori, maschera, avversari del pool,
 un'iterazione completa."""
+import copy
 import itertools
 import json
 
@@ -9,9 +10,9 @@ import root_rs
 import torch
 
 from rl.env import DATA
-from rl.ppo import (ALL_FACTIONS, FACTIONS, MIN_REACH, REACH, Config, FactionNets, SelfPlay, checkpoint, evaluate,
-                    faction_of, gae, load, make_model, make_policy, new_game, normalize_advantages, outcome, player_of,
-                    tables, train, update, viewer_faction)
+from rl.ppo import (ALL_FACTIONS, FACTIONS, MIN_REACH, REACH, Config, FactionNets, ParallelPlay, SelfPlay, checkpoint,
+                    evaluate, faction_of, gae, load, make_model, make_policy, new_game, normalize_advantages, outcome,
+                    player_of, tables, train, update, viewer_faction, worker_config)
 
 ALL = tuple(range(len(FACTIONS)))
 
@@ -1290,3 +1291,107 @@ def test_separate_networks_refuse_the_expansions():
     for flag in ("faction_heads", "faction_nets"):
         with pytest.raises(AssertionError, match="solo le quattro fazioni base"):
             make_model(game, Config(factions=TEN, players="4", hidden=16, **{flag: True}))
+
+
+def parallel_config(**changes) -> Config:
+    return Config(**{**dict(factions=TEN, players="4,5", maps="fall,winter", arch="v2", gnn_rounds=1, hidden=16, envs=4,
+                            steps=60, max_decisions=90, league=0.7, mixed_opponents=True, tuber_opponent="mix",
+                            random_vagabond_character=True, vagabond_char_pfsp=True, workers=2), **changes})
+
+
+def test_parallel_collection_is_the_union_of_what_each_worker_collects():
+    cfg = parallel_config()
+    play = ParallelPlay(cfg)
+    alone = [SelfPlay(worker_config(cfg, k)) for k in range(cfg.workers)]
+    # ogni processo ha il suo generatore: qui se ne tiene lo stato fra una raccolta e l'altra
+    noise = [torch.Generator().manual_seed(worker_config(cfg, k).seed).get_state() for k in range(cfg.workers)]
+    finished: list = []
+    threads = torch.get_num_threads()
+    # la seconda raccolta riparte dalle partite a metà, con pesi nuovi e la rete appena entrata nel pool
+    for turn in range(2):
+        model = make_model(play.games[0], cfg)
+        if turn:
+            play.snapshot(model)
+        batches = []
+        torch.set_num_threads(1)  # come nei processi
+        try:
+            for k, one in enumerate(alone):
+                one.rate, one.char_rate = copy.deepcopy(play.rate), list(play.char_rate)
+                if turn:
+                    one.snapshots["snapshot1"] = model
+                torch.set_rng_state(noise[k])
+                batches.append(one.collect(model))
+                noise[k] = torch.get_rng_state()
+                finished += one.finished
+                one.finished = []
+        finally:
+            torch.set_num_threads(threads)
+        b = play.collect(model)
+        assert len(b["action"]) == cfg.envs * cfg.steps
+        start = 0
+        for mine in batches:
+            n = len(mine["action"])
+            here = slice(start, start + n)
+            for key in ("action", "done", "mask", "global", "clearings"):
+                assert (b[key][here] == mine[key]).all(), key
+            for key in ("logp", "value", "reward", "boot", "adv", "ret"):
+                assert np.allclose(b[key][here], mine[key], atol=1e-5), key
+            # gli indici puntano alle righe spostate, non a quelle di un altro processo
+            assert (b["adj_table"][b["adj_index"][here]] == mine["adj_table"][mine["adj_index"]]).all()
+            linked = mine["next"] >= 0
+            assert (b["next"][here][linked] == mine["next"][linked] + start).all()
+            assert (b["next"][here][~linked] == -1).all()
+            start += n
+        assert play.finished == finished != []
+    assert any("snapshot1" in {name for name, _ in o[2].values()} for one in alone for o in one.opponent if o)
+
+
+def test_workers_do_not_play_the_same_games():
+    cfg = parallel_config()
+    a, b = (SelfPlay(worker_config(cfg, k)) for k in range(2))
+    assert len(a.games) + len(b.games) == cfg.envs
+    assert not any((x.observe(0)[1] == y.observe(0)[1]).all() for x, y in zip(a.games, b.games))
+
+
+def test_workers_share_the_pool_and_the_win_rates():
+    cfg = parallel_config(pool_size=2, league=1.0, tuber_opponent="", fixed_share=0.5)
+    play = ParallelPlay(cfg)
+    model = make_model(play.games[0], cfg)
+    for k in range(1, 5):
+        play.collect(model)
+        play.snapshot(model)
+        # il pool resta limitato, e i processi rispondono sugli stessi avversari
+        assert len(play.snapshots) == min(k, 2)
+        assert set(play.rate) == {"random", "greedy", *play.snapshots}
+    # partite tutte troncate: ogni risultato vale 1/4 o 1/5, quindi i win-rate scendono da 0,5 e restano sopra 1/5
+    played = [r for name in ("random", "greedy") for r in play.rate[name] if r != 0.5]
+    assert played and all(0.2 < r < 0.5 for r in played)
+    assert play.finished and all(w is None for w, *_ in play.finished)
+
+
+def test_training_with_workers(tmp_path):
+    cfg = parallel_config(steps=32, iterations=3, eval_every=3, eval_games=1, minibatches=2, record_games=0,
+                          snapshot_every=1)
+    train(cfg, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert len(rows) == 3 and rows[-1]["pool"] == 3 and all(np.isfinite(r["vf"]) for r in rows)
+    assert load(tmp_path / "latest.pt")[1] == cfg
+
+
+def test_a_lost_worker_stops_the_training():
+    # meglio un errore subito che una notte con meno partite di quelle dichiarate
+    cfg = parallel_config()
+    play = ParallelPlay(cfg)
+    model = make_model(play.games[0], cfg)
+    play.processes[1].terminate()
+    play.processes[1].join()
+    with pytest.raises((EOFError, OSError)):
+        play.collect(model)
+
+
+def test_workers_refuse_what_they_would_not_do(tmp_path):
+    with pytest.raises(ValueError, match="multiplo"):
+        train(parallel_config(envs=5, iterations=1), tmp_path)
+    for opponent in (dict(bc_share=0.2), dict(bc_opponent=True), dict(extra_opponent="x.pt")):
+        with pytest.raises(ValueError, match="avversari"):
+            ParallelPlay(parallel_config(**opponent))

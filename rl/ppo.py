@@ -29,9 +29,11 @@ import argparse
 import copy
 import itertools
 import json
+import multiprocessing
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import numpy as np
@@ -121,6 +123,7 @@ class Config:
     # con `random_vagabond_character`, campiona più spesso i personaggi con win-rate più basso
     vagabond_char_pfsp: bool = False
     threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
+    workers: int = 0  # T4.11: processi che raccolgono le partite, `envs` divise fra loro; 0 = in questo
     # device per `update()` ("cpu" | "auto", con auto = cuda -> mps -> cpu); raccolta/eval restano su CPU
     update_device: str = "cpu"
     # T4.10: punti Simpatia del gioco digitale invece della plancia (Law 8.4.2.III), per i
@@ -810,6 +813,82 @@ class SelfPlay:
         return b
 
 
+def worker_config(cfg: Config, k: int) -> Config:
+    """Configurazione del processo di raccolta `k`: la sua parte di partite, con un seed suo."""
+    return replace(cfg, envs=cfg.envs // cfg.workers, seed=cfg.seed + 1_000 * (k + 1))
+
+
+def _collect_worker(conn: Connection, cfg: Config) -> None:
+    """Processo di raccolta: riceve pesi, pool e win-rate aggiornati e risponde con le sue decisioni."""
+    torch.set_num_threads(1)
+    play = SelfPlay(cfg)
+    model = make_model(play.games[0], cfg)
+    torch.manual_seed(cfg.seed)
+    try:
+        while True:
+            weights, play.rate, play.char_rate, new = conn.recv()
+            model.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+            if new:
+                play.snapshots[new] = copy.deepcopy(model).requires_grad_(False)
+            for name in set(play.snapshots) - set(play.rate):  # usciti dal pool
+                del play.snapshots[name]
+            conn.send((play.collect(model), play.finished, play.rate, play.char_rate))
+            play.finished = []
+    except (EOFError, BrokenPipeError):  # chi allena ha finito
+        return
+
+
+def _merge_rates(before: list[float], after: Sequence[list[float]]) -> list[float]:
+    """Win-rate dopo una raccolta: ogni processo è partito da `before`, gli spostamenti si sommano."""
+    start = np.array(before)
+    return (start + (np.array(after) - start).sum(0)).clip(0, 1).tolist()
+
+
+class ParallelPlay(SelfPlay):
+    """`SelfPlay` divisa in `cfg.workers` processi da un thread. La raccolta interroga una trentina di reti
+    diverse quasi una decisione alla volta: più thread nello stesso processo non la accelerano, più processi
+    sì. Qui restano il pool e i win-rate della league, uguali per tutti i processi, che li ricevono coi pesi."""
+
+    def __init__(self, cfg: Config):
+        if cfg.envs % cfg.workers:
+            raise ValueError(f"envs ({cfg.envs}) dev'essere un multiplo di workers ({cfg.workers})")
+        if cfg.bc_share or cfg.bc_opponent or cfg.extra_opponent:
+            raise ValueError("con workers gli avversari BC ed extra non ci sono")
+        super().__init__(replace(cfg, envs=1))
+        self._new_snapshot = ""
+        self.pipes: list[Connection] = []
+        self.processes = []
+        context = multiprocessing.get_context("spawn")
+        for k in range(cfg.workers):
+            here, there = context.Pipe()
+            process = context.Process(target=_collect_worker, args=(there, worker_config(cfg, k)), daemon=True)
+            process.start()
+            there.close()  # resta aperta solo nel processo: se muore, `recv` dà errore invece di aspettare
+            self.pipes.append(here)
+            self.processes.append(process)
+
+    def snapshot(self, model: Policy) -> None:
+        super().snapshot(model)
+        self._new_snapshot = f"snapshot{self.taken}"  # i processi lo copiano dai pesi della prossima raccolta
+
+    def collect(self, model: Policy) -> dict[str, np.ndarray]:
+        weights = {k: v.numpy() for k, v in model.state_dict().items()}
+        for pipe in self.pipes:
+            pipe.send((weights, self.rate, self.char_rate, self._new_snapshot))
+        self._new_snapshot = ""
+        batches, finished, rates, char_rates = zip(*[pipe.recv() for pipe in self.pipes])
+        self.finished += [game for games in finished for game in games]
+        self.rate = {name: _merge_rates(r, [other[name] for other in rates]) for name, r in self.rate.items()}
+        self.char_rate = _merge_rates(self.char_rate, char_rates)
+        rows = tables_ = 0
+        for b in batches:  # gli indici di ogni processo partono da zero
+            b["next"][b["next"] >= 0] += rows
+            b["adj_index"] += tables_
+            rows += len(b["action"])
+            tables_ += len(b["adj_table"])
+        return {k: np.concatenate([b[k] for b in batches]) for k in batches[0]}
+
+
 def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config,
            ref: Policy | None = None, kl_coef: float = 0.0, value_only: bool = False) -> dict[str, float]:
     dev = next(model.parameters()).device
@@ -1001,7 +1080,7 @@ def train(cfg: Config, out: Path) -> Policy:
     if cfg.threads > 0:
         torch.set_num_threads(cfg.threads)
     torch.manual_seed(cfg.seed)
-    play = SelfPlay(cfg)
+    play = ParallelPlay(cfg) if cfg.workers else SelfPlay(cfg)
     model = make_model(play.games[0], cfg)
     ref: Policy | FactionNets | None = None
     if cfg.init_from:

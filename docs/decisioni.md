@@ -699,8 +699,20 @@ quello i consigli non valgono.
 - *Metro.* `best.pt` segue la media contro Greedy ai tavoli misti, l'unico avversario che gioca tutte e dieci
   le fazioni. Contro TuberAi si misura il tavolo base, per accorgersi se la rete disimpara.
 - *Assistente.* In 4 con le fazioni base resta la rete di prima; quella nuova serve per gli altri tavoli.
+- *Raccolta in sei processi (`--workers 6`).* Raccogliere 8.192 decisioni costava 8,4-10 s, contro i 2,3
+  dell'aggiornamento su GPU: la raccolta interroga una trentina di reti diverse quasi una decisione alla volta.
+  Con sei processi da un thread e il pool pieno costa 1,7 s, e un giro intero passa da 11-12 a 4,2 s: nella
+  stessa notte 6.000 iterazioni invece di 2.500. Il pool e i win-rate della league restano gli stessi per tutti,
+  uniti a ogni raccolta. Scartati: più thread (non la accelerano), compilare la rete (7,3 s), dimezzare le
+  partite di league (6,4 s, e cambia l'allenamento). Senza l'opzione tutto resta com'era.
 
 **Limite.** Le regole delle sei fazioni nuove non sono mai state confrontate col gioco digitale, e le letture
 D22–D27 sono ancora aperte: se una cambia molto, la rete va riallenata.
 
-**Stato.** Codice pronto; prova corta e allenamento li fa partire Pietro.
+**Prova corta** (22/12, 60 iterazioni, sei minuti). Contro soli Greedy ai tavoli misti, 48 partite a fazione
+(±7 punti) sugli stessi semi: media da 40% a 48%. Riverfolk da 9% a 85%, Duchy da 25% a 44%, Lizard da 15% a
+25%; Corvid (17%) e Keepers (3%) quasi fermi, Hundreds stabili al 54%. Le base scendono di 2-14 punti (62%, 73%,
+67%, 50%), senza crollare.
+
+**Stato.** Allenamento della notte (6.000 iterazioni, learning rate da 2e-4 al 15%) partito il 23/12, dopo il via
+di Pietro. L'esito va scritto qui.
