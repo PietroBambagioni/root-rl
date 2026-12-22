@@ -198,15 +198,12 @@ def _run_worker(
 
     def _get_policy(oracle_fac: str, job_level: str) -> Any:
         ckpt_path = fac_ckpts.get(oracle_fac, checkpoint)
-        eff_level = job_level if (search and search.get("level") == "auto") else (search.get("level", "") if search else "")
-        key = (ckpt_path, eff_level)
+        s_cfg = search_config_for(search, oracle_fac, job_level)
+        key = (ckpt_path, s_cfg["level"] if s_cfg else "")
         if key not in policy_cache:
-            if search:
+            if s_cfg:
                 from rl.search import SearchConfig, make_search_policy_fn
 
-                s_cfg = dict(search)
-                if s_cfg.get("level") == "auto":
-                    s_cfg["level"] = job_level
                 policy_cache[key] = make_search_policy_fn(
                     Path(ckpt_path), SearchConfig(**s_cfg, seed=bottle_idx), threads=1
                 )
@@ -397,18 +394,39 @@ def did_win(game_results: dict[str, dict[str, Any]], faction: str, won: bool) ->
     return bool(res["didWin"]) if res is not None and "didWin" in res else won
 
 
-def filter_factions(jobs: list[dict[str, Any]], names: str) -> list[dict[str, Any]]:
-    """Solo le partite delle fazioni indicate (nomi brevi separati da virgole, es. "vagabond,alliance";
-    vuoto = tutte), con i seed del piano completo: restano appaiabili con un benchmark su tutte."""
+def faction_names(names: str, flag: str) -> list[str]:
+    """Nomi brevi separati da virgole (es. "vagabond,alliance") → fazioni del gioco nell'ordine di
+    `ORACLE_FACTIONS`; vuoto = nessuna. `flag` serve solo al messaggio d'errore."""
     wanted = {n.strip().lower() for n in names.split(",") if n.strip()}
-    if not wanted:
-        return jobs
     known = {SHORT_NAME[f].lower(): f for f in ORACLE_FACTIONS}
     unknown = wanted - known.keys()
     if unknown:
-        raise ValueError(f"--factions: fazioni sconosciute {sorted(unknown)} (usa {sorted(known)})")
-    keep = {known[n] for n in wanted}
+        raise ValueError(f"{flag}: fazioni sconosciute {sorted(unknown)} (usa {sorted(known)})")
+    return [f for f in ORACLE_FACTIONS if SHORT_NAME[f].lower() in wanted]
+
+
+def filter_factions(jobs: list[dict[str, Any]], names: str) -> list[dict[str, Any]]:
+    """Solo le partite delle fazioni indicate (nomi brevi separati da virgole, es. "vagabond,alliance";
+    vuoto = tutte), con i seed del piano completo: restano appaiabili con un benchmark su tutte."""
+    keep = set(faction_names(names, "--factions"))
+    if not keep:
+        return jobs
     return [j for j in jobs if j["faction"] in keep]
+
+
+def search_config_for(search: dict[str, Any] | None, oracle_fac: str, job_level: str) -> dict[str, Any] | None:
+    """Parametri di `rl.search.SearchConfig` per una partita in cui l'agente gioca `oracle_fac`
+    (T4.5): `None` se la ricerca è spenta o esclusa per quella fazione (`--search-factions`, chiave
+    `factions`); `level="auto"` diventa il livello dell'IA del tavolo."""
+    if not search:
+        return None
+    factions = search.get("factions")
+    if factions is not None and oracle_fac not in factions:
+        return None
+    cfg = {k: v for k, v in search.items() if k != "factions"}
+    if cfg.get("level") == "auto":
+        cfg["level"] = job_level
+    return cfg
 
 
 def build_jobs(
@@ -729,13 +747,42 @@ def main() -> None:
                         help="scarto minimo dei rollout per cambiare la mossa della rete")
     parser.add_argument("--search-crn-z", type=float, default=0.0,
                         help="se > 0, richiede anche un t-score appaiato CRN >= valore indicato")
+    parser.add_argument("--search-factions", type=str, default="",
+                        help="T4.5: fazioni dell'agente che usano la ricerca (es. 'eyrie,vagabond'; vuoto = tutte), "
+                             "le altre giocano con la sola rete")
+    parser.add_argument("--search-viewer-policy", choices=("tuber", "net"), default="tuber",
+                        help="T4.5: chi gioca il nostro seggio nei rollout (tuber = TuberAi a --search-viewer-level, "
+                             "net = la rete)")
+    parser.add_argument("--search-depth", type=int, default=0,
+                        help="T4.5, con 'net': 0 = rollout fino alla fine (A); d > 0 = valore della rete "
+                             "dal d-esimo nostro turno successivo (B)")
+    parser.add_argument("--search-lambda", type=float, default=1.0,
+                        help="T4.5, con --search-depth > 0: peso del valore della rete nella foglia "
+                             "(il resto è un rollout TuberAi)")
+    parser.add_argument("--search-opponent-policy", choices=("tuber", "net"), default="tuber",
+                        help="T4.5, con 'net' nel nostro seggio: chi gioca gli avversari nei rollout "
+                             "(tuber = TuberAi a --search-level, net = la rete)")
     args = parser.parse_args()
     search = (
         {"rollouts": args.search_rollouts, "top_k": args.search_top_k, "level": args.search_level,
          "viewer_level": args.search_viewer_level or None,
-         "threads": args.search_threads, "margin": args.search_margin, "crn_z": args.search_crn_z}
+         "threads": args.search_threads, "margin": args.search_margin, "crn_z": args.search_crn_z,
+         "viewer_policy": args.search_viewer_policy, "depth": args.search_depth, "lam": args.search_lambda,
+         "opponent_policy": args.search_opponent_policy}
         if args.search_rollouts > 0 else None
     )
+    try:
+        search_factions = faction_names(args.search_factions, "--search-factions")
+        if search is not None:
+            from rl.search import SearchConfig
+
+            SearchConfig(**search)  # parametri incoerenti: errore subito, non nei worker
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
+    if search_factions:
+        if search is None:
+            raise SystemExit("--search-factions richiede --search-rollouts > 0")
+        search["factions"] = search_factions
     checkpoints_by_faction: dict[str, str] = {}
     for oracle_fac, p in (
         ("MarquiseDeCat", args.checkpoint_marquise),

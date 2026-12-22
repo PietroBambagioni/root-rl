@@ -18,6 +18,7 @@ Il piano completo e lo stato dei task sono in `PLAN.md`.
 4. **Se una regola è ambigua, fermati e chiedi.** Non inventare. Scrivi la domanda citando la sezione della Law.
 5. **Prima i test, poi il codice.** Il task è finito solo quando i test passano.
 6. **Un commit per ogni task funzionante e testato.** Mai committare con test rossi.
+7. **Registra le decisioni in `docs/decisioni.md`** (il formato è in testa al file): ogni scelta che il codice da solo non spiega, cioè alternative scartate, parametri scelti dai dati, esperimenti abbandonati, cose rimosse e deviazioni da quanto concordato. Una decisione che spetta a Pietro va scritta come proposta con lo **Stato** aperto. Quando arriva l'esito, aggiorna la voce esistente invece di aprirne una nuova.
 
 ## Come si esegue un task
 1. Leggi il task in `PLAN.md`: obiettivo, file da toccare, criterio "fatto quando".
@@ -65,6 +66,6 @@ Se c'è un task, mettilo davanti alla descrizione.
 | `tests/` | Test Python, divisi per area: `engine/`, `oracle/`, `rl/`, `vision/` | sì |
 | `tools/` | Script: `oracle/` (gioco digitale, log della mod, replay e benchmark), `training/` (BC, avanzamento, viewer), `vision/` | sì (tranne `tools/bin/`) |
 | `data/` | Dati di gioco **fattuali** in JSON (grafo delle mappe, semi, slot, costi e VP delle carte) generati da `tools/oracle/save_reader.py`. Niente testi delle carte né immagini | sì |
-| `docs/` | PDF delle regole | **no** (solo locale) |
+| `docs/` | PDF delle regole e note in Markdown, fra cui `decisioni.md` (registro delle decisioni) e `stato_agente_rl.md` | solo i `.md` (i PDF restano locali) |
 | `game/` | Copia del gioco digitale | **no** |
 | `extracted/` | Dump del codice e degli asset del gioco | **no** |

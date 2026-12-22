@@ -141,6 +141,312 @@ pub fn rollout_matrix(
     })
 }
 
+/// Seed della `TuberAi` di `player` nel rollout `rollout`, come in [`rollout_matrix`]: serve a
+/// riprodurre un rollout guidando dall'esterno lo stesso seggio con la stessa IA.
+pub fn rollout_ai_seed(seed: u64, rollout: usize, player: usize) -> u64 {
+    mix(mix(seed, rollout as u64), player as u64 + 1)
+}
+
+/// Parametri di [`RolloutBatch`].
+#[derive(Clone, Copy, Debug)]
+pub struct BatchConfig {
+    /// Mondi campionati per candidata.
+    pub rollouts: usize,
+    /// Livello di `TuberAi` per gli avversari.
+    pub difficulty: AiDifficulty,
+    /// Livello di `TuberAi` per il seggio di chi decide quando una foglia si gioca fino in fondo
+    /// ([`RolloutBatch::playout_leaves`]; `None` = uguale a `difficulty`).
+    pub viewer_difficulty: Option<AiDifficulty>,
+    pub seed: u64,
+    /// Passi (decisioni ed esiti casuali) oltre i quali la partita simulata è considerata patta.
+    pub max_steps: usize,
+    pub threads: usize,
+    /// `None`: rollout fino alla fine (opzione A). `Some(d)`: il rollout si ferma (foglia) alla
+    /// prima decisione di chi decide dall'inizio del suo `d`-esimo turno successivo (opzione B).
+    pub depth: Option<u32>,
+    /// Anche le decisioni degli avversari le prende il chiamante (es. la rete come modello degli
+    /// avversari) invece delle loro `TuberAi`, che giocano solo in `playout_leaves`.
+    pub caller_opponents: bool,
+    /// Indice del primo mondo: il lotto gioca i mondi `first_world..first_world + rollouts`, gli
+    /// stessi del lotto intero (mondi a stadi, D11 in `docs/decisioni.md`).
+    pub first_world: usize,
+}
+
+/// Stato di uno slot (un mondo × una candidata) di [`RolloutBatch`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SlotStatus {
+    /// Da far avanzare con [`RolloutBatch::advance`].
+    Running,
+    /// Tocca a un seggio guidato dal chiamante: serve [`RolloutBatch::apply`].
+    Waiting,
+    /// Raggiunta la profondità: lo stato va valutato da fuori o finito con `playout_leaves`.
+    Leaf,
+    /// Partita finita (o oltre `max_steps`): quota di vittoria di chi decide, come in `play_out`.
+    Done(f64),
+}
+
+struct Slot {
+    g: GameState,
+    /// Una IA per seggio; quella di chi decide gioca solo in `playout_leaves`.
+    ais: Vec<TuberAi>,
+    steps: usize,
+    /// Indice assoluto del turno (`(giro − 1) · N + giocatore di turno`) all'ultimo passo.
+    turn_index: u64,
+    /// Turni di chi decide cominciati dopo lo stato di partenza.
+    viewer_turns: u32,
+    status: SlotStatus,
+}
+
+fn turn_index(g: &GameState) -> u64 {
+    u64::from(g.turn().saturating_sub(1)) * g.num_players() as u64 + g.current_player() as u64
+}
+
+/// Numero di `k` in `(prev, new]` con `k ≡ viewer (mod n)`: inizi di turno di chi decide.
+fn viewer_turn_starts(prev: u64, new: u64, viewer: u64, n: u64) -> u32 {
+    let upto = |x: u64| if x < viewer { 0 } else { (x - viewer) / n + 1 };
+    (upto(new) - upto(prev)) as u32
+}
+
+impl Slot {
+    fn after_transition(&mut self, viewer: usize) {
+        self.steps += 1;
+        let n = self.g.num_players() as u64;
+        let new = turn_index(&self.g);
+        self.viewer_turns += viewer_turn_starts(self.turn_index, new, viewer as u64, n);
+        self.turn_index = new;
+    }
+
+    /// Con una sola azione legale il chiamante non ha scelta (la rete prenderebbe quella): la
+    /// applica e restituisce `true`. Il 28% delle decisioni della rete nei rollout di C1 (D11).
+    fn apply_forced(&mut self, viewer: usize) -> Result<bool, String> {
+        let legal = self.g.legal_actions();
+        let [action] = legal.as_slice() else {
+            return Ok(false);
+        };
+        self.g.apply(*action).map_err(|e| format!("{e:?}"))?;
+        self.after_transition(viewer);
+        Ok(true)
+    }
+
+    /// Avanza fino alla prossima decisione di un seggio guidato dal chiamante (o alla fine). Con
+    /// `viewer_by_ai` tutti i seggi li giocano le loro `TuberAi` e si arriva sempre alla fine.
+    fn run(&mut self, viewer: usize, cfg: &BatchConfig, viewer_by_ai: bool) -> Result<(), String> {
+        let n = self.g.num_players();
+        while self.status == SlotStatus::Running {
+            // stesso ordine di controlli di `play_out`: prima il limite di passi, poi la fine
+            if self.steps >= cfg.max_steps {
+                self.status = SlotStatus::Done(1.0 / n as f64);
+                break;
+            }
+            match self.g.pending() {
+                Pending::GameOver { winners } => {
+                    self.status = SlotStatus::Done(if winners.contains(&viewer) {
+                        1.0 / winners.len() as f64
+                    } else {
+                        0.0
+                    });
+                }
+                Pending::Chance(_) => {
+                    let outcome = self.g.sample_chance().map_err(|e| format!("{e:?}"))?;
+                    self.g
+                        .resolve_chance(outcome)
+                        .map_err(|e| format!("{e:?}"))?;
+                    self.after_transition(viewer);
+                }
+                Pending::Decision { player, .. } if *player == viewer && !viewer_by_ai => {
+                    // prima la foglia: anche una decisione forzata alla profondità è la foglia
+                    if cfg.depth.is_some_and(|d| self.viewer_turns >= d) {
+                        self.status = SlotStatus::Leaf;
+                    } else if !self.apply_forced(viewer)? {
+                        self.status = SlotStatus::Waiting;
+                    }
+                }
+                Pending::Decision { .. } if cfg.caller_opponents && !viewer_by_ai => {
+                    if !self.apply_forced(viewer)? {
+                        self.status = SlotStatus::Waiting;
+                    }
+                }
+                Pending::Decision { player, .. } => {
+                    let player = *player;
+                    let action = self.ais[player]
+                        .choose_action(&self.g)
+                        .ok_or_else(|| format!("nessuna azione per il seggio {player}"))?;
+                    self.g.apply(action).map_err(|e| format!("{e:?}"))?;
+                    self.after_transition(viewer);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Rollout determinizzati in cui le decisioni di chi decide (e, con `caller_opponents`, anche
+/// quelle degli avversari) le prende il chiamante (la rete, in Python), PLAN T4.5. Gli slot sono `rollouts × candidates` (indice `rollout · candidates +
+/// candidata`), con gli stessi mondi, seed e IA avversarie di [`rollout_matrix`]: guidando il
+/// nostro seggio con la `TuberAi` di [`rollout_ai_seed`] si ottengono gli stessi valori.
+pub struct RolloutBatch {
+    viewer: usize,
+    candidates: usize,
+    cfg: BatchConfig,
+    slots: Vec<Slot>,
+}
+
+impl RolloutBatch {
+    pub fn new(state: &GameState, candidates: &[usize], cfg: BatchConfig) -> Result<Self, String> {
+        let Pending::Decision { player: viewer, .. } = state.pending() else {
+            return Err("nessuna decisione in attesa".into());
+        };
+        let viewer = *viewer;
+        if cfg.rollouts == 0 || candidates.is_empty() {
+            return Err("servono almeno un rollout e una candidata".into());
+        }
+        let n = state.num_players();
+        let root_turn = turn_index(state);
+        let mut slots = Vec::with_capacity(cfg.rollouts * candidates.len());
+        for i in cfg.first_world..cfg.first_world + cfg.rollouts {
+            let world = state.determinize(viewer, mix(cfg.seed, i as u64));
+            for &index in candidates {
+                let mut g = world.clone();
+                let action = g
+                    .decode_action(index)
+                    .ok_or_else(|| format!("azione {index} non legale"))?;
+                g.apply(action).map_err(|e| format!("{e:?}"))?;
+                let ais = (0..n)
+                    .map(|p| {
+                        let d = if p == viewer {
+                            cfg.viewer_difficulty.unwrap_or(cfg.difficulty)
+                        } else {
+                            cfg.difficulty
+                        };
+                        TuberAi::new(d, rollout_ai_seed(cfg.seed, i, p))
+                    })
+                    .collect();
+                let turn = turn_index(&g);
+                slots.push(Slot {
+                    viewer_turns: viewer_turn_starts(root_turn, turn, viewer as u64, n as u64),
+                    g,
+                    ais,
+                    steps: 0,
+                    turn_index: turn,
+                    status: SlotStatus::Running,
+                });
+            }
+        }
+        Ok(Self {
+            viewer,
+            candidates: candidates.len(),
+            cfg,
+            slots,
+        })
+    }
+
+    pub fn viewer(&self) -> usize {
+        self.viewer
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn status(&self, slot: usize) -> SlotStatus {
+        self.slots[slot].status
+    }
+
+    pub fn state(&self, slot: usize) -> &GameState {
+        &self.slots[slot].g
+    }
+
+    fn with_status(&self, status: SlotStatus) -> Vec<usize> {
+        (0..self.slots.len())
+            .filter(|&s| self.slots[s].status == status)
+            .collect()
+    }
+
+    /// Slot in cui tocca a un seggio guidato dal chiamante.
+    pub fn waiting(&self) -> Vec<usize> {
+        self.with_status(SlotStatus::Waiting)
+    }
+
+    /// Slot fermi alla profondità `depth`.
+    pub fn leaves(&self) -> Vec<usize> {
+        self.with_status(SlotStatus::Leaf)
+    }
+
+    fn run_all(&mut self, viewer_by_ai: bool) -> Result<(), String> {
+        let threads = self.cfg.threads.clamp(1, self.slots.len().max(1));
+        let chunk = self.slots.len().div_ceil(threads).max(1);
+        let (viewer, cfg) = (self.viewer, self.cfg);
+        thread::scope(|s| {
+            let handles: Vec<_> = self
+                .slots
+                .chunks_mut(chunk)
+                .map(|part| {
+                    s.spawn(move || {
+                        part.iter_mut()
+                            .try_for_each(|slot| slot.run(viewer, &cfg, viewer_by_ai))
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join()
+                    .map_err(|_| "thread dei rollout interrotto".to_string())??;
+            }
+            Ok(())
+        })
+    }
+
+    /// Fa avanzare in parallelo gli slot in corso (caso e seggi delle `TuberAi`) finché ognuno
+    /// aspetta il chiamante, è una foglia o è finito. Deterministico con qualunque numero di thread.
+    pub fn advance(&mut self) -> Result<(), String> {
+        self.run_all(false)
+    }
+
+    /// Applica la decisione del seggio di turno (indice dello spazio piatto) in uno slot che aspetta.
+    pub fn apply(&mut self, slot: usize, index: usize) -> Result<(), String> {
+        let viewer = self.viewer;
+        let s = &mut self.slots[slot];
+        if s.status != SlotStatus::Waiting {
+            return Err(format!("lo slot {slot} non aspetta una decisione"));
+        }
+        let action =
+            s.g.decode_action(index)
+                .ok_or_else(|| format!("azione {index} non legale"))?;
+        s.g.apply(action).map_err(|e| format!("{e:?}"))?;
+        s.after_transition(viewer);
+        s.status = SlotStatus::Running;
+        Ok(())
+    }
+
+    /// Gioca fino in fondo le foglie con le `TuberAi` dello slot in tutti i seggi.
+    pub fn playout_leaves(&mut self) -> Result<(), String> {
+        for s in &mut self.slots {
+            if s.status == SlotStatus::Leaf {
+                s.status = SlotStatus::Running;
+            }
+        }
+        self.run_all(true)
+    }
+
+    /// Matrice `rollouts × candidates`: la quota di vittoria degli slot finiti, `None` per gli altri.
+    pub fn values(&self) -> Vec<Vec<Option<f64>>> {
+        self.slots
+            .chunks(self.candidates)
+            .map(|row| {
+                row.iter()
+                    .map(|s| match s.status {
+                        SlotStatus::Done(v) => Some(v),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
 /// Quota di vittoria media di chi decide in `state` per ogni azione candidata (indici dello
 /// spazio piatto, `GameState::encode_action`). Deterministica per `cfg.seed`, qualunque sia il
 /// numero di thread.
