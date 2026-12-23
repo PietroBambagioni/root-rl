@@ -25,7 +25,7 @@ MIXED_CHECKPOINT = CHECKPOINTS / "t411_ten_factions" / "best.pt"
 # C1 a stadi (D11 in docs/decisioni.md)
 EXPERT = SearchConfig(rollouts=32, top_k=4, level="hard", threads=2, margin=0.02, viewer_policy="net", depth=1,
                       opponent_policy="net", prune_z=2.0)
-BASE_TABLE = {"marquise", "eyrie", "alliance", "vagabond"}
+BASE_FACTIONS = {"marquise", "eyrie", "alliance", "vagabond"}
 LONGEST_PLAN = 40
 
 
@@ -69,9 +69,9 @@ _load = lru_cache(maxsize=2)(Expert)
 
 
 def expert_for(factions: Iterable[str], base: Path = CHECKPOINT, mixed: Path = MIXED_CHECKPOINT) -> Expert:
-    """L'Esperto del tavolo (D31): in 4 con le fazioni base la rete allenata solo lì, altrove quella a dieci
-    fazioni, se c'è."""
-    return _load(base if set(factions) == BASE_TABLE or not mixed.exists() else mixed)
+    """L'Esperto del tavolo (D31): con sole fazioni base la rete allenata su quelle, che è più forte anche in 2 e
+    in 3; altrove quella a dieci fazioni, se c'è."""
+    return _load(base if BASE_FACTIONS.issuperset(factions) or not mixed.exists() else mixed)
 
 
 @dataclass(frozen=True)

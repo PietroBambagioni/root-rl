@@ -114,6 +114,10 @@ class Config:
     extra_opponent: str = ""  # checkpoint avversario forte congelato aggiuntivo (es. v15)
     extra_share: float = 0.0  # quota dedicata contro `extra_opponent`
     mixed_opponents: bool = False  # campiona ogni seggio non-learner indipendentemente
+    # T4.11: anche tavoli di soli Random e di soli Greedy (`LADDER`), oltre a quelli di league. Ogni fazione gioca
+    # più spesso il tipo di tavolo dove il suo esito è più incerto: chi perde sempre non impara niente
+    ladder: bool = False
+    skip_forced: bool = False  # T4.11: le decisioni con una sola mossa legale si giocano senza metterle fra i dati
     train_factions: str = ""  # se impostato (es. "vagabond"), il learner gioca solo queste fazioni
     lr_min_frac: float = 0.0  # frazione minima del LR a fine run (0 = scende linearmente a 0)
     kl_decay_iters: int = 0  # se > 0, l'ancora KL decade a 0 in questo numero di iterazioni
@@ -124,6 +128,9 @@ class Config:
     vagabond_char_pfsp: bool = False
     threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
     workers: int = 0  # T4.11: processi che raccolgono le partite, `envs` divise fra loro; 0 = in questo
+    # T4.11, con `workers`: si raccoglie il blocco dopo mentre si aggiorna la rete, quindi con i pesi di un
+    # aggiornamento prima; il rapporto di PPO è già rispetto a chi ha giocato
+    overlap: bool = False
     # device per `update()` ("cpu" | "auto", con auto = cuda -> mps -> cpu); raccolta/eval restano su CPU
     update_device: str = "cpu"
     # T4.10: punti Simpatia del gioco digitale invece della plancia (Law 8.4.2.III), per i
@@ -511,10 +518,16 @@ def tensors(obs: list, masks: list, adjs: list):
 
 
 Opponent = Callable[[root_rs.Game, np.random.Generator], int]
+# i tipi di tavolo di `Config.ladder`, dal più facile, e chi siede a tutti gli altri posti (None: la league)
+LADDER = {"all_random": "random", "all_greedy": "greedy", "league": None}
 
 
 def random_opponent(game: root_rs.Game, rng: np.random.Generator) -> int:
     return int(rng.choice(np.flatnonzero(game.action_mask())))
+
+
+def only_move(game: root_rs.Game, rng: np.random.Generator) -> int:
+    return int(np.flatnonzero(game.action_mask())[0])
 
 
 class SelfPlay:
@@ -545,6 +558,8 @@ class SelfPlay:
         self.rate: dict[str, list[float]] = {name: [0.5] * len(ALL_FACTIONS) for name in self.fixed}
         if cfg.tuber_opponent:
             self.rate["tuber"] = [0.5] * len(ALL_FACTIONS)
+        if cfg.ladder:
+            self.rate.update({kind: [0.5] * len(ALL_FACTIONS) for kind in LADDER})
         self.taken = 0
         self._spawned = 0
         probe = new_game(self.map_json, self.cards_json, 0, cfg.random_suits, self.tables[0][0])
@@ -666,6 +681,12 @@ class SelfPlay:
             share = np.clip(behind / max(behind.sum(), 1e-9), 0.4 / n, 1.6 / n)
             seat = cands[int(self.rng.choice(n, p=share / share.sum()))]
         others = [f for f in seated if f != seat]
+        if self.cfg.ladder:
+            w = np.array([self._weight(kind, seat) for kind in LADDER])
+            kind = list(LADDER)[int(self.rng.choice(len(w), p=w / w.sum()))]
+            if (name := LADDER[kind]) is not None:
+                return seat, kind, {f: (name, self.fixed[name]) for f in others}
+            return seat, kind, {f: self._draw_one_opponent(seat, map_name, [f]) for f in others}
         if self.cfg.mixed_opponents:
             return seat, "mixed", {f: self._draw_one_opponent(seat, map_name, [f]) for f in others}
         name, opp = self._draw_one_opponent(seat, map_name, others)
@@ -682,20 +703,24 @@ class SelfPlay:
             del self.snapshots[drop], self.rate[drop]
 
     def _play_opponents(self, step: Callable[[int, int], None]) -> None:
-        """Fa muovere gli avversari della league finché in ogni partita decide il learner."""
+        """Fa muovere gli avversari della league finché in ogni partita decide il learner (con `skip_forced`,
+        finché ha una scelta vera)."""
         while True:
             groups: dict[int, tuple[Any, list[int]]] = {}
             for i, (g, o) in enumerate(zip(self.games, self.opponent)):
-                if o is not None and g.decider != player_of(o[0], self.order[i]):
-                    if isinstance(o[2], dict):
-                        opp = o[2][faction_of(g.decider, self.order[i])][1]
-                    else:
-                        opp = o[2]
-                    entry = groups.get(id(opp))
-                    if entry is None:
-                        groups[id(opp)] = (opp, [i])
-                    else:
-                        entry[1].append(i)
+                if o is None or g.decider == player_of(o[0], self.order[i]):
+                    if not self.cfg.skip_forced or np.count_nonzero(g.action_mask()) > 1:
+                        continue
+                    opp = only_move
+                elif isinstance(o[2], dict):
+                    opp = o[2][faction_of(g.decider, self.order[i])][1]
+                else:
+                    opp = o[2]
+                entry = groups.get(id(opp))
+                if entry is None:
+                    groups[id(opp)] = (opp, [i])
+                else:
+                    entry[1].append(i)
             if not groups:
                 return
             for opp, idx in groups.values():
@@ -752,7 +777,7 @@ class SelfPlay:
             if o is not None:
                 win_val = 1 / players if won is None else float(seat in won)
                 if isinstance(o[2], dict):
-                    seen_names = {nm for nm, _ in o[2].values()}
+                    seen_names = {o[1], *(nm for nm, _ in o[2].values())}
                     for nm in seen_names:
                         if nm in self.rate:
                             r = self.rate[nm]
@@ -818,21 +843,28 @@ def worker_config(cfg: Config, k: int) -> Config:
     return replace(cfg, envs=cfg.envs // cfg.workers, seed=cfg.seed + 1_000 * (k + 1))
 
 
-def _collect_worker(conn: Connection, cfg: Config) -> None:
-    """Processo di raccolta: riceve pesi, pool e win-rate aggiornati e risponde con le sue decisioni."""
+def _collect_worker(conn: Connection, cfg: Config, weights: Any, observations: dict[str, Any]) -> None:
+    """Processo di raccolta: riceve pesi, pool e win-rate aggiornati e risponde con le sue decisioni. I pesi e le
+    osservazioni stanno in memoria condivisa, il resto passa da `conn`."""
     torch.set_num_threads(1)
     play = SelfPlay(cfg)
     model = make_model(play.games[0], cfg)
     torch.manual_seed(cfg.seed)
     try:
         while True:
-            weights, play.rate, play.char_rate, new = conn.recv()
-            model.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+            play.rate, play.char_rate, new = conn.recv()
+            start = 0
+            for v in model.state_dict().values():
+                v.copy_(torch.frombuffer(weights, dtype=v.dtype, count=v.numel(), offset=4 * start).view_as(v))
+                start += v.numel()
             if new:
                 play.snapshots[new] = copy.deepcopy(model).requires_grad_(False)
             for name in set(play.snapshots) - set(play.rate):  # usciti dal pool
                 del play.snapshots[name]
-            conn.send((play.collect(model), play.finished, play.rate, play.char_rate))
+            batch = play.collect(model)
+            for name, block in observations.items():
+                np.frombuffer(block, np.float32)[:] = batch.pop(name).ravel()
+            conn.send((batch, play.finished, play.rate, play.char_rate))
             play.finished = []
     except (EOFError, BrokenPipeError):  # chi allena ha finito
         return
@@ -856,12 +888,23 @@ class ParallelPlay(SelfPlay):
             raise ValueError("con workers gli avversari BC ed extra non ci sono")
         super().__init__(replace(cfg, envs=1))
         self._new_snapshot = ""
+        self._collecting = False
         self.pipes: list[Connection] = []
         self.processes = []
+        # pesi e osservazioni sono quasi tutti i dati: da un tubo passerebbero in più di mezzo secondo a raccolta
+        self.observations: list[dict[str, np.ndarray]] = []
         context = multiprocessing.get_context("spawn")
+        weights = context.RawArray("f", sum(v.numel() for v in make_model(self.games[0], cfg).state_dict().values()))
+        self.weights = np.frombuffer(weights, np.float32)
+        decisions = cfg.envs // cfg.workers * cfg.steps
+        shapes = {name: (decisions, *x.shape) for name, x in zip(("clearings", "global"), self.games[0].observe(0))}
         for k in range(cfg.workers):
             here, there = context.Pipe()
-            process = context.Process(target=_collect_worker, args=(there, worker_config(cfg, k)), daemon=True)
+            blocks = {name: context.RawArray("f", int(np.prod(shape))) for name, shape in shapes.items()}
+            self.observations.append({name: np.frombuffer(block, np.float32).reshape(shapes[name])
+                                      for name, block in blocks.items()})
+            process = context.Process(target=_collect_worker, args=(there, worker_config(cfg, k), weights, blocks),
+                                      daemon=True)
             process.start()
             there.close()  # resta aperta solo nel processo: se muore, `recv` dà errore invece di aspettare
             self.pipes.append(here)
@@ -872,13 +915,26 @@ class ParallelPlay(SelfPlay):
         self._new_snapshot = f"snapshot{self.taken}"  # i processi lo copiano dai pesi della prossima raccolta
 
     def collect(self, model: Policy) -> dict[str, np.ndarray]:
-        weights = {k: v.numpy() for k, v in model.state_dict().items()}
+        if not self._collecting:
+            self._start(model)
+        batch = self._finish()
+        if self.cfg.overlap:
+            self._start(model)
+        return batch
+
+    def _start(self, model: Policy) -> None:
+        self.weights[:] = np.concatenate([v.numpy().ravel() for v in model.state_dict().values()])
         for pipe in self.pipes:
-            pipe.send((weights, self.rate, self.char_rate, self._new_snapshot))
-        self._new_snapshot = ""
+            pipe.send((self.rate, self.char_rate, self._new_snapshot))
+        self._new_snapshot, self._collecting = "", True
+
+    def _finish(self) -> dict[str, np.ndarray]:
         batches, finished, rates, char_rates = zip(*[pipe.recv() for pipe in self.pipes])
+        self._collecting = False
         self.finished += [game for games in finished for game in games]
-        self.rate = {name: _merge_rates(r, [other[name] for other in rates]) for name, r in self.rate.items()}
+        # uno snapshot preso dopo l'inizio di questa raccolta non ha ancora giocato
+        self.rate = {name: _merge_rates(r, [other[name] for other in rates]) if name in rates[0] else r
+                     for name, r in self.rate.items()}
         self.char_rate = _merge_rates(self.char_rate, char_rates)
         rows = tables_ = 0
         for b in batches:  # gli indici di ogni processo partono da zero
@@ -886,7 +942,9 @@ class ParallelPlay(SelfPlay):
             b["adj_index"] += tables_
             rows += len(b["action"])
             tables_ += len(b["adj_table"])
-        return {k: np.concatenate([b[k] for b in batches]) for k in batches[0]}
+        # copiate prima che la prossima raccolta le riscriva
+        whole = {k: np.concatenate([b[k] for b in batches]) for k in batches[0]}
+        return whole | {k: np.concatenate([o[k] for o in self.observations]) for k in self.observations[0]}
 
 
 def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config,
@@ -1080,6 +1138,8 @@ def train(cfg: Config, out: Path) -> Policy:
     if cfg.threads > 0:
         torch.set_num_threads(cfg.threads)
     torch.manual_seed(cfg.seed)
+    if cfg.overlap and not cfg.workers:
+        raise ValueError("overlap vuole workers: senza altri processi non c'è niente da sovrapporre")
     play = ParallelPlay(cfg) if cfg.workers else SelfPlay(cfg)
     model = make_model(play.games[0], cfg)
     ref: Policy | FactionNets | None = None

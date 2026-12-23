@@ -1239,6 +1239,79 @@ def test_the_scripted_ai_plays_only_the_base_factions():
     assert {seat for seat, name, _ in single if name == "tuber"} == {9}
 
 
+def test_forced_moves_are_played_but_not_learned():
+    changes = dict(factions=TEN, players="4,5", envs=6, steps=400, max_decisions=700, hidden=16, seed=2)
+    for league in (0.0, 1.0):  # in self-play tutti i posti sono del learner, in league uno solo
+        done = []
+        for skip in (False, True):
+            torch.manual_seed(0)
+            play = SelfPlay(Config(**changes, league=league, skip_forced=skip))
+            b = play.collect(make_policy(play.games[0], 16))
+            legal = b["mask"].sum(1)
+            assert (legal == 1).any() != skip and (legal == 2).any()  # fra due mosse c'è già una scelta
+            # le decisioni saltate contano nella durata della partita: con gli stessi dati si va più avanti
+            done.append(sum(n for _, n, *_ in play.finished) + sum(play.lengths))
+            # le catene restano intere, sempre della stessa fazione
+            faction = viewer_faction(torch.as_tensor(b["global"])).numpy()
+            linked = np.flatnonzero(b["next"] >= 0)
+            assert (faction[linked] == faction[b["next"][linked]]).all() and (b["next"][linked] > linked).all()
+        assert done[1] > done[0]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_shaping_adds_up_across_skipped_moves(seed: int):
+    # una partita intera senza sconto: le ricompense di ogni posto fanno esito meno potenziale iniziale
+    torch.manual_seed(seed)
+    cfg = Config(factions=TEN, players="4", envs=1, steps=2500, hidden=16, league=0.0, gamma=1.0, seed=seed, skip_forced=True)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], 16))
+    won, _, _, table = play.finished[0]
+    assert won is not None
+    faction = viewer_faction(torch.as_tensor(b["global"])).numpy()
+    ends = np.flatnonzero(b["done"])[:4]
+    assert {faction[end] for end in ends} == set(table) and (b["phi"][ends] != 0).any()
+    for end in ends:
+        chain = [end]
+        while (before := np.flatnonzero(b["next"] == chain[-1])).size:
+            chain.append(before[0])
+        prize = 1 / len(won) if faction[end] in won else -1 / (4 - len(won))
+        assert np.isclose(b["reward"][chain].sum(), prize - b["phi"][chain[-1]], atol=1e-5)
+
+
+def test_the_ladder_gives_each_faction_the_tables_it_can_win_or_lose():
+    cfg = Config(factions=TEN, players="4,5", envs=1, steps=1, hidden=16, league=1.0, tuber_opponent="hard",
+                 tuber_share=0.5, fixed_share=0.0, ladder=True)
+    play = SelfPlay(cfg)
+    play.snapshot(make_policy(play.games[0], 16))
+    keepers, riverfolk, marquise = (ALL_FACTIONS.index(f) for f in ("keepers", "riverfolk", "marquise"))
+    # i Keepers vincono solo contro Random, i Riverfolk perdono solo in league, la Marchesa è alla pari con Greedy
+    for kind, rates in (("all_random", (0.4, 1.0, 1.0)), ("all_greedy", (0.0, 1.0, 0.5)), ("league", (0.0, 0.5, 0.0))):
+        for faction, rate in zip((keepers, riverfolk, marquise), rates):
+            play.rate[kind][faction] = rate
+    drawn: dict[int, list[str]] = {keepers: [], riverfolk: [], marquise: []}
+    allowed = {"all_random": {"random"}, "all_greedy": {"greedy"}, "league": {"tuber", "snapshot1"}}
+    for _ in range(1500):
+        seat, kind, others = play._draw("fall", (marquise, riverfolk, keepers, 3))
+        assert len(others) == 3 and seat not in others
+        assert {name for name, _ in others.values()} <= allowed[kind]
+        if seat in drawn:
+            drawn[seat].append(kind)
+    share = {seat: max(allowed, key=kinds.count) for seat, kinds in drawn.items()}
+    assert share == {keepers: "all_random", riverfolk: "league", marquise: "all_greedy"}
+    assert all(kinds.count(share[seat]) / len(kinds) > 0.8 for seat, kinds in drawn.items())
+
+
+def test_the_result_counts_for_the_kind_of_table():
+    cfg = Config(factions=TEN, players="4,5", envs=6, steps=300, max_decisions=200, hidden=16, league=1.0, ladder=True)
+    play = SelfPlay(cfg)
+    play.collect(make_policy(play.games[0], cfg.hidden))
+    seats = {seat for _, _, seat, _ in play.finished}
+    kinds = ("all_random", "all_greedy", "league")
+    moved = {f for kind in kinds for f, rate in enumerate(play.rate[kind]) if rate != 0.5}
+    assert moved == seats  # partite troncate: ogni posto del learner ha il suo risultato, gli altri no
+    assert not set(kinds) & set(SelfPlay(Config(envs=1, steps=1)).rate)
+
+
 def test_evaluation_tables_are_valid_and_rotate_the_seat():
     cfg = Config(factions=TEN, players="4,5", hidden=16, record_games=40, max_decisions=1)
     model = make_policy(SelfPlay(Config(envs=1, steps=1)).games[0], cfg.hidden)
@@ -1369,9 +1442,38 @@ def test_workers_share_the_pool_and_the_win_rates():
     assert play.finished and all(w is None for w, *_ in play.finished)
 
 
-def test_training_with_workers(tmp_path):
+def test_overlapping_collections_come_from_the_weights_of_the_update_before():
+    cfg = parallel_config(overlap=True)
+    play = ParallelPlay(cfg)
+    models = []
+    for seed in range(3):
+        torch.manual_seed(seed)
+        models.append(make_model(play.games[0], cfg))
+    batches = []
+    for model in models:
+        batches.append(play.collect(model))
+        play.snapshot(model)
+
+    def played_by(b: dict[str, np.ndarray], model: torch.nn.Module) -> bool:
+        with torch.no_grad():
+            logits, _ = model(*(torch.as_tensor(b[k]) for k in ("clearings", "global", "mask")),
+                              torch.as_tensor(b["adj_table"][b["adj_index"]], dtype=torch.float32))
+        logp = torch.log_softmax(logits, -1)[torch.arange(len(logits)), torch.as_tensor(b["action"])]
+        return np.allclose(logp.numpy(), b["logp"], atol=1e-4)
+
+    # la prima si aspetta, poi ognuna è cominciata mentre si aggiornava la rete di quella prima
+    assert [[played_by(b, m) for m in models] for b in batches] == [
+        [True, False, False], [True, False, False], [False, True, False]]
+    # le partite vanno avanti senza ripetersi, e il pool resta quello di tutti
+    assert not (batches[0]["global"] == batches[1]["global"]).all()
+    play.collect(models[0])
+    assert set(play.rate) - {"random", "greedy", "tuber"} == set(play.snapshots) == {"snapshot1", "snapshot2", "snapshot3"}
+
+
+@pytest.mark.parametrize("overlap", (False, True))
+def test_training_with_workers(tmp_path, overlap: bool):
     cfg = parallel_config(steps=32, iterations=3, eval_every=3, eval_games=1, minibatches=2, record_games=0,
-                          snapshot_every=1)
+                          snapshot_every=1, overlap=overlap)
     train(cfg, tmp_path)
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert len(rows) == 3 and rows[-1]["pool"] == 3 and all(np.isfinite(r["vf"]) for r in rows)
@@ -1392,6 +1494,8 @@ def test_a_lost_worker_stops_the_training():
 def test_workers_refuse_what_they_would_not_do(tmp_path):
     with pytest.raises(ValueError, match="multiplo"):
         train(parallel_config(envs=5, iterations=1), tmp_path)
+    with pytest.raises(ValueError, match="overlap"):  # da solo non farebbe niente
+        train(Config(overlap=True, iterations=1), tmp_path)
     for opponent in (dict(bc_share=0.2), dict(bc_opponent=True), dict(extra_opponent="x.pt")):
         with pytest.raises(ValueError, match="avversari"):
             ParallelPlay(parallel_config(**opponent))

@@ -698,7 +698,8 @@ quello i consigli non valgono.
   base, perché con le altre muove a caso; il clone BC resta fuori, ha visto solo tavoli base.
 - *Metro.* `best.pt` segue la media contro Greedy ai tavoli misti, l'unico avversario che gioca tutte e dieci
   le fazioni. Contro TuberAi si misura il tavolo base, per accorgersi se la rete disimpara.
-- *Assistente.* In 4 con le fazioni base resta la rete di prima; quella nuova serve per gli altri tavoli.
+- *Assistente.* Con sole fazioni base resta la rete di prima (in 2, 3 e 4: vedi l'esito); quella nuova serve per gli
+  altri tavoli.
 - *Raccolta in sei processi (`--workers 6`).* Raccogliere 8.192 decisioni costava 8,4-10 s, contro i 2,3
   dell'aggiornamento su GPU: la raccolta interroga una trentina di reti diverse quasi una decisione alla volta.
   Con sei processi da un thread e il pool pieno costa 1,7 s, e un giro intero passa da 11-12 a 4,2 s: nella
@@ -714,12 +715,85 @@ D22–D27 sono ancora aperte: se una cambia molto, la rete va riallenata.
 25%; Corvid (17%) e Keepers (3%) quasi fermi, Hundreds stabili al 54%. Le base scendono di 2-14 punti (62%, 73%,
 67%, 50%), senza crollare.
 
-**Stato.** Allenamento della notte (6.000 iterazioni, learning rate da 2e-4 al 15%) partito il 23/12, dopo il via
-di Pietro. L'esito va scritto qui.
+**Primo tentativo, abbandonato** (23/12, 700 iterazioni su 6.000). La media è salita al 51% a 200 iterazioni e poi è
+scesa: 48% a 400, 45% a 600, con le base in calo anche contro TuberAi (da 65% a 28%) e quattro fazioni nuove ferme.
+Due cause, trovate nei dati:
+- *Learning rate troppo alto.* 2e-4 veniva dai run con la rete v1; quelli con la v2 usavano 8e-5 e 1e-4. A ogni giro
+  la politica cambiava dieci volte più del solito (KL 0,033 contro 0,002-0,004), per tutte le fazioni allo stesso
+  modo. Ora 1e-4, che scende al 15%.
+- *Chi perde sempre non impara.* Una partita in self-play dà decisioni di tutti i posti, una di league di uno solo:
+  con `league 0.5` più dell'80% dei dati veniva dal self-play, dove Alleanza e Riverfolk vincevano il 65-75% e Corvid
+  e Keepers mai. Lo shaping non aiuta: è a potenziale, quindi con la sconfitta sicura il vantaggio di ogni mossa è zero.
+
+**Correzione: la scala (`--ladder`, `--league 0.9`).** Tre tipi di tavolo per il learner: tutti Random, tutti Greedy,
+league. Ogni fazione gioca di più quello dove il suo esito è più incerto, con lo stesso peso p(1-p) già usato per
+scegliere le versioni passate; quando comincia a vincere sale da sola. Prova breve a parità di iterazioni (40, lr
+1e-4): 45% con gli avversari di prima, 48% con soli tavoli di Greedy e Random. Scartata una ricompensa sui punti:
+cambierebbe l'obiettivo del gioco.
+
+**Meno sprechi** (dal salvataggio 1.400, alle 2:45, per usare tutta la notte).
+- *Tre ripassi (`--epochs 3`) invece di quattro.* Misurato aggiornando la rete su 10.240 decisioni e guardando 51.200
+  decisioni mai viste: a lr 1e-4 il guadagno è massimo al terzo ripasso e poi cala, e l'errore del critico cresce a ogni
+  ripasso. Fra 2,5e-5, 5e-5 e 1e-4 il passo migliore sta fra gli ultimi due: si riparte da 8e-5.
+- *Decisioni obbligate fuori dai dati (`--skip-forced`).* Il 16% aveva una sola mossa legale: si gioca, ma non insegna
+  niente.
+- *Raccolta e aggiornamento insieme (`--overlap`), dalle 3:40.* I sei processi giocavano mentre la GPU era ferma e
+  viceversa. Ora raccolgono il blocco dopo mentre si aggiorna la rete, quindi con i pesi di un aggiornamento prima: il
+  rapporto di PPO è già rispetto a chi ha giocato, e in un aggiornamento la politica cambia poco (KL 0,01).
+  Pesi e osservazioni passano in memoria condivisa: dai tubi fra processi i 160 MB di una raccolta costavano 0,58 s,
+  così 0,005. Un giro intero scende da 3,8 a 2,6 s.
+- Provata e scartata la media dei pesi degli ultimi quattro salvataggi: 61,9% contro 61,0% dell'ultimo da solo, dentro
+  l'errore.
+
+**Provato sui Keepers e scartato.** Per tutta la notte sono rimasti indietro: riempiono poco il Seguito (6 carte al quinto
+giro) e in otto giri recuperano 1,3 reliquie su 12. Prove a parte, su CPU, contro soli Greedy:
+- *Investimenti nello shaping.* Lo shaping conta solo i punti, e il Seguito rende dopo due o tre turni. Un giocatore che
+  prova mosse a caso e guarda un turno solo passa da 0% a circa il 25% di vittorie, se oltre ai punti conta carte del Seguito
+  e guerrieri. In allenamento però non cambia niente: dopo 120 iterazioni sui soli Keepers, 37% con lo shaping di oggi e 35%
+  con quello corretto (400 partite, la rete di partenza 28%).
+- *Allenamento dedicato* (`--train-factions`). Sale in fretta all'inizio, poi si ferma allo stesso punto: dopo 1.100 iterazioni
+  su Keepers e Lizard fa quanto la rete condivisa dello stesso momento (+0,1 ±6,4 e -4,1 ±5,9 su 320 partite a fazione).
+
+**Esito** (23/12). 8.900 iterazioni in otto ore, circa 440.000 partite: 1.400 dall'1:03, 1.000 dalle 2:41, 6.500 dalle 3:40.
+La rete è l'ultimo salvataggio (`checkpoints/t411_ten_factions/best.pt`, `it06500`). Contro soli Greedy ai tavoli misti, 800
+partite a fazione (±3 punti) con semi mai usati in allenamento:
+
+| Fazione | Tutti i tavoli | Con i Riverfolk di Greedy | Senza |
+|---|---|---|---|
+| Marquise | 84% | 64% | 97% |
+| Eyrie | 79% | 55% | 95% |
+| Alleanza | 82% | 54% | 97% |
+| Vagabondo | 62% | 26% | 83% |
+| Lizard | 61% | 29% | 79% |
+| Riverfolk | 100% | | |
+| Duchy | 75% | 48% | 92% |
+| Corvid | 75% | 40% | 93% |
+| Hundreds | 81% | 60% | 96% |
+| Keepers | 34% | 14% | 48% |
+
+- *Criterio raggiunto da nove fazioni su dieci*, Vagabondo e Lizard di misura. I Keepers no.
+- *Le base non peggiorano ai tavoli misti.* Agli stessi posti e con gli stessi semi la rete nuova fa 8,2 punti (±1,7) più di
+  quella di `T4.4`: Marquise +15, Eyrie +14, Vagabondo +5, Alleanza alla pari (-1,4 ±2,8). Con la rete nuova agli altri posti
+  il vantaggio è di 3,4 punti (±2,1).
+- *Il metro ha un tetto.* Fra mosse di pari punteggio Greedy sceglie a caso, quindi compra ai Riverfolk servizi che non gli
+  servono e li riempie di guerrieri: a un tavolo di soli Greedy vincono loro il 76% delle volte. È la differenza fra le ultime
+  due colonne, e per lo stesso motivo il 100% dei Riverfolk della rete dice poco.
+- *Ai tavoli base resta la rete di prima.* Contro TuberAi `hard` quella nuova fa 13 punti in meno in 2, 10 in 3 e 11 in 4 (±5).
+  L'assistente usa quindi la rete di `T4.4` ogni volta che al tavolo ci sono solo fazioni base, non solo in 4.
+
+- *Ricerca dell'assistente ai tavoli misti: resta accesa.* Era stata misurata solo al tavolo base (`T4.5`). Contro soli Greedy, su
+  49 tavoli giocati con e senza, la rete con la ricerca vince il 61% e da sola il 43% (+18 ±18): 15 tavoli vinti solo con, 6 solo
+  senza. Il guadagno viene dai Keepers (da 25% a 60% su 25 tavoli, +35 ±25), Lizard alla pari. Poche partite: indica la
+  direzione, non quanto.
+
+**Stato.** Rete pronta per i tavoli misti. Aperto, decide Pietro:
+- *Metro.* Proposta: a parità di punti Greedy non compra servizi. Così il 60% misura la rete e non i Riverfolk.
+- *Keepers.* La rete da sola li gioca male; con la ricerca forse no, da confermare con più partite. Prima di un'altra notte
+  conviene confermare D22–D27: se una regola cambia, la rete va riallenata comunque.
 
 ## D32. Le foto per il riconoscimento le annota l'assistente
 
-23/12/2026 · `T5.2` · proposta di Claude
+23/12/2026 · `T5.2` · proposta di Claude approvata da Pietro ("si, procedi con tutte e tre")
 
 **Contesto.** Per riconoscere i pezzi servono almeno 300 foto vere annotate (T5.2), e segnare a mano ogni pezzo di
 ogni foto è il lavoro più lungo della visione. Mentre si gioca con l'assistente, però, lui sa già dov'è ogni pezzo.
@@ -736,4 +810,4 @@ la posizione che l'assistente conosce in quel momento (`saves/<partita>/0042_1.j
 posizione esatta va ricavata dall'omografia (`vision/board.py`). Una foto pesa qualche MB e resta solo sul Mac
 (`saves/` non va nel repo).
 
-**Stato.** Aperta, da confermare: sta su un ramo suo (`feat/t5.2-table-photos`).
+**Stato.** Approvata il 23/12, ramo `feat/t5.2-table-photos`. Mancano le foto: arrivano con le partite vere.
