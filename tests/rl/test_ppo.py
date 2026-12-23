@@ -1239,6 +1239,45 @@ def test_the_scripted_ai_plays_only_the_base_factions():
     assert {seat for seat, name, _ in single if name == "tuber"} == {9}
 
 
+def test_forced_moves_are_played_but_not_learned():
+    changes = dict(factions=TEN, players="4,5", envs=6, steps=400, max_decisions=700, hidden=16, seed=2)
+    for league in (0.0, 1.0):  # in self-play tutti i posti sono del learner, in league uno solo
+        done = []
+        for skip in (False, True):
+            torch.manual_seed(0)
+            play = SelfPlay(Config(**changes, league=league, skip_forced=skip))
+            b = play.collect(make_policy(play.games[0], 16))
+            legal = b["mask"].sum(1)
+            assert (legal == 1).any() != skip and (legal == 2).any()  # fra due mosse c'è già una scelta
+            # le decisioni saltate contano nella durata della partita: con gli stessi dati si va più avanti
+            done.append(sum(n for _, n, *_ in play.finished) + sum(play.lengths))
+            # le catene restano intere, sempre della stessa fazione
+            faction = viewer_faction(torch.as_tensor(b["global"])).numpy()
+            linked = np.flatnonzero(b["next"] >= 0)
+            assert (faction[linked] == faction[b["next"][linked]]).all() and (b["next"][linked] > linked).all()
+        assert done[1] > done[0]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_shaping_adds_up_across_skipped_moves(seed: int):
+    # una partita intera senza sconto: le ricompense di ogni posto fanno esito meno potenziale iniziale
+    torch.manual_seed(seed)
+    cfg = Config(factions=TEN, players="4", envs=1, steps=2500, hidden=16, league=0.0, gamma=1.0, seed=seed, skip_forced=True)
+    play = SelfPlay(cfg)
+    b = play.collect(make_policy(play.games[0], 16))
+    won, _, _, table = play.finished[0]
+    assert won is not None
+    faction = viewer_faction(torch.as_tensor(b["global"])).numpy()
+    ends = np.flatnonzero(b["done"])[:4]
+    assert {faction[end] for end in ends} == set(table) and (b["phi"][ends] != 0).any()
+    for end in ends:
+        chain = [end]
+        while (before := np.flatnonzero(b["next"] == chain[-1])).size:
+            chain.append(before[0])
+        prize = 1 / len(won) if faction[end] in won else -1 / (4 - len(won))
+        assert np.isclose(b["reward"][chain].sum(), prize - b["phi"][chain[-1]], atol=1e-5)
+
+
 def test_the_ladder_gives_each_faction_the_tables_it_can_win_or_lose():
     cfg = Config(factions=TEN, players="4,5", envs=1, steps=1, hidden=16, league=1.0, tuber_opponent="hard",
                  tuber_share=0.5, fixed_share=0.0, ladder=True)

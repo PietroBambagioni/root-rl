@@ -117,6 +117,7 @@ class Config:
     # T4.11: anche tavoli di soli Random e di soli Greedy (`LADDER`), oltre a quelli di league. Ogni fazione gioca
     # più spesso il tipo di tavolo dove il suo esito è più incerto: chi perde sempre non impara niente
     ladder: bool = False
+    skip_forced: bool = False  # T4.11: le decisioni con una sola mossa legale si giocano senza metterle fra i dati
     train_factions: str = ""  # se impostato (es. "vagabond"), il learner gioca solo queste fazioni
     lr_min_frac: float = 0.0  # frazione minima del LR a fine run (0 = scende linearmente a 0)
     kl_decay_iters: int = 0  # se > 0, l'ancora KL decade a 0 in questo numero di iterazioni
@@ -522,6 +523,10 @@ def random_opponent(game: root_rs.Game, rng: np.random.Generator) -> int:
     return int(rng.choice(np.flatnonzero(game.action_mask())))
 
 
+def only_move(game: root_rs.Game, rng: np.random.Generator) -> int:
+    return int(np.flatnonzero(game.action_mask())[0])
+
+
 class SelfPlay:
     """Partite parallele in self-play o contro il pool della league; raccoglie `steps` decisioni
     del learner per partita."""
@@ -695,20 +700,24 @@ class SelfPlay:
             del self.snapshots[drop], self.rate[drop]
 
     def _play_opponents(self, step: Callable[[int, int], None]) -> None:
-        """Fa muovere gli avversari della league finché in ogni partita decide il learner."""
+        """Fa muovere gli avversari della league finché in ogni partita decide il learner (con `skip_forced`,
+        finché ha una scelta vera)."""
         while True:
             groups: dict[int, tuple[Any, list[int]]] = {}
             for i, (g, o) in enumerate(zip(self.games, self.opponent)):
-                if o is not None and g.decider != player_of(o[0], self.order[i]):
-                    if isinstance(o[2], dict):
-                        opp = o[2][faction_of(g.decider, self.order[i])][1]
-                    else:
-                        opp = o[2]
-                    entry = groups.get(id(opp))
-                    if entry is None:
-                        groups[id(opp)] = (opp, [i])
-                    else:
-                        entry[1].append(i)
+                if o is None or g.decider == player_of(o[0], self.order[i]):
+                    if not self.cfg.skip_forced or np.count_nonzero(g.action_mask()) > 1:
+                        continue
+                    opp = only_move
+                elif isinstance(o[2], dict):
+                    opp = o[2][faction_of(g.decider, self.order[i])][1]
+                else:
+                    opp = o[2]
+                entry = groups.get(id(opp))
+                if entry is None:
+                    groups[id(opp)] = (opp, [i])
+                else:
+                    entry[1].append(i)
             if not groups:
                 return
             for opp, idx in groups.values():

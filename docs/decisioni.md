@@ -730,4 +730,14 @@ scegliere le versioni passate; quando comincia a vincere sale da sola. Prova bre
 1e-4): 45% con gli avversari di prima, 48% con soli tavoli di Greedy e Random. Scartata una ricompensa sui punti:
 cambierebbe l'obiettivo del gioco.
 
-**Stato.** Allenamento ripartito il 23/12 all'1:03 dalla rete attuale, 5.000 iterazioni. L'esito va scritto qui.
+**Meno sprechi** (dal salvataggio 1.400, alle 2:45, per usare tutta la notte).
+- *Tre ripassi (`--epochs 3`) invece di quattro.* Misurato aggiornando la rete su 10.240 decisioni e guardando 51.200
+  decisioni mai viste: a lr 1e-4 il guadagno è massimo al terzo ripasso e poi cala, e l'errore del critico cresce a ogni
+  ripasso. Fra 2,5e-5, 5e-5 e 1e-4 il passo migliore sta fra gli ultimi due: si riparte da 8e-5.
+- *Decisioni obbligate fuori dai dati (`--skip-forced`).* Il 16% aveva una sola mossa legale: si gioca, ma non insegna
+  niente.
+- Provata e scartata la media dei pesi degli ultimi quattro salvataggi: 61,9% contro 61,0% dell'ultimo da solo, dentro
+  l'errore.
+
+**Stato.** Allenamento in corso il 23/12: 1.400 iterazioni dall'1:03 a partire dalla rete attuale, poi 5.000 dalle 2:45.
+L'esito va scritto qui.
