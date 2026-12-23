@@ -781,7 +781,12 @@ partite a fazione (±3 punti) con semi mai usati in allenamento:
 - *Ai tavoli base resta la rete di prima.* Contro TuberAi `hard` quella nuova fa 13 punti in meno in 2, 10 in 3 e 11 in 4 (±5).
   L'assistente usa quindi la rete di `T4.4` ogni volta che al tavolo ci sono solo fazioni base, non solo in 4.
 
+- *Ricerca dell'assistente ai tavoli misti: resta accesa.* Era stata misurata solo al tavolo base (`T4.5`). Contro soli Greedy, su
+  49 tavoli giocati con e senza, la rete con la ricerca vince il 61% e da sola il 43% (+18 ±18): 15 tavoli vinti solo con, 6 solo
+  senza. Il guadagno viene dai Keepers (da 25% a 60% su 25 tavoli, +35 ±25), Lizard alla pari. Poche partite: indica la
+  direzione, non quanto.
+
 **Stato.** Rete pronta per i tavoli misti. Aperto, decide Pietro:
 - *Metro.* Proposta: a parità di punti Greedy non compra servizi. Così il 60% misura la rete e non i Riverfolk.
-- *Keepers.* Finché non migliorano, i consigli per loro valgono poco. Prima di un'altra notte conviene confermare D22–D27: se una
-  regola cambia, la rete va riallenata comunque.
+- *Keepers.* La rete da sola li gioca male; con la ricerca forse no, da confermare con più partite. Prima di un'altra notte
+  conviene confermare D22–D27: se una regola cambia, la rete va riallenata comunque.
