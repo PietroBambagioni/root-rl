@@ -843,21 +843,28 @@ def worker_config(cfg: Config, k: int) -> Config:
     return replace(cfg, envs=cfg.envs // cfg.workers, seed=cfg.seed + 1_000 * (k + 1))
 
 
-def _collect_worker(conn: Connection, cfg: Config) -> None:
-    """Processo di raccolta: riceve pesi, pool e win-rate aggiornati e risponde con le sue decisioni."""
+def _collect_worker(conn: Connection, cfg: Config, weights: Any, observations: dict[str, Any]) -> None:
+    """Processo di raccolta: riceve pesi, pool e win-rate aggiornati e risponde con le sue decisioni. I pesi e le
+    osservazioni stanno in memoria condivisa, il resto passa da `conn`."""
     torch.set_num_threads(1)
     play = SelfPlay(cfg)
     model = make_model(play.games[0], cfg)
     torch.manual_seed(cfg.seed)
     try:
         while True:
-            weights, play.rate, play.char_rate, new = conn.recv()
-            model.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
+            play.rate, play.char_rate, new = conn.recv()
+            start = 0
+            for v in model.state_dict().values():
+                v.copy_(torch.frombuffer(weights, dtype=v.dtype, count=v.numel(), offset=4 * start).view_as(v))
+                start += v.numel()
             if new:
                 play.snapshots[new] = copy.deepcopy(model).requires_grad_(False)
             for name in set(play.snapshots) - set(play.rate):  # usciti dal pool
                 del play.snapshots[name]
-            conn.send((play.collect(model), play.finished, play.rate, play.char_rate))
+            batch = play.collect(model)
+            for name, block in observations.items():
+                np.frombuffer(block, np.float32)[:] = batch.pop(name).ravel()
+            conn.send((batch, play.finished, play.rate, play.char_rate))
             play.finished = []
     except (EOFError, BrokenPipeError):  # chi allena ha finito
         return
@@ -884,10 +891,20 @@ class ParallelPlay(SelfPlay):
         self._collecting = False
         self.pipes: list[Connection] = []
         self.processes = []
+        # pesi e osservazioni sono quasi tutti i dati: da un tubo passerebbero in più di mezzo secondo a raccolta
+        self.observations: list[dict[str, np.ndarray]] = []
         context = multiprocessing.get_context("spawn")
+        weights = context.RawArray("f", sum(v.numel() for v in make_model(self.games[0], cfg).state_dict().values()))
+        self.weights = np.frombuffer(weights, np.float32)
+        decisions = cfg.envs // cfg.workers * cfg.steps
+        shapes = {name: (decisions, *x.shape) for name, x in zip(("clearings", "global"), self.games[0].observe(0))}
         for k in range(cfg.workers):
             here, there = context.Pipe()
-            process = context.Process(target=_collect_worker, args=(there, worker_config(cfg, k)), daemon=True)
+            blocks = {name: context.RawArray("f", int(np.prod(shape))) for name, shape in shapes.items()}
+            self.observations.append({name: np.frombuffer(block, np.float32).reshape(shapes[name])
+                                      for name, block in blocks.items()})
+            process = context.Process(target=_collect_worker, args=(there, worker_config(cfg, k), weights, blocks),
+                                      daemon=True)
             process.start()
             there.close()  # resta aperta solo nel processo: se muore, `recv` dà errore invece di aspettare
             self.pipes.append(here)
@@ -906,9 +923,9 @@ class ParallelPlay(SelfPlay):
         return batch
 
     def _start(self, model: Policy) -> None:
-        weights = {k: v.numpy() for k, v in model.state_dict().items()}
+        self.weights[:] = np.concatenate([v.numpy().ravel() for v in model.state_dict().values()])
         for pipe in self.pipes:
-            pipe.send((weights, self.rate, self.char_rate, self._new_snapshot))
+            pipe.send((self.rate, self.char_rate, self._new_snapshot))
         self._new_snapshot, self._collecting = "", True
 
     def _finish(self) -> dict[str, np.ndarray]:
@@ -925,7 +942,9 @@ class ParallelPlay(SelfPlay):
             b["adj_index"] += tables_
             rows += len(b["action"])
             tables_ += len(b["adj_table"])
-        return {k: np.concatenate([b[k] for b in batches]) for k in batches[0]}
+        # copiate prima che la prossima raccolta le riscriva
+        whole = {k: np.concatenate([b[k] for b in batches]) for k in batches[0]}
+        return whole | {k: np.concatenate([o[k] for o in self.observations]) for k in self.observations[0]}
 
 
 def update(model: Policy, opt: torch.optim.Optimizer, b: dict[str, np.ndarray], cfg: Config,

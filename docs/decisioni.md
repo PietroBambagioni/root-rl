@@ -736,11 +736,13 @@ cambierebbe l'obiettivo del gioco.
   ripasso. Fra 2,5e-5, 5e-5 e 1e-4 il passo migliore sta fra gli ultimi due: si riparte da 8e-5.
 - *Decisioni obbligate fuori dai dati (`--skip-forced`).* Il 16% aveva una sola mossa legale: si gioca, ma non insegna
   niente.
-- *Raccolta e aggiornamento insieme (`--overlap`), dalle 3:35.* I sei processi giocavano mentre la GPU era ferma e
+- *Raccolta e aggiornamento insieme (`--overlap`), dalle 3:40.* I sei processi giocavano mentre la GPU era ferma e
   viceversa. Ora raccolgono il blocco dopo mentre si aggiorna la rete, quindi con i pesi di un aggiornamento prima: il
   rapporto di PPO è già rispetto a chi ha giocato, e in un aggiornamento la politica cambia poco (KL 0,01).
+  Pesi e osservazioni passano in memoria condivisa: dai tubi fra processi i 160 MB di una raccolta costavano 0,58 s,
+  così 0,005. Un giro intero scende da 3,8 a 2,6 s.
 - Provata e scartata la media dei pesi degli ultimi quattro salvataggi: 61,9% contro 61,0% dell'ultimo da solo, dentro
   l'errore.
 
-**Stato.** Allenamento in corso il 23/12, a tappe: 1.400 iterazioni dall'1:03 a partire dalla rete attuale, 900 dalle 2:41,
-l'ultima dalle 3:35. L'esito va scritto qui.
+**Stato.** Allenamento in corso il 23/12, a tappe: 1.400 iterazioni dall'1:03 a partire dalla rete attuale, 1.000 dalle 2:41,
+l'ultima dalle 3:40. L'esito va scritto qui.
