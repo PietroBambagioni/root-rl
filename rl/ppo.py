@@ -114,6 +114,9 @@ class Config:
     extra_opponent: str = ""  # checkpoint avversario forte congelato aggiuntivo (es. v15)
     extra_share: float = 0.0  # quota dedicata contro `extra_opponent`
     mixed_opponents: bool = False  # campiona ogni seggio non-learner indipendentemente
+    # T4.11: anche tavoli di soli Random e di soli Greedy (`LADDER`), oltre a quelli di league. Ogni fazione gioca
+    # più spesso il tipo di tavolo dove il suo esito è più incerto: chi perde sempre non impara niente
+    ladder: bool = False
     train_factions: str = ""  # se impostato (es. "vagabond"), il learner gioca solo queste fazioni
     lr_min_frac: float = 0.0  # frazione minima del LR a fine run (0 = scende linearmente a 0)
     kl_decay_iters: int = 0  # se > 0, l'ancora KL decade a 0 in questo numero di iterazioni
@@ -511,6 +514,8 @@ def tensors(obs: list, masks: list, adjs: list):
 
 
 Opponent = Callable[[root_rs.Game, np.random.Generator], int]
+# i tipi di tavolo di `Config.ladder`, dal più facile, e chi siede a tutti gli altri posti (None: la league)
+LADDER = {"all_random": "random", "all_greedy": "greedy", "league": None}
 
 
 def random_opponent(game: root_rs.Game, rng: np.random.Generator) -> int:
@@ -545,6 +550,8 @@ class SelfPlay:
         self.rate: dict[str, list[float]] = {name: [0.5] * len(ALL_FACTIONS) for name in self.fixed}
         if cfg.tuber_opponent:
             self.rate["tuber"] = [0.5] * len(ALL_FACTIONS)
+        if cfg.ladder:
+            self.rate.update({kind: [0.5] * len(ALL_FACTIONS) for kind in LADDER})
         self.taken = 0
         self._spawned = 0
         probe = new_game(self.map_json, self.cards_json, 0, cfg.random_suits, self.tables[0][0])
@@ -666,6 +673,12 @@ class SelfPlay:
             share = np.clip(behind / max(behind.sum(), 1e-9), 0.4 / n, 1.6 / n)
             seat = cands[int(self.rng.choice(n, p=share / share.sum()))]
         others = [f for f in seated if f != seat]
+        if self.cfg.ladder:
+            w = np.array([self._weight(kind, seat) for kind in LADDER])
+            kind = list(LADDER)[int(self.rng.choice(len(w), p=w / w.sum()))]
+            if (name := LADDER[kind]) is not None:
+                return seat, kind, {f: (name, self.fixed[name]) for f in others}
+            return seat, kind, {f: self._draw_one_opponent(seat, map_name, [f]) for f in others}
         if self.cfg.mixed_opponents:
             return seat, "mixed", {f: self._draw_one_opponent(seat, map_name, [f]) for f in others}
         name, opp = self._draw_one_opponent(seat, map_name, others)
@@ -752,7 +765,7 @@ class SelfPlay:
             if o is not None:
                 win_val = 1 / players if won is None else float(seat in won)
                 if isinstance(o[2], dict):
-                    seen_names = {nm for nm, _ in o[2].values()}
+                    seen_names = {o[1], *(nm for nm, _ in o[2].values())}
                     for nm in seen_names:
                         if nm in self.rate:
                             r = self.rate[nm]

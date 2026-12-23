@@ -714,5 +714,20 @@ D22–D27 sono ancora aperte: se una cambia molto, la rete va riallenata.
 25%; Corvid (17%) e Keepers (3%) quasi fermi, Hundreds stabili al 54%. Le base scendono di 2-14 punti (62%, 73%,
 67%, 50%), senza crollare.
 
-**Stato.** Allenamento della notte (6.000 iterazioni, learning rate da 2e-4 al 15%) partito il 23/12, dopo il via
-di Pietro. L'esito va scritto qui.
+**Primo tentativo, abbandonato** (23/12, 700 iterazioni su 6.000). La media è salita al 51% a 200 iterazioni e poi è
+scesa: 48% a 400, 45% a 600, con le base in calo anche contro TuberAi (da 65% a 28%) e quattro fazioni nuove ferme.
+Due cause, trovate nei dati:
+- *Learning rate troppo alto.* 2e-4 veniva dai run con la rete v1; quelli con la v2 usavano 8e-5 e 1e-4. A ogni giro
+  la politica cambiava dieci volte più del solito (KL 0,033 contro 0,002-0,004), per tutte le fazioni allo stesso
+  modo. Ora 1e-4, che scende al 15%.
+- *Chi perde sempre non impara.* Una partita in self-play dà decisioni di tutti i posti, una di league di uno solo:
+  con `league 0.5` più dell'80% dei dati veniva dal self-play, dove Alleanza e Riverfolk vincevano il 65-75% e Corvid
+  e Keepers mai. Lo shaping non aiuta: è a potenziale, quindi con la sconfitta sicura il vantaggio di ogni mossa è zero.
+
+**Correzione: la scala (`--ladder`, `--league 0.9`).** Tre tipi di tavolo per il learner: tutti Random, tutti Greedy,
+league. Ogni fazione gioca di più quello dove il suo esito è più incerto, con lo stesso peso p(1-p) già usato per
+scegliere le versioni passate; quando comincia a vincere sale da sola. Prova breve a parità di iterazioni (40, lr
+1e-4): 45% con gli avversari di prima, 48% con soli tavoli di Greedy e Random. Scartata una ricompensa sui punti:
+cambierebbe l'obiettivo del gioco.
+
+**Stato.** Allenamento ripartito il 23/12 all'1:03 dalla rete attuale, 5.000 iterazioni. L'esito va scritto qui.

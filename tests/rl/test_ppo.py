@@ -1239,6 +1239,40 @@ def test_the_scripted_ai_plays_only_the_base_factions():
     assert {seat for seat, name, _ in single if name == "tuber"} == {9}
 
 
+def test_the_ladder_gives_each_faction_the_tables_it_can_win_or_lose():
+    cfg = Config(factions=TEN, players="4,5", envs=1, steps=1, hidden=16, league=1.0, tuber_opponent="hard",
+                 tuber_share=0.5, fixed_share=0.0, ladder=True)
+    play = SelfPlay(cfg)
+    play.snapshot(make_policy(play.games[0], 16))
+    keepers, riverfolk, marquise = (ALL_FACTIONS.index(f) for f in ("keepers", "riverfolk", "marquise"))
+    # i Keepers vincono solo contro Random, i Riverfolk perdono solo in league, la Marchesa è alla pari con Greedy
+    for kind, rates in (("all_random", (0.4, 1.0, 1.0)), ("all_greedy", (0.0, 1.0, 0.5)), ("league", (0.0, 0.5, 0.0))):
+        for faction, rate in zip((keepers, riverfolk, marquise), rates):
+            play.rate[kind][faction] = rate
+    drawn: dict[int, list[str]] = {keepers: [], riverfolk: [], marquise: []}
+    allowed = {"all_random": {"random"}, "all_greedy": {"greedy"}, "league": {"tuber", "snapshot1"}}
+    for _ in range(1500):
+        seat, kind, others = play._draw("fall", (marquise, riverfolk, keepers, 3))
+        assert len(others) == 3 and seat not in others
+        assert {name for name, _ in others.values()} <= allowed[kind]
+        if seat in drawn:
+            drawn[seat].append(kind)
+    share = {seat: max(allowed, key=kinds.count) for seat, kinds in drawn.items()}
+    assert share == {keepers: "all_random", riverfolk: "league", marquise: "all_greedy"}
+    assert all(kinds.count(share[seat]) / len(kinds) > 0.8 for seat, kinds in drawn.items())
+
+
+def test_the_result_counts_for_the_kind_of_table():
+    cfg = Config(factions=TEN, players="4,5", envs=6, steps=300, max_decisions=200, hidden=16, league=1.0, ladder=True)
+    play = SelfPlay(cfg)
+    play.collect(make_policy(play.games[0], cfg.hidden))
+    seats = {seat for _, _, seat, _ in play.finished}
+    kinds = ("all_random", "all_greedy", "league")
+    moved = {f for kind in kinds for f, rate in enumerate(play.rate[kind]) if rate != 0.5}
+    assert moved == seats  # partite troncate: ogni posto del learner ha il suo risultato, gli altri no
+    assert not set(kinds) & set(SelfPlay(Config(envs=1, steps=1)).rate)
+
+
 def test_evaluation_tables_are_valid_and_rotate_the_seat():
     cfg = Config(factions=TEN, players="4,5", hidden=16, record_games=40, max_decisions=1)
     model = make_policy(SelfPlay(Config(envs=1, steps=1)).games[0], cfg.hidden)
