@@ -698,7 +698,8 @@ quello i consigli non valgono.
   base, perché con le altre muove a caso; il clone BC resta fuori, ha visto solo tavoli base.
 - *Metro.* `best.pt` segue la media contro Greedy ai tavoli misti, l'unico avversario che gioca tutte e dieci
   le fazioni. Contro TuberAi si misura il tavolo base, per accorgersi se la rete disimpara.
-- *Assistente.* In 4 con le fazioni base resta la rete di prima; quella nuova serve per gli altri tavoli.
+- *Assistente.* Con sole fazioni base resta la rete di prima (in 2, 3 e 4: vedi l'esito); quella nuova serve per gli
+  altri tavoli.
 - *Raccolta in sei processi (`--workers 6`).* Raccogliere 8.192 decisioni costava 8,4-10 s, contro i 2,3
   dell'aggiornamento su GPU: la raccolta interroga una trentina di reti diverse quasi una decisione alla volta.
   Con sei processi da un thread e il pool pieno costa 1,7 s, e un giro intero passa da 11-12 a 4,2 s: nella
@@ -744,5 +745,43 @@ cambierebbe l'obiettivo del gioco.
 - Provata e scartata la media dei pesi degli ultimi quattro salvataggi: 61,9% contro 61,0% dell'ultimo da solo, dentro
   l'errore.
 
-**Stato.** Allenamento in corso il 23/12, a tappe: 1.400 iterazioni dall'1:03 a partire dalla rete attuale, 1.000 dalle 2:41,
-l'ultima dalle 3:40. L'esito va scritto qui.
+**Provato sui Keepers e scartato.** Per tutta la notte sono rimasti indietro: riempiono poco il Seguito (6 carte al quinto
+giro) e in otto giri recuperano 1,3 reliquie su 12. Prove a parte, su CPU, contro soli Greedy:
+- *Investimenti nello shaping.* Lo shaping conta solo i punti, e il Seguito rende dopo due o tre turni. Un giocatore che
+  prova mosse a caso e guarda un turno solo passa da 0% a circa il 25% di vittorie, se oltre ai punti conta carte del Seguito
+  e guerrieri. In allenamento però non cambia niente: dopo 120 iterazioni sui soli Keepers, 37% con lo shaping di oggi e 35%
+  con quello corretto (400 partite, la rete di partenza 28%).
+- *Allenamento dedicato* (`--train-factions`). Sale in fretta all'inizio, poi si ferma allo stesso punto: dopo 1.100 iterazioni
+  su Keepers e Lizard fa quanto la rete condivisa dello stesso momento (+0,1 ±6,4 e -4,1 ±5,9 su 320 partite a fazione).
+
+**Esito** (23/12). 8.900 iterazioni in otto ore, circa 440.000 partite: 1.400 dall'1:03, 1.000 dalle 2:41, 6.500 dalle 3:40.
+La rete è l'ultimo salvataggio (`checkpoints/t411_ten_factions/best.pt`, `it06500`). Contro soli Greedy ai tavoli misti, 800
+partite a fazione (±3 punti) con semi mai usati in allenamento:
+
+| Fazione | Tutti i tavoli | Con i Riverfolk di Greedy | Senza |
+|---|---|---|---|
+| Marquise | 84% | 64% | 97% |
+| Eyrie | 79% | 55% | 95% |
+| Alleanza | 82% | 54% | 97% |
+| Vagabondo | 62% | 26% | 83% |
+| Lizard | 61% | 29% | 79% |
+| Riverfolk | 100% | | |
+| Duchy | 75% | 48% | 92% |
+| Corvid | 75% | 40% | 93% |
+| Hundreds | 81% | 60% | 96% |
+| Keepers | 34% | 14% | 48% |
+
+- *Criterio raggiunto da nove fazioni su dieci*, Vagabondo e Lizard di misura. I Keepers no.
+- *Le base non peggiorano ai tavoli misti.* Agli stessi posti e con gli stessi semi la rete nuova fa 8,2 punti (±1,7) più di
+  quella di `T4.4`: Marquise +15, Eyrie +14, Vagabondo +5, Alleanza alla pari (-1,4 ±2,8). Con la rete nuova agli altri posti
+  il vantaggio è di 3,4 punti (±2,1).
+- *Il metro ha un tetto.* Fra mosse di pari punteggio Greedy sceglie a caso, quindi compra ai Riverfolk servizi che non gli
+  servono e li riempie di guerrieri: a un tavolo di soli Greedy vincono loro il 76% delle volte. È la differenza fra le ultime
+  due colonne, e per lo stesso motivo il 100% dei Riverfolk della rete dice poco.
+- *Ai tavoli base resta la rete di prima.* Contro TuberAi `hard` quella nuova fa 13 punti in meno in 2, 10 in 3 e 11 in 4 (±5).
+  L'assistente usa quindi la rete di `T4.4` ogni volta che al tavolo ci sono solo fazioni base, non solo in 4.
+
+**Stato.** Rete pronta per i tavoli misti. Aperto, decide Pietro:
+- *Metro.* Proposta: a parità di punti Greedy non compra servizi. Così il 60% misura la rete e non i Riverfolk.
+- *Keepers.* Finché non migliorano, i consigli per loro valgono poco. Prima di un'altra notte conviene confermare D22–D27: se una
+  regola cambia, la rete va riallenata comunque.

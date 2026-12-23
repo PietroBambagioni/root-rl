@@ -103,9 +103,10 @@ def test_each_table_gets_the_network_trained_for_it(checkpoint: Path, tmp_path: 
     # finché la rete a dieci fazioni non c'è, consiglia quella di prima
     assert expert_for(["lizard", "eyrie"], checkpoint, mixed).trained == set(BASE)
     save_network(mixed, [*BASE, "lizard"])
-    # in quattro con le fazioni base, in qualunque ordine di turno, resta la rete allenata solo lì
-    assert expert_for(BASE[::-1], checkpoint, mixed).trained == set(BASE)
-    for factions in (["lizard", "eyrie"], [*BASE, "lizard"], BASE[:3], BASE[:2]):
+    # con sole fazioni base, in qualunque ordine di turno e anche in due o in tre, resta la rete di prima
+    for factions in (BASE[::-1], BASE[1:], BASE[:2]):
+        assert expert_for(factions, checkpoint, mixed).trained == set(BASE)
+    for factions in (["lizard", "eyrie"], [*BASE, "lizard"]):
         assert expert_for(factions, checkpoint, mixed).trained == {*BASE, "lizard"}
     # la rete si legge dal disco una volta sola
     assert expert_for(BASE, checkpoint, mixed) is expert_for(BASE, checkpoint, mixed)
