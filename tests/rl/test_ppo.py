@@ -1442,9 +1442,38 @@ def test_workers_share_the_pool_and_the_win_rates():
     assert play.finished and all(w is None for w, *_ in play.finished)
 
 
-def test_training_with_workers(tmp_path):
+def test_overlapping_collections_come_from_the_weights_of_the_update_before():
+    cfg = parallel_config(overlap=True)
+    play = ParallelPlay(cfg)
+    models = []
+    for seed in range(3):
+        torch.manual_seed(seed)
+        models.append(make_model(play.games[0], cfg))
+    batches = []
+    for model in models:
+        batches.append(play.collect(model))
+        play.snapshot(model)
+
+    def played_by(b: dict[str, np.ndarray], model: torch.nn.Module) -> bool:
+        with torch.no_grad():
+            logits, _ = model(*(torch.as_tensor(b[k]) for k in ("clearings", "global", "mask")),
+                              torch.as_tensor(b["adj_table"][b["adj_index"]], dtype=torch.float32))
+        logp = torch.log_softmax(logits, -1)[torch.arange(len(logits)), torch.as_tensor(b["action"])]
+        return np.allclose(logp.numpy(), b["logp"], atol=1e-4)
+
+    # la prima si aspetta, poi ognuna è cominciata mentre si aggiornava la rete di quella prima
+    assert [[played_by(b, m) for m in models] for b in batches] == [
+        [True, False, False], [True, False, False], [False, True, False]]
+    # le partite vanno avanti senza ripetersi, e il pool resta quello di tutti
+    assert not (batches[0]["global"] == batches[1]["global"]).all()
+    play.collect(models[0])
+    assert set(play.rate) - {"random", "greedy", "tuber"} == set(play.snapshots) == {"snapshot1", "snapshot2", "snapshot3"}
+
+
+@pytest.mark.parametrize("overlap", (False, True))
+def test_training_with_workers(tmp_path, overlap: bool):
     cfg = parallel_config(steps=32, iterations=3, eval_every=3, eval_games=1, minibatches=2, record_games=0,
-                          snapshot_every=1)
+                          snapshot_every=1, overlap=overlap)
     train(cfg, tmp_path)
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert len(rows) == 3 and rows[-1]["pool"] == 3 and all(np.isfinite(r["vf"]) for r in rows)
@@ -1465,6 +1494,8 @@ def test_a_lost_worker_stops_the_training():
 def test_workers_refuse_what_they_would_not_do(tmp_path):
     with pytest.raises(ValueError, match="multiplo"):
         train(parallel_config(envs=5, iterations=1), tmp_path)
+    with pytest.raises(ValueError, match="overlap"):  # da solo non farebbe niente
+        train(Config(overlap=True, iterations=1), tmp_path)
     for opponent in (dict(bc_share=0.2), dict(bc_opponent=True), dict(extra_opponent="x.pt")):
         with pytest.raises(ValueError, match="avversari"):
             ParallelPlay(parallel_config(**opponent))

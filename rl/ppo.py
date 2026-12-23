@@ -128,6 +128,9 @@ class Config:
     vagabond_char_pfsp: bool = False
     threads: int = 0  # 0 = default PyTorch; utile limitare con più processi in parallelo
     workers: int = 0  # T4.11: processi che raccolgono le partite, `envs` divise fra loro; 0 = in questo
+    # T4.11, con `workers`: si raccoglie il blocco dopo mentre si aggiorna la rete, quindi con i pesi di un
+    # aggiornamento prima; il rapporto di PPO è già rispetto a chi ha giocato
+    overlap: bool = False
     # device per `update()` ("cpu" | "auto", con auto = cuda -> mps -> cpu); raccolta/eval restano su CPU
     update_device: str = "cpu"
     # T4.10: punti Simpatia del gioco digitale invece della plancia (Law 8.4.2.III), per i
@@ -878,6 +881,7 @@ class ParallelPlay(SelfPlay):
             raise ValueError("con workers gli avversari BC ed extra non ci sono")
         super().__init__(replace(cfg, envs=1))
         self._new_snapshot = ""
+        self._collecting = False
         self.pipes: list[Connection] = []
         self.processes = []
         context = multiprocessing.get_context("spawn")
@@ -894,13 +898,26 @@ class ParallelPlay(SelfPlay):
         self._new_snapshot = f"snapshot{self.taken}"  # i processi lo copiano dai pesi della prossima raccolta
 
     def collect(self, model: Policy) -> dict[str, np.ndarray]:
+        if not self._collecting:
+            self._start(model)
+        batch = self._finish()
+        if self.cfg.overlap:
+            self._start(model)
+        return batch
+
+    def _start(self, model: Policy) -> None:
         weights = {k: v.numpy() for k, v in model.state_dict().items()}
         for pipe in self.pipes:
             pipe.send((weights, self.rate, self.char_rate, self._new_snapshot))
-        self._new_snapshot = ""
+        self._new_snapshot, self._collecting = "", True
+
+    def _finish(self) -> dict[str, np.ndarray]:
         batches, finished, rates, char_rates = zip(*[pipe.recv() for pipe in self.pipes])
+        self._collecting = False
         self.finished += [game for games in finished for game in games]
-        self.rate = {name: _merge_rates(r, [other[name] for other in rates]) for name, r in self.rate.items()}
+        # uno snapshot preso dopo l'inizio di questa raccolta non ha ancora giocato
+        self.rate = {name: _merge_rates(r, [other[name] for other in rates]) if name in rates[0] else r
+                     for name, r in self.rate.items()}
         self.char_rate = _merge_rates(self.char_rate, char_rates)
         rows = tables_ = 0
         for b in batches:  # gli indici di ogni processo partono da zero
@@ -1102,6 +1119,8 @@ def train(cfg: Config, out: Path) -> Policy:
     if cfg.threads > 0:
         torch.set_num_threads(cfg.threads)
     torch.manual_seed(cfg.seed)
+    if cfg.overlap and not cfg.workers:
+        raise ValueError("overlap vuole workers: senza altri processi non c'è niente da sovrapporre")
     play = ParallelPlay(cfg) if cfg.workers else SelfPlay(cfg)
     model = make_model(play.games[0], cfg)
     ref: Policy | FactionNets | None = None
